@@ -50,7 +50,7 @@ preferred-citation:
   title: "Cross-Application Interference Profiling in Consolidated Cloud Servers: Improving Portability, Overhead and Fidelity in IntP"
   authors:
     - family-names: "Sacilotto"
-      given-names: "André"
+      given-names: "A."
       orcid: "https://orcid.org/0000-0002-1639-3238"
     - family-names: "Xavier"
       given-names: "Miguel G."
@@ -65,11 +65,11 @@ preferred-citation:
     city: "Madrid"
     country: "ES"
   year: 2026
-  start: 242
-  end: 252
+  start: 55
+  end: 65
   publisher:
     name: "IEEE"
-  notes: "DOI to be added once IEEE Xplore indexes the paper."
+  doi: "10.1109/SBAC-PAD70266.2026.00014"
 references:
   - type: software
     title: "Across-IntP — Multi-Variant Comparison Harness for the intp Interference Profiler"
