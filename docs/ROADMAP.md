@@ -108,10 +108,16 @@ matching the dissertation's evaluated configuration.
 
 ## Stage 3 — Debian packaging
 
-> **Status: complete.** Lintian-clean binary and source packages,
-> install/remove smoke-tested. v0.9.0 passed the remote RDT-testbed
-> gate (steps 1–6) on 2026-06-12 but was never uploaded; 0.10.0, the
-> re-synced release, is the first to reach the PPA.
+> **Status: complete, in the 0.x series.** Lintian-clean binary and
+> source packages, install/remove smoke-tested. The gate below was
+> written for a `v1.0.0` release with `debian/changelog` starting at
+> `1.0.0-1`; the packaging was finished before that, and
+> `debian/changelog` starts at the packaging-only `0.1.0~placeholder-1`.
+> `1.0.0` stays tied to the frozen CLI surface (Stage 2). v0.9.0 passed
+> the remote RDT-testbed gate (steps 1–6) on 2026-06-12 but was never
+> uploaded; the 0.10.0 betas are the first builds with the measurement
+> engines to reach a PPA (staging only), and 0.10.0 follows once its
+> gate passes.
 
 **Gate:** Stage 2 produced a tagged release (`v1.0.0` or later) that
 builds reproducibly from a clean checkout on a vanilla Debian sid
