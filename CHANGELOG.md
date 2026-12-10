@@ -11,6 +11,12 @@ in any minor release and will be flagged in the relevant section below.
 
 ## [Unreleased]
 
+### Fixed
+
+- The SBAC-PAD 2026 citation in README, CITATION.cff and intp(1) gives
+  the published pages, 55-65 (0.10.0-beta2 cited wrong ones), and the
+  DOI 10.1109/SBAC-PAD70266.2026.00014; README adds a BibTeX entry.
+
 ## [0.10.0-beta2] — 2026-11-24
 
 Second beta of 0.10.0: the backend engines and portable eBPF backends of
@@ -97,7 +103,7 @@ testbed**: like 0.10.0-beta1 it skips the release gate
   released.
 - GitHub Actions moved to their Node 24 releases; Dependabot keeps
   them current.
-- The SBAC-PAD 2026 paper is published (pp. 242–252): README,
+- The SBAC-PAD 2026 paper is published: README,
   CITATION.cff and intp(1) cite it with pages instead of "to appear";
   the manpage links across-intp under the organization's current name.
 

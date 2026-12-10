@@ -197,15 +197,31 @@ Local documentation:
 
 ## Citation
 
-Please cite the SBAC-PAD 2026 paper; [CITATION.cff](CITATION.cff) has
-the metadata (the DOI follows once IEEE Xplore indexes the paper):
+Please cite the SBAC-PAD 2026 paper,
+DOI [10.1109/SBAC-PAD70266.2026.00014](https://doi.org/10.1109/SBAC-PAD70266.2026.00014);
+[CITATION.cff](CITATION.cff) has the metadata:
 
-> A. Sacilotto, M. G. Xavier, S. Becker, C. A. F. De Rose and O. Kao.
-> *Cross-Application Interference Profiling in Consolidated Cloud
-> Servers: Improving Portability, Overhead and Fidelity in IntP*.
-> In: 38th IEEE/SBC International Symposium on Computer Architecture
-> and High Performance Computing (SBAC-PAD 2026), Madrid, Spain. IEEE,
-> 2026, pp. 242–252.
+> A. Sacilotto, M. G. Xavier, S. Becker, C. A. F. De Rose, and O. Kao,
+> "Cross-Application Interference Profiling in Consolidated Cloud
+> Servers: Improving Portability, Overhead and Fidelity in IntP," in
+> 2026 IEEE/SBC 38th International Symposium on Computer Architecture
+> and High Performance Computing (SBAC-PAD), Madrid, Spain, 2026,
+> pp. 55-65, doi:
+> [10.1109/SBAC-PAD70266.2026.00014](https://doi.org/10.1109/SBAC-PAD70266.2026.00014).
+
+```bibtex
+@inproceedings{Sacilotto2026IntP,
+  author    = {Sacilotto, A. and Xavier, Miguel G. and Becker, S{\"o}ren and De Rose, Cesar A. F. and Kao, Odej},
+  title     = {Cross-Application Interference Profiling in Consolidated Cloud Servers: Improving Portability, Overhead and Fidelity in {IntP}},
+  booktitle = {2026 IEEE/SBC 38th International Symposium on Computer Architecture and High Performance Computing (SBAC-PAD)},
+  address   = {Madrid, Spain},
+  publisher = {IEEE},
+  year      = {2026},
+  month     = oct,
+  pages     = {55--65},
+  doi       = {10.1109/SBAC-PAD70266.2026.00014}
+}
+```
 
 The research artifacts are the releases of
 [across-intp](https://github.com/GGRV-PUCRS/across-intp): `v0.1.0` for
