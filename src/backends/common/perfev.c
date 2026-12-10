@@ -280,7 +280,7 @@ int perfev_open_llc_cache_cgroup(int cgroup_fd, int cpu, int *fd_loads,
 /* Read /sys/devices/<pmu>/type as an integer (perf event type for that PMU). */
 static int pmu_type(const char *pmu_dir)
 {
-	char path[256];
+	char path[288]; /* "/sys/devices/" + a 255-byte name + "/type" */
 
 	snprintf(path, sizeof(path), "/sys/devices/%s/type", pmu_dir);
 
@@ -297,10 +297,53 @@ static int pmu_type(const char *pmu_dir)
 	return t;
 }
 
+/* CPUs listed in /sys/devices/<pmu>/cpumask: one per socket or die for
+ * uncore PMUs. Falls back to CPU 0 when the file is missing. */
+static int pmu_cpus(const char *pmu_dir, int *cpus, int max)
+{
+	char path[288]; /* "/sys/devices/" + a 255-byte name + "/cpumask" */
+	char buf[1024];
+
+	snprintf(path, sizeof(path), "/sys/devices/%s/cpumask", pmu_dir);
+
+	FILE *f = fopen(path, "r");
+	int n = 0;
+
+	if (f) {
+		if (fgets(buf, sizeof(buf), f)) {
+			const char *p = buf;
+
+			while (*p && n < max) {
+				char *end;
+				long a = strtol(p, &end, 10);
+
+				if (end == p)
+					break;
+
+				long b = a;
+
+				if (*end == '-')
+					b = strtol(end + 1, &end, 10);
+				for (long c = a; c <= b && n < max; c++)
+					cpus[n++] = (int)c;
+				p = end;
+				if (*p == ',')
+					p++;
+			}
+		}
+		fclose(f);
+	}
+	if (n == 0)
+		cpus[n++] = 0;
+	return n;
+}
+
 /* For each PMU directory matching `prefix`, open one fd per (event,umask)
  * pair using the PMU's type. The encoding event|umask<<8 matches the kernel
  * default sysfs format described in
- * /sys/devices/<pmu>/format/{event,umask}. */
+ * /sys/devices/<pmu>/format/{event,umask}. Each event is opened on every
+ * CPU of the PMU's cpumask: an uncore PMU opened on CPU 0 alone counts
+ * the first socket only. Free-running pseudo PMUs are skipped. */
 static int open_pmus_by_prefix(const char *prefix, const uint64_t *configs,
 			       int n_configs, int **fds_out)
 {
@@ -324,12 +367,21 @@ static int open_pmus_by_prefix(const char *prefix, const uint64_t *configs,
 		if (strncmp(e->d_name, prefix, strlen(prefix)) != 0)
 			continue;
 
+		if (strstr(e->d_name, "free_running"))
+			continue;
+
 		int t = pmu_type(e->d_name);
 
 		if (t < 0)
 			continue;
-		for (int i = 0; i < n_configs; i++) {
-			int fd = perfev_open_uncore((uint32_t)t, configs[i], 0);
+
+		int cpus[64];
+		int n_cpus = pmu_cpus(e->d_name, cpus, 64);
+
+		for (int i = 0; i < n_configs * n_cpus; i++) {
+			int fd = perfev_open_uncore((uint32_t)t,
+						    configs[i % n_configs],
+						    cpus[i / n_configs]);
 
 			if (fd < 0)
 				continue;

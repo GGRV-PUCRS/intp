@@ -13,6 +13,9 @@ in any minor release and will be flagged in the relevant section below.
 
 ### Fixed
 
+- `mbw` on multi-socket hosts: the uncore backend opened each IMC PMU on
+  CPU 0 only and so counted the first socket alone; it now opens every
+  CPU of the PMU's cpumask. Free-running IMC pseudo PMUs are skipped.
 - The SBAC-PAD 2026 citation in README, CITATION.cff and intp(1) gives
   the published pages, 55-65 (0.10.0-beta2 cited wrong ones), and the
   DOI 10.1109/SBAC-PAD70266.2026.00014; README adds a BibTeX entry.
