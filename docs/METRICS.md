@@ -200,8 +200,11 @@ model family:
   samples on that family carry status DEGRADED and the note
   `arch_cache_refs`; they rank workloads but are not comparable with
   a host `llcmr` value.
-- **mbw** is a share of a detected ceiling: uncore_imc channels x
-  configured MT/s x 8 B. `--print-schema` shows `ceiling_bps`,
+- **mbw** is a share of a detected ceiling: the populated memory
+  channels of every socket x configured MT/s x 8 B. The channels come
+  from EDAC, else from the DIMMs dmidecode lists (capped at the
+  uncore_imc boxes of every socket), else from the uncore_imc boxes;
+  the numerator covers every socket too. `--print-schema` shows `ceiling_bps`,
   `ceiling_source` and `ceiling_fallback`. When dmidecode cannot run
   (no root) or reports no speed, the speed defaults to DDR4 2400 MT/s,
   which can understate a DDR5 host several times; samples then carry

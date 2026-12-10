@@ -80,7 +80,8 @@ measure; both are now selection-time properties in `--print-schema`:
   other `arch_cache_refs` readings, and only directionally.
 - **mbw `ceiling_bps` / `ceiling_source` / `ceiling_fallback`**: the
   denominator of both mbw models and how it was derived. A fallback
-  ceiling (no uncore_imc PMU, or no dmidecode speed) makes the
+  ceiling (no source for the populated channels, or no dmidecode
+  speed) makes the
   percentage relative, not absolute (across-intp C34); reads carry the
   note `ceiling_fallback` unless `--mem-bw-max-bps` overrides it.
 

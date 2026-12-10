@@ -13,6 +13,18 @@ in any minor release and will be flagged in the relevant section below.
 
 ### Fixed
 
+- `mbw` on multi-socket hosts: the uncore backend opened each IMC PMU on
+  CPU 0 only and so counted the first socket alone; it now opens every
+  CPU of the PMU's cpumask. Free-running IMC pseudo PMUs are skipped.
+- The `mbw` ceiling counts the populated memory channels of every
+  socket (EDAC, else dmidecode DIMMs capped at the uncore_imc boxes),
+  not the uncore_imc PMUs. On a two-socket host with 2 of 8 channels
+  populated per socket the PMU count gave twice the host's peak, and
+  free-running PMUs, where the kernel exposes them, inflated it further. `ceiling_source` now reads e.g. "4 memory channels
+  (dmidecode: 4 DIMMs) x 4400 MT/s (dmidecode) x 8 B". Single-socket
+  hosts with every channel populated, such as the testbed of the
+  published results (8 channels, 281.6 GB/s), keep the same ceiling.
+
 - The SBAC-PAD 2026 citation in README, CITATION.cff and intp(1) gives
   the published pages, 55-65 (0.10.0-beta2 cited wrong ones), and the
   DOI 10.1109/SBAC-PAD70266.2026.00014; README adds a BibTeX entry.
