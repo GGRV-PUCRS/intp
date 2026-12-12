@@ -58,6 +58,15 @@ in any minor release and will be flagged in the relevant section below.
   (dmidecode: 4 DIMMs) x 4400 MT/s (dmidecode) x 8 B". Single-socket
   hosts with every channel populated, such as the testbed of the
   published results (8 channels, 281.6 GB/s), keep the same ceiling.
+- System-wide `llcmr` and portable `membw_est` (`perf_hwcache` and
+  `perf_raw` backends): without a PID or cgroup target the LL-cache
+  events were opened on CPU 0 only, so they counted what ran on CPU 0
+  and missed every other CPU; the `llcocc` proxy, which reuses `llcmr`,
+  inherited the same blind spot. They now open one event pair per
+  online CPU (`/sys/devices/system/cpu/online`) and sum them. Per-PID
+  and cgroup targets were not affected, and neither were the eBPF
+  backends, which already opened every CPU. The defect came from
+  across-intp v2.1 `perfev.c`.
 
 - The SBAC-PAD 2026 citation in README, CITATION.cff and intp(1) gives
   the published pages, 55-65 (0.10.0-beta2 cited wrong ones), and the
