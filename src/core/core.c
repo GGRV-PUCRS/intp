@@ -361,6 +361,10 @@ static void json_escape(FILE *f, const char *s)
  * "vendor_raw", or NULL when no perf counter is open. */
 extern const char *intp_llcmr_event_family(void);
 
+/* Defined in the mbw backend: "imc_sysfs_alias", "imc_fixed_skx", or NULL
+ * when the uncore IMC backend is not active (ADR-0016). */
+extern const char *intp_mbw_event_encoding(void);
+
 /* --print-schema: the mbw normalization ceiling and where it came from,
  * so a fallback ceiling (across-intp C34) is visible up front. */
 static void print_mbw_ceiling(FILE *f, const struct intp_ctx *ctx)
@@ -520,6 +524,12 @@ int intp_core_print_schema(struct intp_ctx *ctx, int fd)
 			if (strcmp(metric, "llcmr") == 0 && family)
 				fprintf(f, "      \"event_family\": \"%s\",\n",
 					family);
+			const char *encoding = intp_mbw_event_encoding();
+
+			if (strcmp(metric, "mbw") == 0 && encoding)
+				fprintf(f,
+					"      \"event_encoding\": \"%s\",\n",
+					encoding);
 			if (strcmp(metric, "mbw") == 0)
 				print_mbw_ceiling(f, ctx);
 			if (strcmp(metric, "cpu") == 0)

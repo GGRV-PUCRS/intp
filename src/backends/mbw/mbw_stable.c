@@ -6,7 +6,8 @@
  *   variants/v2.1-c-abi-cgroup/src/mbw.c @ 2e87b30fc762
  * Formulas and backend order preserved verbatim; registration moved
  * from the per-metric accessor singleton to the ADR-0001 linker
- * section.
+ * section. The IMC backend takes its CAS_COUNT encoding and bytes per
+ * count from the kernel's sysfs aliases (ADR-0016).
  *
  *   perf_uncore_imc	Intel uncore IMC CAS_COUNT.RD/WR (CAP_SYS_ADMIN)
  *   perf_amd_df	AMD Data Fabric DRAM data beats (CAP_SYS_ADMIN)
@@ -151,16 +152,15 @@ static struct {
 	uint64_t prev_total;
 	long max_bps;
 	const char *backend_id;
-	int beat_bytes;
+	double beat_bytes;
+	/* Per-sample note when no ceiling note applies, or NULL. */
+	const char *encoding_note;
+	/* --print-schema event_encoding, or NULL. */
+	const char *encoding;
 } pu;
 
-static int pu_init_with(open_pmu_fn fn, const char *id, int beat_bytes)
+static int pu_adopt(int *fds, int n, const char *id, double beat_bytes)
 {
-	int *fds = NULL;
-	int n = fn(&fds);
-
-	if (n <= 0)
-		return -1;
 	pu.fds = fds;
 	pu.n_fds = n;
 	pu.beat_bytes = beat_bytes;
@@ -173,8 +173,20 @@ static int pu_init_with(open_pmu_fn fn, const char *id, int beat_bytes)
 		perfev_read(fds[i], &v);
 		pu.prev_total += v;
 	}
+	pu.encoding_note = NULL;
+	pu.encoding = NULL;
 	pu.valid = 1;
 	return 0;
+}
+
+static int pu_init_with(open_pmu_fn fn, const char *id, double beat_bytes)
+{
+	int *fds = NULL;
+	int n = fn(&fds);
+
+	if (n <= 0)
+		return -1;
+	return pu_adopt(fds, n, id, beat_bytes);
 }
 
 static int pu_read(struct intp_core_sample *out, double interval_sec)
@@ -207,6 +219,8 @@ static int pu_read(struct intp_core_sample *out, double interval_sec)
 	out->status = INTP_CORE_OK;
 	out->backend_id = pu.backend_id;
 	out->note = ceiling_note();
+	if (!out->note)
+		out->note = pu.encoding_note;
 	return 0;
 }
 
@@ -219,6 +233,8 @@ static void pu_cleanup(void)
 	free(pu.fds);
 	pu.fds = NULL;
 	pu.n_fds = 0;
+	pu.encoding_note = NULL;
+	pu.encoding = NULL;
 	pu.valid = 0;
 }
 
@@ -258,10 +274,52 @@ static int imc_probe(void)
 	return 0;
 }
 
+/* CAS_COUNT encoding from the kernel's cas_count_{read,write} aliases,
+ * or their per-sub-channel _sch0/_sch1 split (Granite Rapids, Sierra
+ * Forest), and their scale (ADR-0016). The fixed Skylake-SP encoding is
+ * used only when the kernel has no cas_count alias at all; it matches
+ * the kernel on SNB-EP through Skylake-SP only, so it is announced once
+ * and marks the samples. Aliases that exist but cannot be used reject
+ * the backend, leaving mbw to resctrl_mbm, rather than guess an
+ * encoding. */
 static int imc_init(void)
 {
-	return pu_init_with(perfev_open_uncore_imc_intel, "perf_uncore_imc",
-			    64);
+	struct perfev_imc_encoding enc;
+	int *fds = NULL;
+	int n = perfev_open_uncore_imc_intel(&fds, &enc);
+
+	if (n <= 0) {
+		if (errno == EINVAL && enc.bad_pmu[0])
+			fprintf(stderr,
+				"intp: mbw: %s: unusable or unknown "
+				"cas_count aliases; perf_uncore_imc not "
+				"used\n",
+				enc.bad_pmu);
+		return -1;
+	}
+	if (pu_adopt(fds, n, "perf_uncore_imc", enc.bytes_per_count) != 0)
+		return -1;
+	if (enc.source == PERFEV_IMC_FIXED_SKX) {
+		fprintf(stderr,
+			"intp: mbw: uncore_imc has no cas_count aliases; "
+			"using the fixed Skylake-SP CAS_COUNT encoding "
+			"(event 0x04, umask 0x03/0x0c), which is right "
+			"only on Skylake-SP and older servers\n");
+		pu.encoding_note = "imc_fixed_encoding";
+		pu.encoding = "imc_fixed_skx";
+	} else {
+		pu.encoding = "imc_sysfs_alias";
+	}
+	return 0;
+}
+
+/* CAS_COUNT encoding behind the active mbw counters, for --print-schema:
+ * "imc_sysfs_alias" (the kernel's cas_count aliases), "imc_fixed_skx" (the
+ * fixed Skylake-SP encoding), or NULL when the IMC backend is not active. */
+const char *intp_mbw_event_encoding(void);
+const char *intp_mbw_event_encoding(void)
+{
+	return pu.valid ? pu.encoding : NULL;
 }
 
 /* ---- backend 3: AMD Data Fabric ---------------------------------------- */
@@ -283,7 +341,7 @@ static int amd_df_probe(void)
 
 static int amd_df_init(void)
 {
-	return pu_init_with(perfev_open_amd_df, "perf_amd_df", 64);
+	return pu_init_with(perfev_open_amd_df, "perf_amd_df", 64.0);
 }
 
 /* ---- backend 4: ARM CMN ------------------------------------------------ */
@@ -305,7 +363,7 @@ static int arm_cmn_probe(void)
 
 static int arm_cmn_init(void)
 {
-	return pu_init_with(perfev_open_arm_cmn, "perf_arm_cmn", 64);
+	return pu_init_with(perfev_open_arm_cmn, "perf_arm_cmn", 64.0);
 }
 
 /* ---- registration ------------------------------------------------------ */

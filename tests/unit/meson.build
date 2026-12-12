@@ -203,3 +203,19 @@ test('output/prometheus-fmt',
      test_unit_prometheus_fmt,
      suite: 'unit',
 )
+
+# Uncore IMC CAS_COUNT encoding from the kernel's sysfs aliases
+# (ADR-0016), on fake sysfs trees.
+test_unit_perfev_alias = executable(
+        'test-unit-perfev-alias',
+        'test_perfev_alias.c',
+        include_directories: [test_common_inc],
+        dependencies: intp_internal_dep,
+        install: false,
+)
+
+test('backends/perfev-alias',
+     test_unit_perfev_alias,
+     suite: 'unit',
+     env: { 'INTP_TEST_FIXTURE_DIR': meson.project_source_root() / 'tests/fixtures' },
+)
