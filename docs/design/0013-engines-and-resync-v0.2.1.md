@@ -4,6 +4,7 @@
 - **Date:** 2026-11-23
 - **Deciders:** Lead maintainer
 - **Supersedes:** [ADR-0012](0012-resync-across-intp.md) as the current pin (its audit stays the baseline for the v0.2.0 sync)
+- **Amended by:** [ADR-0015](0015-ebpf-blk-request-owner.md): per-cgroup `blk` on the eBPF engine intentionally differs from v3.3
 - **Related:** [ADR-0001](0001-backend-registry.md), [ADR-0003](0003-ebpf-acceleration.md), [ADR-0008](0008-experimental-feature-policy.md), [ADR-0009](0009-portable-metrics-plugin.md), across-intp `docs/DECISIONS-container.md` C31 and C38
 
 ## Context
@@ -94,7 +95,10 @@ portable metric.
 
 - `--engine=stable` and `--engine=ebpf` let one intp build replace the
   v2.1 and v3.3 binaries for experiments; the JSA's C and eBPF columns
-  can be produced with the same CLI and output formats.
+  can be produced with the same CLI and output formats. Since
+  ADR-0015, per-cgroup `blk` under `--engine=ebpf` follows the request
+  owner instead of v3.3's completion-time task, so that one column no
+  longer reproduces v3.3.
 - On eBPF hosts, `system.portable.schedlat` and `psp` now come from BPF
   by default, as in v3.3, and `idle_preempt` has a value. Consumers that
   need v2.1 values pass `--engine=stable` or force the per-thread

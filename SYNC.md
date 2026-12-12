@@ -47,11 +47,23 @@ Recorded in ADR-0013: intp runs both lineages in one binary
 (`--engine auto|stable|ebpf`); under `auto` the eBPF `cpu`, `llcmr` and
 `netp` backends step aside for per-PID targets, and the eBPF `cpu`
 backend inside a KVM guest. `--engine=stable` and `--engine=ebpf`
-reproduce v2.1 and v3.3 without those rules.
+reproduce v2.1 and v3.3 without those rules, except for per-cgroup
+`blk` on the eBPF engine (ADR-0015, below).
 
 Recorded in ADR-0014: the `--cpu-norm` basis is reported by
 `--print-schema` instead of a `# cpu normalization:` line in the TSV,
 which keeps its legacy header.
+
+Recorded in [ADR-0015](docs/design/0015-ebpf-blk-request-owner.md):
+per-cgroup `blk` on the eBPF engine charges a request to its owner
+cgroup (`bio->bi_blkg`, read at `block_rq_issue`) when the target has
+its own io controller, and otherwise to its submitter (stamped at
+`block_rq_insert`). v3.3 gates on the task current at
+`block_rq_complete`, which runs in interrupt context, and tops up
+writeback bytes at `block_bio_complete`. `intp_agg.bpf.{c,h}` diverge
+from the origin in the blk programs, the `rq_start` map and
+`intp_config.target_has_io`; the system-wide `blk` path and the C7
+model are unchanged. A re-sync keeps this divergence.
 
 ## Provenance map
 
@@ -65,7 +77,7 @@ Origins are paths in across-intp. Each was first ported at
 | `src/core/registry.c` (selection semantics) | `variants/v2.1-c-abi-cgroup/src/backend_registry.c` |
 | `src/core/dispatcher.c` (cadence) | `variants/v2.1-c-abi-cgroup/intp-hybrid.c` (main loop) |
 | `src/core/detect.{c,h}` | `variants/v2.1-c-abi-cgroup/{src/detect.c,include/detect.h}` |
-| `src/backends/common/procutil.{c,h}` | `variants/v2.1-c-abi-cgroup/{src/procutil.c,include/procutil.h}` |
+| `src/backends/common/procutil.{c,h}` | `variants/v2.1-c-abi-cgroup/{src/procutil.c,include/procutil.h}` (+ `procutil_cgroup_has_controller`, ADR-0015) |
 | `src/backends/common/resctrl.{c,h}` | `variants/v2.1-c-abi-cgroup/{src/resctrl.c,include/resctrl.h}` (+ hygiene additions: `resctrl_reap_stale`, `resctrl_rmid_budget_ok`) |
 | `src/backends/common/perfev.{c,h}` | `variants/v2.1-c-abi-cgroup/{src/perfev.c,include/perfev.h}` |
 | `src/backends/netp/netp_stable.c` | `variants/v2.1-c-abi-cgroup/src/netp.c` |
@@ -76,7 +88,7 @@ Origins are paths in across-intp. Each was first ported at
 | `src/backends/llcocc/llcocc_stable.c` | `variants/v2.1-c-abi-cgroup/src/llcocc.c` (+ hygiene in init) |
 | `src/backends/cpu/cpu_procfs.c` | `variants/v2.1-c-abi-cgroup/src/cpu.c` |
 | `src/backends/ebpf/cpu_ebpf.c` (cpu basis) | `variants/v3.3-ebpf-core-cgroup/src/{intp_agg.c,cgroup_cap.c}` (`compute_sample`, `--cpu-norm`) |
-| `src/backends/ebpf/intp_agg.bpf.{c,h}` (byte-frozen) | `variants/v3.3-ebpf-core-cgroup/src/intp_agg.bpf.{c,h}` |
+| `src/backends/ebpf/intp_agg.bpf.{c,h}` (frozen except the per-cgroup blk divergence, ADR-0015) | `variants/v3.3-ebpf-core-cgroup/src/intp_agg.bpf.{c,h}` |
 | `src/backends/ebpf/ebpf_loader.c` + shims | `variants/v3.3-ebpf-core-cgroup/src/intp_agg.c` (split: skeleton lifecycle / map polling / compute_sample slices) |
 | `src/output/tsv_legacy.c` (rendering) | `variants/v2.1-c-abi-cgroup/intp-hybrid.c` (`emit_tsv`/`format_value`) |
 | `src/plugins/portable-metrics/` (stable-ABI backends) | `variants/v2.1-c-abi-cgroup/src/portable.c` |
