@@ -5,8 +5,8 @@
 #
 # The central acceptance test for the SBAC-PAD 2026 paper hypothesis:
 # the in-kernel-aggregation profiler must NOT structurally amplify the
-# system-wide context switch rate (paper section V-D documents V3's
-# 188-390x amplification driven by the ring-buffer consumer loop).
+# system-wide context switch rate (paper §V-B documents V3's
+# 194-416x amplification driven by the ring-buffer consumer loop).
 # intp's eBPF backends inherit v3.3's counter-map design (no userspace
 # draining loop), so they must clear this gate.
 #
@@ -113,9 +113,9 @@ fail=$(awk -v r="$ratio" -v m="$MAX_RATIO" \
        'BEGIN { print (r == "inf" || r+0 > m+0) ? 1 : 0 }')
 if [ "$fail" = "1" ]; then
     echo "FAIL: ctxsw amplification ratio $ratio exceeds limit $MAX_RATIO"
-    echo "  (V3 fails this test at 188-390x; if the eBPF backends are failing"
+    echo "  (V3 fails this test at 194-416x; if the eBPF backends are failing"
     echo "   too, the in-kernel aggregation is feeding a userspace draining loop)"
     exit 1
 fi
 
-echo "PASS: ctxsw ratio within tolerance (V3 fails at 188-390x)"
+echo "PASS: ctxsw ratio within tolerance (V3 fails at 194-416x)"

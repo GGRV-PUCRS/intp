@@ -3,7 +3,8 @@
 - **Status:** Accepted
 - **Date:** 2026-12-11
 - **Deciders:** Lead maintainer
-- **Related:** [ADR-0010](0010-metric-semantic-models.md), [ADR-0012](0012-resync-across-intp.md), [ADR-0014](0014-resync-v0.2.2-cpu-norm.md) (current pin)
+- **Amended by:** [ADR-0017](0017-resync-across-intp-v0.2.3.md) (across-intp v0.2.3 ported this encoding into its variants; §4 no longer applies)
+- **Related:** [ADR-0010](0010-metric-semantic-models.md), [ADR-0012](0012-resync-across-intp.md), [ADR-0014](0014-resync-v0.2.2-cpu-norm.md) (the pin at the time)
 
 ## Context
 
@@ -89,10 +90,11 @@ hardcoded encoding.
 - SNB-EP through Skylake-SP read the same events as before: their
   aliases equal the fixed encoding.
 - The cross-variant parity check (`xval.sh --cross`) against v2.1 now
-  differs for `mbw` on ICX and later: about 2x on SPR, by the write
-  share on ICX. That is the v2.1 defect, not drift.
+  differs for `mbw` on ICX and later: about 2x on SPR and EMR, by the
+  write share on ICX. That is the v2.1 defect, not drift.
 - Validation at this ADR: unit tests on the fixture trees (SKX, ICX,
   SPR and GNR alias layouts from Linux 6.8 `uncore_snbep.c`, plus
   missing, malformed and incomplete sets). The on-host comparison with
-  resctrl MBM is run by the maintainer on the SPR host; ICX and GNR
+  resctrl MBM is run by the maintainer on the two-socket Xeon Silver
+  4514Y (Emerald Rapids); ICX and GNR
   are not validated on hardware.

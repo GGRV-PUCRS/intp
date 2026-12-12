@@ -9,14 +9,15 @@
  * fail with the kernel's errno on permission denial; backends translate
  * EACCES into a clear "needs paranoid<=-1" message in their probe().
  *
- * Intentional divergence from the origin (ADR-0016): the Intel IMC
- * CAS_COUNT events are encoded from the kernel's sysfs aliases
- * (events/cas_count_{read,write}, or their _sch0/_sch1 split on Granite
- * Rapids and Sierra Forest, through format/) instead of the fixed
- * Skylake-SP event 0x04 umask 0x03/0x0c. That encoding matches the
- * kernel only on SNB-EP through Skylake-SP: on Ice Lake-SP its write
- * umask selects no writes, and on Sapphire Rapids it counts one of the
- * two DDR5 sub-channels and so reads half the traffic.
+ * The Intel IMC CAS_COUNT events are encoded from the kernel's sysfs
+ * aliases (events/cas_count_{read,write}, or their _sch0/_sch1 split on
+ * Granite Rapids and Sierra Forest, through format/) instead of the
+ * fixed Skylake-SP event 0x04 umask 0x03/0x0c (ADR-0016; the origin
+ * does the same since across-intp v0.2.3, ADR-0017). That encoding
+ * matches the kernel only on SNB-EP through Skylake-SP: on Ice Lake-SP
+ * its write umask selects no writes, and on Sapphire Rapids and Emerald
+ * Rapids (same uncore driver) it counts one of the two DDR5
+ * sub-channels and so reads half the traffic.
  */
 
 #include "perfev.h"

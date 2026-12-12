@@ -28,9 +28,10 @@ in any minor release and will be flagged in the relevant section below.
   requests submitted from a descendant are no longer charged to the
   leaf. Requests are keyed by pointer from insert to completion
   (`tp_btf`); the writeback byte top-up on `block_bio_complete` is gone.
-  `--print-schema` reports the rule in use as `attribution`. This is an
-  intentional divergence from across-intp v3.3: `--engine=ebpf` no
-  longer reproduces v3.3 for per-cgroup `blk` (ADR-0015, SYNC.md).
+  `--print-schema` reports the rule in use as `attribution`
+  (ADR-0015). across-intp v0.2.3 ported the same rule into v3.3, so
+  `--engine=ebpf` reproduces v3.3 at the new pin, but not v3.3 of
+  v0.2.2 and earlier, for per-cgroup `blk` (ADR-0017).
 - `mbw` on multi-socket hosts: the uncore backend opened each IMC PMU on
   CPU 0 only and so counted the first socket alone; it now opens every
   CPU of the PMU's cpumask. Free-running IMC pseudo PMUs are skipped.
@@ -78,6 +79,22 @@ in any minor release and will be flagged in the relevant section below.
 - The SBAC-PAD 2026 citation in README, CITATION.cff and intp(1) gives
   the published pages, 55-65 (0.10.0-beta2 cited wrong ones), and the
   DOI 10.1109/SBAC-PAD70266.2026.00014; README adds a BibTeX entry.
+- The V3 context-switch amplification quoted in an `intp_agg.bpf.c`
+  comment and in the messages of
+  `tests/regression/test-no-ctxsw-amplification.sh` is the published
+  194-416x (SBAC-PAD 2026 §V-B), not the stale 188-390x that
+  across-intp corrected in its D14. The test's 1.10 threshold is
+  unchanged.
+
+### Changed
+
+- Synced with across-intp `v0.2.3` (`e0cb443acfa6`, ADR-0017), after
+  `v0.2.2` (`a1aad1a7277e`, ADR-0014). The tag carries the IMC
+  encoding, every-socket uncore, populated-channel ceiling and eBPF
+  `blk` fixes above, ported from intp, so per-cgroup eBPF `blk`
+  (ADR-0015) and the IMC encoding (ADR-0016) are no longer divergences.
+  The two repositories are now kept in mutual sync: a fix made in one
+  is ported to the other (SYNC.md).
 
 ## [0.10.0-beta2] — 2026-11-24
 
