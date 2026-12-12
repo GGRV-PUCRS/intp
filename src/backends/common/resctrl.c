@@ -439,32 +439,64 @@ int resctrl_rmid_budget_ok(void)
 	return (used + 1) * 4 <= max * 3; /* used+1 ≤ 75 % of max */
 }
 
-/* Re-scan cadence: every sample for the first RESCAN_EAGER (catch an app's
- * initial fork storm at startup), then every RESCAN_EVERY samples. */
-#define RESCAN_EAGER	5
-#define RESCAN_EVERY	5
-#define RESCAN_MAX_PIDS 1024
+/* Every call writes to the group the TIDs of the cgroup subtree that it
+ * does not hold yet. A task forked inside the group inherits its RMID, but
+ * one that enters the cgroup from outside (an exec into a container, a shell
+ * that writes cgroup.procs) does not, and mbm_total_bytes and llc_occupancy
+ * miss it until it is written. The old cadence (every 5th call after the
+ * first 5) missed most of a query loop whose processes lived 1-6 s. Reads
+ * two files per call and writes only the new TIDs. */
+#define RESCAN_MAX_TIDS 8192
 
 int resctrl_rescan_cgroup(const char *name, const char *cgroup_path,
 			  int sample_idx)
 {
-	if (!name || !cgroup_path)
-		return 0;
-	if (sample_idx >= RESCAN_EAGER && (sample_idx % RESCAN_EVERY) != 0)
+	(void)sample_idx;
+	if (!name || !cgroup_path || is_root_group(name))
 		return 0;
 
-	pid_t pids[RESCAN_MAX_PIDS];
-	/* Subtree, not just the top cgroup: see resolve_target() in
-	 * core.c for the nested-container layout. */
-	int n = procutil_read_cgroup_procs_rec(cgroup_path, pids,
-					       RESCAN_MAX_PIDS);
+	pid_t *want = calloc(RESCAN_MAX_TIDS, sizeof(pid_t));
+	pid_t *have = calloc(RESCAN_MAX_TIDS, sizeof(pid_t));
+	pid_t *miss = calloc(RESCAN_MAX_TIDS, sizeof(pid_t));
+	int rc = 0;
 
-	if (n <= 0)
-		return 0;
-	/* resctrl_assign_pids skips the root group and re-expands
-	 * descendants; re-assigning already-tracked PIDs is a harmless
-	 * no-op. */
-	return resctrl_assign_pids(name, pids, (size_t)n);
+	if (!want || !have || !miss) {
+		rc = -1;
+		goto out;
+	}
+
+	int n_want = procutil_read_cgroup_threads_rec(cgroup_path, want,
+						      RESCAN_MAX_TIDS);
+
+	if (n_want <= 0)
+		goto out;
+
+	char tasks[RESCTRL_PATH_MAX];
+
+	snprintf(tasks, sizeof(tasks), "%s/mon_groups/%s/tasks", RESCTRL_ROOT,
+		 name);
+
+	int n_have = procutil_read_id_file(tasks, have, RESCAN_MAX_TIDS);
+	size_t n_miss =
+		procutil_ids_missing(have, (size_t)n_have, want, (size_t)n_want,
+				     miss, RESCAN_MAX_TIDS);
+
+	for (size_t i = 0; i < n_miss; i++) {
+		/* One TID per open: the tasks file takes one ID per write
+		 * on older kernels, and a TID that exited meanwhile fails
+		 * alone. */
+		FILE *f = fopen(tasks, "w");
+
+		if (!f)
+			continue;
+		fprintf(f, "%d\n", (int)miss[i]);
+		fclose(f);
+	}
+out:
+	free(want);
+	free(have);
+	free(miss);
+	return rc;
 }
 
 /* ---- shared per-target monitoring group (mbw + llcocc) ----------------- */
