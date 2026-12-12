@@ -34,6 +34,22 @@ in any minor release and will be flagged in the relevant section below.
 - `mbw` on multi-socket hosts: the uncore backend opened each IMC PMU on
   CPU 0 only and so counted the first socket alone; it now opens every
   CPU of the PMU's cpumask. Free-running IMC pseudo PMUs are skipped.
+- `mbw` through the uncore IMC backend on Intel servers newer than
+  Skylake-SP: it used the Skylake-SP CAS_COUNT encoding (event 0x04,
+  umask 0x03/0x0c) everywhere. On Sapphire Rapids and Emerald Rapids
+  that counts one of the two DDR5 sub-channels, so `mbw` read half the
+  traffic (0.40 where resctrl MBM read 0.79 on a two-socket Xeon Silver
+  4514Y). On Granite Rapids and Sierra Forest event 0x04 is not
+  CAS_COUNT at all. On Ice Lake-SP and Snow Ridge the two umasks
+  together cover reads only, so writes were never counted; `mbw` there
+  now rises by the write share. The events and bytes per count now come
+  from the kernel's `cas_count_read`/`cas_count_write` sysfs aliases,
+  or the per-sub-channel `cas_count_{read,write}_sch{0,1}` aliases on
+  Granite Rapids and Sierra Forest. The fixed encoding is used only when
+  the PMU has no `cas_count` alias at all, with a stderr line and the
+  note `imc_fixed_encoding`. Incomplete or unknown aliases reject the
+  backend, so `mbw` falls through to resctrl MBM. `--print-schema`
+  reports `event_encoding` under `mbw` (ADR-0016).
 - The `mbw` ceiling counts the populated memory channels of every
   socket (EDAC, else dmidecode DIMMs capped at the uncore_imc boxes),
   not the uncore_imc PMUs. On a two-socket host with 2 of 8 channels

@@ -214,7 +214,14 @@ model family:
   (no root) or reports no speed, the speed defaults to DDR4 2400 MT/s,
   which can understate a DDR5 host several times; samples then carry
   the note `ceiling_fallback`. Pass `--mem-bw-max-bps` for absolute
-  claims.
+  claims. On Intel the `perf_uncore_imc` backend encodes CAS_COUNT
+  from the kernel's `cas_count_read`/`cas_count_write` aliases, or the
+  per-sub-channel `cas_count_{read,write}_sch{0,1}` aliases on Granite
+  Rapids and Sierra Forest (`event_encoding: imc_sysfs_alias` in
+  `--print-schema`). A PMU with no `cas_count` alias gets the fixed
+  Skylake-SP encoding (`imc_fixed_skx`, note `imc_fixed_encoding`),
+  which matches the kernel only on Skylake-SP and older servers
+  (ADR-0016).
 
 Units: the C API/JSONL/Prometheus carry ratios [0,1]; `tsv-legacy-v1`
 renders integer percent (the frozen IADA contract). Canonical formula

@@ -65,6 +65,18 @@ from the origin in the blk programs, the `rq_start` map and
 `intp_config.target_has_io`; the system-wide `blk` path and the C7
 model are unchanged. A re-sync keeps this divergence.
 
+Recorded in [ADR-0016](docs/design/0016-imc-cas-encoding-from-sysfs.md):
+`perfev.c` encodes the Intel IMC CAS_COUNT events from the kernel's
+`cas_count_read`/`cas_count_write` sysfs aliases (or the
+`cas_count_{read,write}_sch{0,1}` aliases on Granite Rapids and Sierra
+Forest) and their scale, and uses the fixed Skylake-SP encoding (event
+0x04, umask 0x03/0x0c) of v0.2/v1.1/v2/v2.1 only when the PMU has no
+`cas_count` alias. That encoding equals the kernel's only on SNB-EP
+through Skylake-SP: on Ice Lake-SP it counts no writes, on Sapphire
+Rapids one DDR5 sub-channel (half the traffic), and on Granite Rapids
+it is not CAS_COUNT. across-intp keeps the hardcoded encoding; the fix
+lives here and is only recorded upstream.
+
 ## Provenance map
 
 Origins are paths in across-intp. Each was first ported at
