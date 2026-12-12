@@ -11,6 +11,28 @@ in any minor release and will be flagged in the relevant section below.
 
 ## [Unreleased]
 
+## [0.10.0] — 2026-12-14
+
+First release of 0.10.0, and the first with the measurement engines on
+the main PPA (`ppa:norohim/intp`), for Ubuntu 22.04, 24.04 and 26.04 on
+amd64 and arm64. On top of 0.10.0-beta1 and 0.10.0-beta2 it carries the
+fixes found while gating it on a 2x Xeon Silver 4514Y host (Emerald
+Rapids, DDR5, kernel 7.3.8) and the re-syncs with across-intp `v0.2.3`
+(ADR-0017) and `v0.2.4` (ADR-0018).
+Like every release it is gated on the RDT host
+(`tests/regression/run-remote-gate.sh`) before it is tagged.
+
+### Added
+
+- Measurement guidance for tenants. A new METRICS.md section,
+  "Comparing tenants: filesystem and swap", explains how the filesystem
+  under a tenant's files, the engine's swap limit and the kubelet's OOM
+  policy change `blk` and `mbw` more than the deployment does, and what
+  to read before comparing tenants (across-intp C43 and C44). The `mbw`
+  entry notes that MBM does not count memory traffic of the Data
+  Streaming Accelerator (across-intp D28). intp(1) gains a CAVEATS
+  section that points there, and SYNC.md lists the upstream guidance.
+
 ### Fixed
 
 - Per-cgroup `blk` on the eBPF engine: service time is charged to the
@@ -126,16 +148,25 @@ in any minor release and will be flagged in the relevant section below.
   194-416x (SBAC-PAD 2026 §V-B), not the stale 188-390x that
   across-intp corrected in its D14. The test's 1.10 threshold is
   unchanged.
+- Installed documentation paths: the intp-plugin-bpftrace description
+  points to `/usr/share/doc/intp/PLUGINS.md.gz`, where the intp-doc
+  package installs it, and docs/BUILDING.md lists what `meson install`
+  installs (no docs tree and no `intp-collector.8` man page; the
+  plugins directory only with `-Dwith_bpftrace=true`).
 
 ### Changed
 
-- Synced with across-intp `v0.2.3` (`e0cb443acfa6`, ADR-0017), after
-  `v0.2.2` (`a1aad1a7277e`, ADR-0014). The tag carries the IMC
-  encoding, every-socket uncore, populated-channel ceiling and eBPF
-  `blk` fixes above, ported from intp, so per-cgroup eBPF `blk`
-  (ADR-0015) and the IMC encoding (ADR-0016) are no longer divergences.
-  The two repositories are now kept in mutual sync: a fix made in one
-  is ported to the other (SYNC.md).
+- Synced with across-intp `v0.2.4` (`a45ebefa291a`, ADR-0018), after
+  `v0.2.3` (`e0cb443acfa6`, ADR-0017) and `v0.2.2` (`a1aad1a7277e`,
+  ADR-0014). v0.2.3 carries the IMC encoding, every-socket uncore,
+  populated-channel ceiling and eBPF `blk` fixes above, ported from
+  intp, so per-cgroup eBPF `blk` (ADR-0015) and the IMC encoding
+  (ADR-0016) are no longer divergences. v0.2.4 carries the LL-cache,
+  `netp` interface and resctrl rescan fixes above, ported from intp,
+  and the eBPF `cpu` fix, which intp took from it; its v3.3 also
+  divides `llcocc` by the L3 of every socket, as intp does. The two
+  repositories are now kept in mutual sync: a fix made in one is
+  ported to the other (SYNC.md).
 
 ## [0.10.0-beta2] — 2026-11-24
 

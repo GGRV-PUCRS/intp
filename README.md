@@ -5,8 +5,8 @@
 **Interference profiling. Precise observability. For Linux.**
 
 <p align="center">
-  <img alt="status" src="https://img.shields.io/badge/release-0.10.0--beta2-orange?style=flat-square">
-  <a href="https://launchpad.net/~norohim/+archive/ubuntu/intp-staging"><img alt="PPA" src="https://img.shields.io/badge/PPA-norohim%2Fintp--staging-E95420?style=flat-square&logo=ubuntu&logoColor=white"></a>
+  <img alt="status" src="https://img.shields.io/badge/release-0.10.0-blue?style=flat-square">
+  <a href="https://launchpad.net/~norohim/+archive/ubuntu/intp"><img alt="PPA" src="https://img.shields.io/badge/PPA-norohim%2Fintp-E95420?style=flat-square&logo=ubuntu&logoColor=white"></a>
   <img alt="destination" src="https://img.shields.io/badge/destination-PPA%20%E2%86%92%20official%20package-success?style=flat-square">
   <img alt="kernel" src="https://img.shields.io/badge/Linux-kernel%206.8%2B-informational?style=flat-square">
   <img alt="license" src="https://img.shields.io/badge/license-MIT-blue?style=flat-square">
@@ -36,9 +36,8 @@ cache, memory bandwidth, block I/O, and network. In production. Without
 assembling a zoo of tools.
 
 ```bash
-# Ubuntu 22.04, 24.04 and 26.04: the 0.10.0 beta, from the staging PPA
-# (ppa:norohim/intp receives 0.10.0 once it passes the release gate)
-sudo add-apt-repository ppa:norohim/intp-staging
+# Ubuntu 22.04, 24.04 and 26.04
+sudo add-apt-repository ppa:norohim/intp
 sudo apt install intp
 intp -p $(pgrep -f my-application) -i 100ms
 ```
@@ -143,7 +142,6 @@ has well-defined stops. The full breakdown lives in
 4. **Personal PPA on Launchpad** — *you are here*: `ppa:norohim/intp`
    carried a placeholder (0.2.0~placeholder, no metrics); 0.10.0 is
    the first release with the profiler, for 22.04, 24.04 and 26.04.
-   0.10.0-beta2 is in `ppa:norohim/intp-staging` ahead of the RDT gate.
 5. **Debian sponsorship** — *Intent To Package* (ITP),
    `mentors.debian.net` review, sponsored upload by a Debian Developer.
 6. **Ubuntu universe** — automatic sync from Debian.
@@ -163,14 +161,12 @@ sudo apt install intp
 ```
 
 - [`ppa:norohim/intp`](https://launchpad.net/~norohim/+archive/ubuntu/intp)
-  carries releases that passed the RDT-testbed gate; until 0.10.0
-  lands there it holds only the old placeholder.
+  carries releases that passed the RDT gate, from 0.10.0 on; before
+  that it held only a placeholder.
   [`ppa:norohim/intp-staging`](https://launchpad.net/~norohim/+archive/ubuntu/intp-staging)
-  holds betas, release candidates and untested builds.
-- **0.10.0-beta2** is published to `ppa:norohim/intp-staging` only. It
-  has not passed the RDT-testbed release gate; try it with
-  `sudo add-apt-repository ppa:norohim/intp-staging`, and expect 0.10.0
-  to replace it through a normal upgrade.
+  holds betas, release candidates and untested builds. A host that
+  installed 0.10.0-beta1 or 0.10.0-beta2 from staging upgrades to
+  0.10.0 normally.
 - **Ubuntu 22.04:** the eBPF backends are not built (the archive's
   libbpf is too old); the pure-C engine serves all seven metrics with
   the same output schema.
