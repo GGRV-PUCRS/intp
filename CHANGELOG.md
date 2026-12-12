@@ -97,6 +97,16 @@ in any minor release and will be flagged in the relevant section below.
   `--iface` still overrides it, and `--list-backends` prints the
   interface and its speed. The defect came from across-intp v2.1 and
   v3.3.
+- `mbw` and `llcocc` of a cgroup target missed tasks that entered the
+  cgroup after the first five samples. A task forked inside the
+  monitoring group inherits its RMID, but one that enters from outside
+  (an exec into a container, a shell that writes `cgroup.procs`) does
+  not, and the rescan that adds such tasks ran only every fifth call.
+  On a query loop whose processes lived 1.4 s, across-intp v2.1 and
+  v3.3, which share the cadence, read `mbw` as 0.5 GB/s while the
+  LL-cache demand misses of the same cgroup alone came to 1.6 GB/s. Every sample now writes to the group the TIDs of the cgroup
+  subtree that it does not hold yet. The cadence came from across-intp
+  v2.1 and v3.3.
 
 - The SBAC-PAD 2026 citation in README, CITATION.cff and intp(1) gives
   the published pages, 55-65 (0.10.0-beta2 cited wrong ones), and the

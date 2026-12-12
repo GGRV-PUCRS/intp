@@ -123,6 +123,12 @@ normalized with intp's `.clang-format` and diffed at `e0cb443`.
   `cpu.stat` or `/proc/stat` where v3.3 credits on-CPU time at
   `sched_switch` and under-counts rarely preempted tasks.
   `--engine=ebpf` still reproduces v3.3, defect included.
+- *Opened by intp 0.10.0, to be ported.* The resctrl rescan of a cgroup
+  target runs every sample and writes only the TIDs the group lacks;
+  v2.1 and v3.3 re-assign the whole member set on the first five
+  samples and then every fifth, so a task that enters the cgroup from
+  outside later is counted in `mbw` and `llcocc` up to five samples
+  late. Long-lived workloads that fork inside the cgroup read the same.
 - *Known, not changed.* intp has no eBPF-specific `llcocc` path: both
   engines read it through one resctrl backend, which divides the
   occupancy summed over every L3 domain by the L3 size of CPU 0 times
