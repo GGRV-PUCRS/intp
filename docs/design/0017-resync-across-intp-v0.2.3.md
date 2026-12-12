@@ -113,6 +113,16 @@ normalized with intp's `.clang-format` and diffed at `e0cb443`.
   online CPU; v2.1 still opens CPU 0 only. Until v2.1 has the fix,
   system-wide `--engine=stable` `llcmr` and `membw_est` differ from v2.1
   on any host with more than one CPU.
+- *Opened by intp 0.10.0, to be ported.* The `netp` denominator
+  interface is the default-route interface, then the first physical
+  interface that is up by name; v2.1 and v3.3 still take the first
+  interface that is up in readdir order. Runs that pass `--iface` or
+  `--nic-speed-bps` agree.
+- *Widened.* The `auto` defer rule for the eBPF `cpu` backend now
+  applies outside KVM guests too, so under `--engine=auto` intp reads
+  `cpu.stat` or `/proc/stat` where v3.3 credits on-CPU time at
+  `sched_switch` and under-counts rarely preempted tasks.
+  `--engine=ebpf` still reproduces v3.3, defect included.
 - *Known, not changed.* intp has no eBPF-specific `llcocc` path: both
   engines read it through one resctrl backend, which divides the
   occupancy summed over every L3 domain by the L3 size of CPU 0 times
@@ -128,9 +138,10 @@ normalized with intp's `.clang-format` and diffed at `e0cb443`.
   byte-share proxy (across-intp C2), with the same BPF programs: the
   target's socket bytes over the device bytes of every non-loopback
   interface, veth and bridge devices included, so traffic that crosses
-  a veth pair or a bridge counts more than once in the denominator. Its
-  effect is being measured upstream; the stable `nets` backends are
-  system-wide only.
+  a veth pair or a bridge counts more than once in the denominator.
+  On the gate host a single traffic source behind a veth pair read
+  0.51 of its share, and one behind the docker bridge 0.33. The stable
+  `nets` backends are system-wide only.
 
 **5. Mutual sync.** A fix found in either repository is ported to every
 affected part of the other: intp's backends, or every affected

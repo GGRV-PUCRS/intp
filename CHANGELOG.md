@@ -76,6 +76,28 @@ in any minor release and will be flagged in the relevant section below.
   backends, which already opened every CPU. The defect came from
   across-intp v2.1 `perfev.c`.
 
+- `cpu` under `--engine=auto` no longer uses the eBPF backend outside a
+  KVM guest either: it credits on-CPU time only when a task is switched
+  out, so a CPU-bound task that is rarely switched out was
+  under-counted, and a thread already on a CPU when the program
+  attached was not counted until its next switch. On kernel 7.3 with
+  lazy preemption, four busy workers on four CPUs read 26 % instead of
+  100 %, and four threads already spinning read 0 %. cgroup targets now
+  read `cpu.stat` and system-wide targets `/proc/stat`, which account
+  the runtime still in progress; `--engine=ebpf` or
+  `--force-backend cpu:ebpf_sched` keep the eBPF reading. The defect
+  came from across-intp v3.3.
+- The `netp` denominator, the speed of the "default" interface, came
+  from the first interface that was up in `/sys/class/net` readdir
+  order, which the kernel sets and which is neither alphabetical nor
+  the route: on a host with a k3s bridge it could be the 10 Gbit/s
+  `cni0` rather than the 1 GbE NIC, so `netp` read ten times low. It is
+  now the interface of the IPv4 default route with the lowest metric;
+  without one, the first physical interface that is up, by name.
+  `--iface` still overrides it, and `--list-backends` prints the
+  interface and its speed. The defect came from across-intp v2.1 and
+  v3.3.
+
 - The SBAC-PAD 2026 citation in README, CITATION.cff and intp(1) gives
   the published pages, 55-65 (0.10.0-beta2 cited wrong ones), and the
   DOI 10.1109/SBAC-PAD70266.2026.00014; README adds a BibTeX entry.
