@@ -159,12 +159,13 @@ measures system-wide. v3.3 is the per-cgroup variant: without a cgroup
 target it reads 0 for every cgroup-scoped column, while
 `--engine=ebpf` reads the host-wide counters there (as v3.2, its
 system-wide counterpart, does). Compare `--engine=ebpf` with v3.3 on a
-cgroup target. Per-cgroup `blk` intentionally differs (ADR-0015): v3.3
-charges a request to the task current at completion, which runs in
-interrupt context, while intp charges it to the request's owner cgroup
+cgroup target. Per-cgroup `blk` charges a request to its owner cgroup
 when the target has its own io controller, and otherwise to the
-submitting task. `--print-schema` reports which as `attribution`
-(`request_owner` or `submitter`).
+submitting task (ADR-0015); `--print-schema` reports which as
+`attribution` (`request_owner` or `submitter`). v3.3 follows the same
+rule since across-intp v0.2.3 (ADR-0017); earlier v3.3 releases
+charged the task current at completion, which runs in interrupt
+context.
 
 For finer control, `--force-backend` picks a backend per metric from
 either lineage, core or portable, and overrides the engine for that

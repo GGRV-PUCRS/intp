@@ -498,7 +498,7 @@ int intp_ebpf_acquire(void)
 			 * (bio->bi_blkg) only when the target has its
 			 * own io css; otherwise the blkcg is an
 			 * ancestor and the submitter decides
-			 * (ADR-0015, an intp divergence from v3.3).
+			 * (ADR-0015; v3.3 since across-intp v0.2.3).
 			 * Read once, like the cpu-norm basis;
 			 * --print-schema reports it as blk
 			 * "attribution". */

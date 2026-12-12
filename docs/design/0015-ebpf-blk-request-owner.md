@@ -5,6 +5,7 @@
 - **Deciders:** Lead maintainer
 - **Supersedes:** —
 - **Amends:** [ADR-0013](0013-engines-and-resync-v0.2.1.md) (`--engine=ebpf` no longer reproduces v3.3 for per-cgroup `blk`)
+- **Amended by:** [ADR-0017](0017-resync-across-intp-v0.2.3.md) (across-intp v0.2.3 ported this rule into v3.3; it is no longer a divergence)
 - **Related:** [ADR-0006](0006-cgroup-and-vm-attribution.md), [ADR-0010](0010-metric-semantic-models.md), [SYNC.md](../../SYNC.md), across-intp `docs/DECISIONS-container.md` C7
 
 ## Context

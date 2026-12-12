@@ -26,7 +26,7 @@
 # The first data row carries cumulative-counter garbage by construction
 # (prev=0); consumers (intp_metrics.parse_gt) drop it.
 #
-# CTXSW CAVEAT (preserved from the origin / paper section V-D): any
+# CTXSW CAVEAT (preserved from the origin / paper §V-B): any
 # context-switch ground truth MUST come from `vmstat` or /proc/stat `ctxt`
 # -- NEVER from `perf stat -e context-switches`. perf's software event
 # undercounts when BPF programs are co-attached to the sched tracepoints

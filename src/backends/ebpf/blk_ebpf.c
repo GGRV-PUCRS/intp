@@ -14,8 +14,8 @@
  * backends' declared degraded model). Per-cgroup the sum comes from
  * the target's agg_per_cgroup slot (the request's owner cgroup, read
  * from bio->bi_blkg at issue, when the target has its own io css, else
- * the submitting task; a deliberate deviation from v3.3, which gated on
- * the task current at completion, ADR-0015),
+ * the submitting task, ADR-0015; v3.3 does the same since across-intp
+ * v0.2.3 and gated on the task current at completion before),
  * system-wide from agg_global. The diagnostic blk_MBps volume column
  * is NOT ported (diagnostics land in a later phase).
  */

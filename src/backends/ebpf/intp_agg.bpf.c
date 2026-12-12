@@ -1,16 +1,16 @@
 /* SPDX-License-Identifier: GPL-2.0-only OR MIT */
 /*
  * Ported from across-intp:
- *   variants/v3.3-ebpf-core-cgroup/src/intp_agg.bpf.c @ a214643cb1be (v0.2.1)
- * BPF programs frozen except for this header and one intentional
- * divergence (ADR-0015): per-cgroup blk. v3.3 gates block_rq_complete on
- * the task current at completion (interrupt context) and tops up
- * writeback bytes at block_bio_complete; intp charges a request to its
- * owner cgroup (bio->bi_blkg, read at block_rq_issue) when the target
- * has its own io css, and otherwise to its submitter (stamped at
- * block_rq_insert), keyed by request pointer (tp_btf). The rq_start map,
- * the blk programs and the helper comments that name them changed; the
- * C7 svctm model and the agg_global path did not.
+ *   variants/v3.3-ebpf-core-cgroup/src/intp_agg.bpf.c @ e0cb443acfa6 (v0.2.3)
+ * BPF programs frozen; identical to the origin apart from this header
+ * and comments that cite ADR-0015 where the origin cites its D25.
+ * Per-cgroup blk charges a request to its owner cgroup (bio->bi_blkg,
+ * read at block_rq_issue) when the target has its own io css, and
+ * otherwise to its submitter (stamped at block_rq_insert), keyed by
+ * request pointer (tp_btf). That rule was an intp divergence from v3.3
+ * through v0.2.2 (ADR-0015), which gated block_rq_complete on the task
+ * current at completion (interrupt context); across-intp v0.2.3 adopted
+ * it (ADR-0017).
  */
 
 /*
@@ -19,8 +19,8 @@
  * V3.3 is the per-CGROUP sibling of V3.2. Like V3.2 it accumulates the
  * per-event signal directly into per-CPU / per-cgroup counter maps and is
  * polled once per --interval by userspace -- no ring buffer, no
- * ring_buffer__poll, no consumer-wakeup feedback loop (the 188-390x
- * context-switch amplification V3 incurs, SBAC-PAD 2026 section V-D).
+ * ring_buffer__poll, no consumer-wakeup feedback loop (the 194-416x
+ * context-switch amplification V3 incurs, SBAC-PAD 2026 §V-B).
  *
  * The change from V3.2 is the ATTRIBUTION KEY: instead of a static
  * target_pids[] + a fork/exit-maintained descendant_tgids hash (membership
