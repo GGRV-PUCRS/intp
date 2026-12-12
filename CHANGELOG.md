@@ -54,10 +54,17 @@ in any minor release and will be flagged in the relevant section below.
   socket (EDAC, else dmidecode DIMMs capped at the uncore_imc boxes),
   not the uncore_imc PMUs. On a two-socket host with 2 of 8 channels
   populated per socket the PMU count gave twice the host's peak, and
-  free-running PMUs, where the kernel exposes them, inflated it further. `ceiling_source` now reads e.g. "4 memory channels
-  (dmidecode: 4 DIMMs) x 4400 MT/s (dmidecode) x 8 B". Single-socket
-  hosts with every channel populated, such as the testbed of the
-  published results (8 channels, 281.6 GB/s), keep the same ceiling.
+  free-running PMUs, where the kernel exposes them, inflated it
+  further. `ceiling_source` now reads e.g. "4 memory channels
+  (dmidecode: 4 DIMMs) x 4400 MT/s (dmidecode) x 8 B". A fully
+  populated single-socket host changes too: earlier releases counted
+  every `uncore_imc_*` entry, including the four
+  `uncore_imc_free_running_*` PMUs of Sapphire Rapids and Emerald
+  Rapids (same uncore driver), so on the Xeon Gold 5412U host (Sapphire
+  Rapids) of the published results (8 channels) they detected
+  12 x 4400 MT/s x 8 B = 422.4 GB/s. The ceiling there drops to
+  281.6 GB/s, and `mbw` reads 1.5 times higher. The published results
+  were measured with across-intp, not with intp.
 - System-wide `llcmr` and portable `membw_est` (`perf_hwcache` and
   `perf_raw` backends): without a PID or cgroup target the LL-cache
   events were opened on CPU 0 only, so they counted what ran on CPU 0
