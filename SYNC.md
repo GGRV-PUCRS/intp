@@ -11,12 +11,16 @@ entries to `docs/DECISIONS-container.md`, `S` entries to
 
 ## The contract: pinned re-sync
 
-- **Current pin:** across-intp **`a1aad1a7277e`**, tag `v0.2.2`
-  (2026-11-24), recorded in
-  [ADR-0014](docs/design/0014-resync-v0.2.2-cpu-norm.md). The audit read
-  `release/v0.2.2` at `5d90acc`, whose tree the tag's merge commit carries
-  unchanged.
-  Earlier pins: `a214643cb1be` (tag `v0.2.1`,
+- **Current pin:** across-intp **`e0cb443acfa6`**, signed tag `v0.2.3`
+  (2026-12-12), recorded in
+  [ADR-0017](docs/design/0017-resync-across-intp-v0.2.3.md). The tag
+  carries the fixes for the four defects the 0.10.0 gate found, which
+  intp made first (across-intp D25, D26, C41); nothing upstream needed
+  porting here.
+  Earlier pins: `a1aad1a7277e` (tag `v0.2.2`,
+  [ADR-0014](docs/design/0014-resync-v0.2.2-cpu-norm.md); the audit
+  read `release/v0.2.2` at `5d90acc`, whose tree the tag's merge commit
+  carries unchanged), `a214643cb1be` (tag `v0.2.1`,
   [ADR-0013](docs/design/0013-engines-and-resync-v0.2.1.md)) and
   `24f26e5a5df1` (tag `v0.2.0`,
   [ADR-0012](docs/design/0012-resync-across-intp.md), across-intp D15).
@@ -28,15 +32,19 @@ entries to `docs/DECISIONS-container.md`, `S` entries to
   status assignments); the only intended additions are documented in the
   file headers and commit messages (RMID hygiene; ADR-0001
   registration). D11 and D12 were back-ported before 0.9.0.
-- **Between syncs** the two repositories evolve independently. Fixes
-  belong in `intp`; experiments belong in across-intp.
+- **Mutual sync** (since ADR-0017, across-intp D25). A defect found in
+  either repository is fixed where it was found and then ported to
+  every affected part of the other: intp's backends, or every affected
+  across-intp variant except `v0-stap-2022`, which stays frozen as the
+  snapshot equivalent to the original IntP. Experiments stay in
+  across-intp; published results keep their releases and DOIs.
 - **A re-sync** names one across-intp commit reachable from its `main`
   (preferably a tag), diffs every origin below between the previous pin
   and the new one, classifies each hunk (already present, port,
   intentional divergence, research-only), and lands as a new ADR here
   plus a decision entry there. Not a cherry-pick.
 
-## Intentional divergences at the current pin
+## Divergences at the current pin
 
 Recorded in ADR-0012: intp resolves cgroup targets over the whole
 subtree (v2.1 reads the top cgroup only), marks the guest
@@ -47,42 +55,41 @@ Recorded in ADR-0013: intp runs both lineages in one binary
 (`--engine auto|stable|ebpf`); under `auto` the eBPF `cpu`, `llcmr` and
 `netp` backends step aside for per-PID targets, and the eBPF `cpu`
 backend inside a KVM guest. `--engine=stable` and `--engine=ebpf`
-reproduce v2.1 and v3.3 without those rules, except for per-cgroup
-`blk` on the eBPF engine (ADR-0015, below).
+reproduce v2.1 and v3.3 without those rules, except where noted below.
 
 Recorded in ADR-0014: the `--cpu-norm` basis is reported by
 `--print-schema` instead of a `# cpu normalization:` line in the TSV,
 which keeps its legacy header.
 
-Recorded in [ADR-0015](docs/design/0015-ebpf-blk-request-owner.md):
-per-cgroup `blk` on the eBPF engine charges a request to its owner
-cgroup (`bio->bi_blkg`, read at `block_rq_issue`) when the target has
-its own io controller, and otherwise to its submitter (stamped at
-`block_rq_insert`). v3.3 gates on the task current at
-`block_rq_complete`, which runs in interrupt context, and tops up
-writeback bytes at `block_bio_complete`. `intp_agg.bpf.{c,h}` diverge
-from the origin in the blk programs, the `rq_start` map and
-`intp_config.target_has_io`; the system-wide `blk` path and the C7
-model are unchanged. A re-sync keeps this divergence.
+Opened by intp 0.10.0, to be ported to v2.1 (ADR-0017): system-wide
+`llcmr`, the `llcocc` proxy and portable `membw_est` open one LL-cache
+event pair per online CPU; v2.1 `perfev.c` opens CPU 0 only, so
+without a PID or cgroup target `--engine=stable` differs from v2.1 for
+those metrics until the port lands.
 
-Recorded in [ADR-0016](docs/design/0016-imc-cas-encoding-from-sysfs.md):
-`perfev.c` encodes the Intel IMC CAS_COUNT events from the kernel's
-`cas_count_read`/`cas_count_write` sysfs aliases (or the
-`cas_count_{read,write}_sch{0,1}` aliases on Granite Rapids and Sierra
-Forest) and their scale, and uses the fixed Skylake-SP encoding (event
-0x04, umask 0x03/0x0c) of v0.2/v1.1/v2/v2.1 only when the PMU has no
-`cas_count` alias. That encoding equals the kernel's only on SNB-EP
-through Skylake-SP: on Ice Lake-SP it counts no writes, on Sapphire
-Rapids one DDR5 sub-channel (half the traffic), and on Granite Rapids
-it is not CAS_COUNT. across-intp keeps the hardcoded encoding; the fix
-lives here and is only recorded upstream.
+Known and not changed (ADR-0017): `llcocc` through resctrl divides by
+the L3 size times the socket count, as v2.1 does; v3.2 and v3.3 divide
+by one socket's L3 (and clamp at 100), so on a multi-socket host
+`--engine=ebpf` reads `llcocc` lower than v3.3 by the socket count
+unless `--llc-size-bytes` is given.
+
+Closed at v0.2.3 (ADR-0017): per-cgroup eBPF `blk` by request owner,
+else submitter
+([ADR-0015](docs/design/0015-ebpf-blk-request-owner.md)), and the
+Intel IMC CAS_COUNT encoding from the kernel's sysfs aliases
+([ADR-0016](docs/design/0016-imc-cas-encoding-from-sysfs.md)) were
+intp-only through v0.2.2. across-intp v3.3 and v2.1 now carry them, as
+well as the every-socket uncore reads and the populated-channel `mbw`
+ceiling. `intp_agg.bpf.{c,h}` differ from the origin only in their
+header and comment wording.
 
 ## Provenance map
 
 Origins are paths in across-intp. Each was first ported at
 `2e87b30fc762`, audited at `24f26e5a5df1` (ADR-0012), at `a214643cb1be`
-(ADR-0013), where the v0.2.1 changes were ported, and at v0.2.2
-(ADR-0014), where the cgroup cpu normalization was ported.
+(ADR-0013), where the v0.2.1 changes were ported, at v0.2.2
+(ADR-0014), where the cgroup cpu normalization was ported, and at
+v0.2.3 (ADR-0017), which took intp's gate fixes upstream.
 
 | intp | across-intp origin |
 |---|---|
@@ -100,7 +107,7 @@ Origins are paths in across-intp. Each was first ported at
 | `src/backends/llcocc/llcocc_stable.c` | `variants/v2.1-c-abi-cgroup/src/llcocc.c` (+ hygiene in init) |
 | `src/backends/cpu/cpu_procfs.c` | `variants/v2.1-c-abi-cgroup/src/cpu.c` |
 | `src/backends/ebpf/cpu_ebpf.c` (cpu basis) | `variants/v3.3-ebpf-core-cgroup/src/{intp_agg.c,cgroup_cap.c}` (`compute_sample`, `--cpu-norm`) |
-| `src/backends/ebpf/intp_agg.bpf.{c,h}` (frozen except the per-cgroup blk divergence, ADR-0015) | `variants/v3.3-ebpf-core-cgroup/src/intp_agg.bpf.{c,h}` |
+| `src/backends/ebpf/intp_agg.bpf.{c,h}` (frozen; equal to the origin at v0.2.3 apart from comments, ADR-0017) | `variants/v3.3-ebpf-core-cgroup/src/intp_agg.bpf.{c,h}` |
 | `src/backends/ebpf/ebpf_loader.c` + shims | `variants/v3.3-ebpf-core-cgroup/src/intp_agg.c` (split: skeleton lifecycle / map polling / compute_sample slices) |
 | `src/output/tsv_legacy.c` (rendering) | `variants/v2.1-c-abi-cgroup/intp-hybrid.c` (`emit_tsv`/`format_value`) |
 | `src/plugins/portable-metrics/` (stable-ABI backends) | `variants/v2.1-c-abi-cgroup/src/portable.c` |
@@ -128,5 +135,6 @@ is encoded in the parity tooling, not just documented.
 against the v2.1/v3.3 binaries built from an across-intp checkout at the pin
 (`INTP_XVAL_ACROSS_DIR`), with pinned normalizer overrides, the nets
 exemption under cgroup scope, and blk compared within model families.
-The release-blocking run happens on the RDT testbed via
-`tests/regression/run-remote-gate.sh` (step 5).
+The release-blocking run happens on the RDT gate host via
+`tests/regression/run-remote-gate.sh` (step 5), with
+`INTP_ACROSS_DIR` checked out at the pin.

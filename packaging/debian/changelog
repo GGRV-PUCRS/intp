@@ -1,3 +1,21 @@
+intp (0.10.0-1) noble; urgency=medium
+
+  * 0.10.0 upstream release, re-synced with across-intp v0.2.3
+    (ADR-0017; the earlier syncs are ADR-0012 to ADR-0014). For
+    ppa:norohim/intp-staging first, then copied to ppa:norohim/intp.
+  * mbw: the uncore IMC backend takes CAS_COUNT from the kernel's sysfs
+    aliases (it read half the traffic on Sapphire Rapids and Emerald
+    Rapids) and counts every socket; the ceiling counts the populated
+    memory channels of every socket.
+  * Per-cgroup eBPF blk is charged to the request's owner cgroup, or to
+    the submitting task when the target has no io controller of its
+    own.
+  * System-wide llcmr and portable membw_est count every online CPU,
+    not CPU 0 only.
+  * The SBAC-PAD 2026 citation gives the published pages and the DOI.
+
+ -- André Sacilotto Santos <sacilotto.andre@gmail.com>  Sat, 12 Dec 2026 15:52:00 -0300
+
 intp (0.10.0~beta2-1) noble; urgency=medium
 
   * Second beta of the 0.10.0 upstream release, re-synced with

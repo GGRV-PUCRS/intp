@@ -1,10 +1,12 @@
 /* SPDX-License-Identifier: MIT */
 /*
  * Ported from across-intp:
- *   variants/v3.3-ebpf-core-cgroup/src/intp_agg.bpf.h @ a214643cb1be (v0.2.1)
- * Frozen except for this header and one intentional divergence
- * (ADR-0015): struct intp_config carries target_has_io, taken from the
- * former padding, for the per-cgroup blk owner attribution.
+ *   variants/v3.3-ebpf-core-cgroup/src/intp_agg.bpf.h @ e0cb443acfa6 (v0.2.3)
+ * Frozen; identical to the origin apart from this header and comments
+ * that cite ADR-0015 where the origin cites its D25. struct intp_config
+ * carries target_has_io, taken from the former padding, for the
+ * per-cgroup blk owner attribution: an intp divergence through v0.2.2
+ * (ADR-0015), adopted by across-intp v0.2.3 (ADR-0017).
  */
 
 /*

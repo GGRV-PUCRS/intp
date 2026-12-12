@@ -161,10 +161,10 @@ sampling interval).
 reproducing across-intp v2.1.
 .B ebpf
 (alias \fBv3.3\fR) runs only the eBPF lineage plus the resctrl
-backends v3.3 shares, reproducing across-intp v3.3 except for
-per-cgroup \fBblk\fR, which intp charges to the request's owner cgroup
-(or its submitter) instead of the task current at completion; it exits
-with status 2 when eBPF cannot load. Under a single lineage a metric
+backends v3.3 shares, reproducing across-intp v3.3 as of v0.2.3
+(earlier v3.3 releases charge per-cgroup \fBblk\fR to the task current
+at completion instead of the request's owner cgroup or its submitter);
+it exits with status 2 when eBPF cannot load. Under a single lineage a metric
 that lineage cannot serve reads unavailable instead of borrowing from
 the other.
 .TP

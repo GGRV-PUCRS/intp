@@ -11,6 +11,17 @@ in any minor release and will be flagged in the relevant section below.
 
 ## [Unreleased]
 
+## [0.10.0] — 2026-12-12
+
+First release of 0.10.0, and the first with the measurement engines on
+the main PPA (`ppa:norohim/intp`), for Ubuntu 22.04, 24.04 and 26.04 on
+amd64 and arm64. On top of 0.10.0-beta1 and 0.10.0-beta2 it carries the
+fixes found while gating it on a 2x Xeon Silver 4514Y host (Emerald
+Rapids, DDR5, kernel 7.3.8) and the re-sync with across-intp `v0.2.3`
+(ADR-0017).
+Like every release it is gated on the RDT host
+(`tests/regression/run-remote-gate.sh`) before it is tagged.
+
 ### Fixed
 
 - Per-cgroup `blk` on the eBPF engine: service time is charged to the
@@ -28,9 +39,10 @@ in any minor release and will be flagged in the relevant section below.
   requests submitted from a descendant are no longer charged to the
   leaf. Requests are keyed by pointer from insert to completion
   (`tp_btf`); the writeback byte top-up on `block_bio_complete` is gone.
-  `--print-schema` reports the rule in use as `attribution`. This is an
-  intentional divergence from across-intp v3.3: `--engine=ebpf` no
-  longer reproduces v3.3 for per-cgroup `blk` (ADR-0015, SYNC.md).
+  `--print-schema` reports the rule in use as `attribution`
+  (ADR-0015). across-intp v0.2.3 ported the same rule into v3.3, so
+  `--engine=ebpf` reproduces v3.3 at the new pin, but not v3.3 of
+  v0.2.2 and earlier, for per-cgroup `blk` (ADR-0017).
 - `mbw` on multi-socket hosts: the uncore backend opened each IMC PMU on
   CPU 0 only and so counted the first socket alone; it now opens every
   CPU of the PMU's cpumask. Free-running IMC pseudo PMUs are skipped.
@@ -54,14 +66,46 @@ in any minor release and will be flagged in the relevant section below.
   socket (EDAC, else dmidecode DIMMs capped at the uncore_imc boxes),
   not the uncore_imc PMUs. On a two-socket host with 2 of 8 channels
   populated per socket the PMU count gave twice the host's peak, and
-  free-running PMUs, where the kernel exposes them, inflated it further. `ceiling_source` now reads e.g. "4 memory channels
-  (dmidecode: 4 DIMMs) x 4400 MT/s (dmidecode) x 8 B". Single-socket
-  hosts with every channel populated, such as the testbed of the
-  published results (8 channels, 281.6 GB/s), keep the same ceiling.
+  free-running PMUs, where the kernel exposes them, inflated it
+  further. `ceiling_source` now reads e.g. "4 memory channels
+  (dmidecode: 4 DIMMs) x 4400 MT/s (dmidecode) x 8 B". A fully
+  populated single-socket host changes too: earlier releases counted
+  every `uncore_imc_*` entry, including the four
+  `uncore_imc_free_running_*` PMUs of Sapphire Rapids and Emerald
+  Rapids (same uncore driver), so on the Xeon Gold 5412U host (Sapphire
+  Rapids) of the published results (8 channels) they detected
+  12 x 4400 MT/s x 8 B = 422.4 GB/s. The ceiling there drops to
+  281.6 GB/s, and `mbw` reads 1.5 times higher. The published results
+  were measured with across-intp, not with intp.
+- System-wide `llcmr` and portable `membw_est` (`perf_hwcache` and
+  `perf_raw` backends): without a PID or cgroup target the LL-cache
+  events were opened on CPU 0 only, so they counted what ran on CPU 0
+  and missed every other CPU; the `llcocc` proxy, which reuses `llcmr`,
+  inherited the same blind spot. They now open one event pair per
+  online CPU (`/sys/devices/system/cpu/online`) and sum them. Per-PID
+  and cgroup targets were not affected, and neither were the eBPF
+  backends, which already opened every CPU. The defect came from
+  across-intp v2.1 `perfev.c`.
 
 - The SBAC-PAD 2026 citation in README, CITATION.cff and intp(1) gives
   the published pages, 55-65 (0.10.0-beta2 cited wrong ones), and the
   DOI 10.1109/SBAC-PAD70266.2026.00014; README adds a BibTeX entry.
+- The V3 context-switch amplification quoted in an `intp_agg.bpf.c`
+  comment and in the messages of
+  `tests/regression/test-no-ctxsw-amplification.sh` is the published
+  194-416x (SBAC-PAD 2026 §V-B), not the stale 188-390x that
+  across-intp corrected in its D14. The test's 1.10 threshold is
+  unchanged.
+
+### Changed
+
+- Synced with across-intp `v0.2.3` (`e0cb443acfa6`, ADR-0017), after
+  `v0.2.2` (`a1aad1a7277e`, ADR-0014). The tag carries the IMC
+  encoding, every-socket uncore, populated-channel ceiling and eBPF
+  `blk` fixes above, ported from intp, so per-cgroup eBPF `blk`
+  (ADR-0015) and the IMC encoding (ADR-0016) are no longer divergences.
+  The two repositories are now kept in mutual sync: a fix made in one
+  is ported to the other (SYNC.md).
 
 ## [0.10.0-beta2] — 2026-11-24
 

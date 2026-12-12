@@ -33,11 +33,28 @@ int perfev_read_scaled(int fd, uint64_t *value, uint64_t *enabled,
 #define PERFEV_LLC_LL	0
 #define PERFEV_LLC_ARCH 1
 
-/* Convenience: open LL cache "loads" and "misses" for the given target.
- * pid > 0 for per-task; pid == -1 for system-wide (cpu must be set).
- * Returns PERFEV_LLC_LL or PERFEV_LLC_ARCH. On failure both fd_loads
- * and fd_misses are -1, return -1. */
-int perfev_open_llc_cache(pid_t pid, int *fd_loads, int *fd_misses);
+/* Convenience: open LL cache "loads" and "misses" for one perf_event_open
+ * (pid, cpu) pair: pid > 0 with cpu == -1 counts that task (and, through
+ * inherit, the children it spawns later) on any CPU; pid == -1 with
+ * cpu >= 0 counts every task on that one CPU. A system-wide count
+ * therefore needs one pair per online CPU (perfev_online_cpus()), summed
+ * by the caller. pid == -1 with cpu == -1 fails with EINVAL. Returns
+ * PERFEV_LLC_LL or PERFEV_LLC_ARCH. On failure both fd_loads and
+ * fd_misses are -1, return -1. */
+int perfev_open_llc_cache(pid_t pid, int cpu, int *fd_loads, int *fd_misses);
+
+/* Parse a kernel CPU list such as "0-3,8,10-11\n" (the format of
+ * /sys/devices/system/cpu/online). Stores the first max CPU ids in cpus,
+ * which may be NULL when max is 0, and returns how many CPUs the list
+ * names (possibly more than max), 0 for an empty list, or -1 when the
+ * list is malformed. */
+int perfev_parse_cpulist(const char *list, int *cpus, int max);
+
+/* Online CPU ids from /sys/devices/system/cpu/online, else
+ * 0 .. sysconf(_SC_NPROCESSORS_ONLN) - 1. Allocates *cpus_out with
+ * malloc; the caller frees it. Returns the number of CPUs (>= 1), or -1
+ * when the allocation fails. */
+int perfev_online_cpus(int **cpus_out);
 
 /* Convenience: open LL cache "loads" and "misses" in cgroup mode for the
  * given cgroup fd on one CPU (PERF_FLAG_PID_CGROUP). cgroup mode requires a
