@@ -93,8 +93,12 @@ these is bound:
      `netp`: the BPF programs attribute per cgroup or system-wide only,
      so the per-PID stable backend keeps the target's scope. `nets` and
      `blk` have no per-PID backend in either lineage and stay eBPF;
-   - inside a KVM guest, `cpu`: the in-guest eBPF reading depends on
-     the sampling interval (JSA §6.1.2), so `procfs` is used.
+   - for any other target, `cpu`: the eBPF reading credits on-CPU time
+     only when a task is switched out, so a CPU-bound task that is
+     rarely switched out is under-counted. First seen inside KVM guests
+     (JSA §6.1.2), it also happens on bare metal under lazy preemption,
+     so `cgroup` (cpu.stat) or `procfs_system`, which account the
+     runtime still in progress, are used.
 5. **Probe passes** on this host (capabilities, kernel, PMU, files).
 6. **Init succeeds**; otherwise selection falls through to the next
    candidate that passes 2–5.
@@ -258,7 +262,7 @@ measure instead of emitting zeros:
 
 | Metric | In a KVM guest |
 | --- | --- |
-| `cpu` | available; under `--engine=auto` the procfs backends are chosen automatically, because the eBPF `cpu` backend's in-guest reading depends on the sampling interval (`--force-backend cpu:ebpf_sched` keeps it) |
+| `cpu` | available; under `--engine=auto` the procfs backends are chosen, as on bare metal, because the eBPF `cpu` backend under-counts rarely preempted tasks (`--force-backend cpu:ebpf_sched` keeps it) |
 | `llcmr` | degraded: `arch_cache_refs` family, directional only |
 | `llcocc` | proxy from the miss ratio, directional only |
 | `mbw` | unavailable (no resctrl MBM) |

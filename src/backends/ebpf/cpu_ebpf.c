@@ -32,20 +32,23 @@ static struct {
 
 static struct intp_core_backend cpu_ebpf_backend;
 
-/* AUTO engine: keep a per-PID target's scope, and inside a KVM guest
- * prefer the procfs backends: the in-guest eBPF reading depends on the
- * sampling interval (it credits runtime at switch-out, and a rarely
- * preempted CPU-bound task is under-counted at short intervals; JSA
- * section 6.1.2). --force-backend cpu:ebpf_sched or --engine=ebpf keep it. */
+/* AUTO engine: keep a per-PID target's scope, and otherwise prefer the
+ * exact accounting of cgroup cpu.stat or /proc/stat. The eBPF reading
+ * credits on-CPU time only when a task is switched out, so a CPU-bound
+ * task that is rarely switched out is under-counted, and a thread
+ * already on a CPU when the program attaches is not counted until its
+ * next switch. First seen inside KVM guests (JSA section 6.1.2); on a
+ * kernel with lazy preemption it also happens on bare metal: four busy
+ * workers on four CPUs read 26 % instead of 100 %. --force-backend
+ * cpu:ebpf_sched or --engine=ebpf keep it. */
 static const char *cpu_ebpf_defer(void)
 {
 	if (intp_ebpf_pid_target())
 		return "per-PID target: eBPF attributes per cgroup or "
 		       "system-wide only, so the per-PID backend is kept";
-	if (detect_cached()->env == ENV_VM)
-		return "inside a KVM guest the eBPF cpu reading depends on the "
-		       "sampling interval; procfs preferred";
-	return NULL;
+	return "credits on-CPU time only at sched_switch, so a rarely "
+	       "switched-out task is under-counted; cpu.stat or procfs "
+	       "preferred";
 }
 
 static int cpu_ebpf_probe(void)
