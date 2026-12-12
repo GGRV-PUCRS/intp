@@ -13,9 +13,11 @@
  *			scoped to the target cgroup. Preferred when the
  *			target names a cgroup.
  *   perf_hwcache	PERF_TYPE_HW_CACHE LL access/miss. Per-PID when
- *			the target has PIDs; system-wide on cpu 0
- *			otherwise.
- *   perf_raw		raw vendor codes (Skylake/EPYC fallback table).
+ *			the target has PIDs; otherwise system-wide, one
+ *			pair per online CPU (the origin opened CPU 0
+ *			only).
+ *   perf_raw		raw vendor codes (Skylake/EPYC fallback table),
+ *			with the same per-PID or per-CPU slots.
  */
 
 #include <linux/perf_event.h>
@@ -103,22 +105,50 @@ static int hwcache_probe(void)
 	return 0;
 }
 
+/* The perf slots that cover the target: one per PID, on any CPU, or,
+ * system-wide, one per online CPU (*cpus set, pid -1 in every slot). A
+ * system-wide perf event counts a single CPU: the origin opened one on
+ * CPU 0, so llcmr, and the llcocc proxy built on it, saw CPU 0 alone.
+ * Returns the slot count, or -1. */
+static int target_slots(const struct intp_core_target *t, int **cpus)
+{
+	*cpus = NULL;
+	if (t->n_pids > 0)
+		return t->n_pids;
+	return perfev_online_cpus(cpus);
+}
+
+/* A system-wide slot whose CPU went offline after the list was read is
+ * left empty (-1 fds, read as 0); any other open failure rejects the
+ * backend rather than report a subset of the CPUs. */
+static int slot_skippable(const int *cpus)
+{
+	return cpus && errno == ENODEV;
+}
+
 static int hwcache_init(void)
 {
 	const struct intp_core_target *t = intp_core_target_get();
-	int n = t->n_pids > 0 ? t->n_pids : 1;
+	int *cpus;
+	int n = target_slots(t, &cpus);
 
-	if (alloc_state(n) != 0)
+	if (n <= 0 || alloc_state(n) != 0) {
+		free(cpus);
 		return -1;
+	}
 	st.backend_id = "perf_hwcache";
 
 	for (int i = 0; i < n; i++) {
-		pid_t pid = t->n_pids > 0 ? t->pids[i] : -1;
+		pid_t pid = cpus ? -1 : t->pids[i];
+		int cpu = cpus ? cpus[i] : -1;
 
-		int rc = perfev_open_llc_cache(pid, &st.fd_loads[i],
+		int rc = perfev_open_llc_cache(pid, cpu, &st.fd_loads[i],
 					       &st.fd_misses[i]);
 
 		if (rc < 0) {
+			if (slot_skippable(cpus))
+				continue;
+			free(cpus);
 			free_state();
 			return -1;
 		}
@@ -127,6 +157,7 @@ static int hwcache_init(void)
 		perfev_read(st.fd_loads[i], &st.prev_loads[i]);
 		perfev_read(st.fd_misses[i], &st.prev_misses[i]);
 	}
+	free(cpus);
 	st.valid = 1;
 	return 0;
 }
@@ -244,27 +275,39 @@ static int raw_init(void)
 		return -1;
 
 	const struct intp_core_target *t = intp_core_target_get();
-	int n = t->n_pids > 0 ? t->n_pids : 1;
+	int *cpus;
+	int n = target_slots(t, &cpus);
 
-	if (alloc_state(n) != 0)
+	if (n <= 0 || alloc_state(n) != 0) {
+		free(cpus);
 		return -1;
+	}
 	st.backend_id = "perf_raw";
 
 	for (int i = 0; i < n; i++) {
-		pid_t pid = t->n_pids > 0 ? t->pids[i] : -1;
-		int cpu = (pid == -1) ? 0 : -1;
+		pid_t pid = cpus ? -1 : t->pids[i];
+		int cpu = cpus ? cpus[i] : -1;
 
 		st.fd_loads[i] = perfev_open(PERF_TYPE_RAW, codes->loads_config,
 					     pid, cpu);
-		st.fd_misses[i] = perfev_open(PERF_TYPE_RAW,
-					      codes->misses_config, pid, cpu);
+		if (st.fd_loads[i] >= 0)
+			st.fd_misses[i] =
+				perfev_open(PERF_TYPE_RAW, codes->misses_config,
+					    pid, cpu);
 		if (st.fd_loads[i] < 0 || st.fd_misses[i] < 0) {
+			if (slot_skippable(cpus)) {
+				perfev_close(st.fd_loads[i]);
+				st.fd_loads[i] = -1;
+				continue;
+			}
+			free(cpus);
 			free_state();
 			return -1;
 		}
 		perfev_read(st.fd_loads[i], &st.prev_loads[i]);
 		perfev_read(st.fd_misses[i], &st.prev_misses[i]);
 	}
+	free(cpus);
 	st.valid = 1;
 	return 0;
 }
