@@ -11,6 +11,17 @@ in any minor release and will be flagged in the relevant section below.
 
 ## [Unreleased]
 
+## [0.10.0] — 2026-12-12
+
+First release of 0.10.0, and the first with the measurement engines on
+the main PPA (`ppa:norohim/intp`), for Ubuntu 22.04, 24.04 and 26.04 on
+amd64 and arm64. On top of 0.10.0-beta1 and 0.10.0-beta2 it carries the
+fixes found while gating it on a 2x Xeon Silver 4514Y host (Emerald
+Rapids, DDR5, kernel 7.3.8) and the re-sync with across-intp `v0.2.3`
+(ADR-0017).
+Like every release it is gated on the RDT host
+(`tests/regression/run-remote-gate.sh`) before it is tagged.
+
 ### Fixed
 
 - Per-cgroup `blk` on the eBPF engine: service time is charged to the
