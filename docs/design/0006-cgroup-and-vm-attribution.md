@@ -33,7 +33,7 @@ tap/vnet interface for netp.
 | Metric | pure-C backend | eBPF backend |
 |---|---|---|
 | cpu | cgroup v2 `cpu.stat` usage_usec (child-inclusive, continuous) | `sched_switch` gated by cgroup id |
-| blk | cgroup v2 `io.stat` bytes / disk-bw ceiling (`cgroup_io_throughput`) | `block_rq_issue/complete` svctm with `bio->bi_blkg` owner attribution (`svctm_busy_fraction`) |
+| blk | cgroup v2 `io.stat` bytes / disk-bw ceiling (`cgroup_io_throughput`) | `block_rq_issue/complete` svctm with `bio->bi_blkg` owner attribution, or the submitting task when the target lacks its own io controller ([ADR-0015](0015-ebpf-blk-request-owner.md)) (`svctm_busy_fraction`) |
 | llcmr | `perf_event_open` cgroup mode (`PERF_FLAG_PID_CGROUP`, one pair per CPU) | perf-event BPF counters, cgroup-gated |
 | mbw / llcocc | resctrl mon_group re-populated from `cgroup.procs` on a cadence (eager at startup, then periodic) | same resctrl path (BPF cannot do file I/O) |
 | netp | the container's netns via `/proc/<pid>/net/dev`, normalized by the **host** NIC speed | `cgroup_skb` egress/ingress byte counters (covers shared-netns cases the netns reader cannot) |

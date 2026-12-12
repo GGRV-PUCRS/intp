@@ -2,7 +2,9 @@
 /*
  * Ported from across-intp:
  *   variants/v3.3-ebpf-core-cgroup/src/intp_agg.bpf.h @ a214643cb1be (v0.2.1)
- * BPF programs byte-frozen: no changes other than this header.
+ * Frozen except for this header and one intentional divergence
+ * (ADR-0015): struct intp_config carries target_has_io, taken from the
+ * former padding, for the per-cgroup blk owner attribution.
  */
 
 /*
@@ -66,13 +68,21 @@
  * system_wide is kept: when no --cgroup/--target-container is given the
  * loader sets it and the per-cgroup gate degrades to "attribute everything
  * to the host-wide totals only" (agg_global), matching V3.2's behaviour.
+ *
+ *   target_has_io : 1 => the target cgroup has its own io css ("io" is
+ *                  listed in its cgroup.controllers), so a bio's blkcg
+ *                  can name the target or a descendant and per-cgroup blk
+ *                  is decided by the request owner alone. intp only
+ *                  (ADR-0015); it takes one byte of the former padding,
+ *                  so the struct keeps its 16-byte layout.
  */
 struct intp_config {
     __u64 target_cgid;   /* stat(cgroup path).st_ino                     */
     __u32 target_level;  /* depth under /sys/fs/cgroup (ancestor gate)    */
     __u8  exact_flag;    /* 1 = leaf-only gate, 0 = ancestor-inclusive    */
     __u8  system_wide;   /* 1 = no cgroup target (agg_global only)        */
-    __u16 _pad0;
+    __u8  target_has_io; /* 1 = target has its own io css (ADR-0015)      */
+    __u8  _pad0;
 };
 
 /*

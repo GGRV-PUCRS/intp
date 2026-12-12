@@ -12,7 +12,10 @@
  * C7: the canonical unit stays %-of-interval service time — the
  * project's declared canonical blk model; io_ticks is the stable
  * backends' declared degraded model). Per-cgroup the sum comes from
- * the target's agg_per_cgroup slot (current-task gate at completion),
+ * the target's agg_per_cgroup slot (the request's owner cgroup, read
+ * from bio->bi_blkg at issue, when the target has its own io css, else
+ * the submitting task; a deliberate deviation from v3.3, which gated on
+ * the task current at completion, ADR-0015),
  * system-wide from agg_global. The diagnostic blk_MBps volume column
  * is NOT ported (diagnostics land in a later phase).
  */

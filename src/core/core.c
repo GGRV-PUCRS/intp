@@ -404,6 +404,23 @@ static void print_cpu_norm(FILE *f, const struct intp_ctx *ctx,
 	fprintf(f, "      \"normalization_cpus\": %ld,\n", n > 0 ? n : 1);
 }
 
+/* --print-schema: how the eBPF blk backend decides that a request is the
+ * cgroup target's (ADR-0015). The request owner (bio blkcg) when the target
+ * has its own io controller, else the submitting task; the loader reads the
+ * same file once at attach. */
+static void print_blk_attribution(FILE *f, const struct intp_ctx *ctx,
+				  const struct intp_core_backend *b)
+{
+	const char *cg = ctx->target.cgroup_path;
+
+	if (!cg || strcmp(b->id, "ebpf_svctm") != 0 || !b->scope ||
+	    strcmp(b->scope, "cgroup") != 0)
+		return;
+	fprintf(f, "      \"attribution\": \"%s\",\n",
+		procutil_cgroup_has_controller(cg, "io") == 1 ? "request_owner"
+							      : "submitter");
+}
+
 static const char *target_kind_str(const struct intp_ctx *ctx)
 {
 	switch (ctx->opts.target.kind) {
@@ -524,6 +541,8 @@ int intp_core_print_schema(struct intp_ctx *ctx, int fd)
 				print_mbw_ceiling(f, ctx);
 			if (strcmp(metric, "cpu") == 0)
 				print_cpu_norm(f, ctx, b);
+			if (strcmp(metric, "blk") == 0)
+				print_blk_attribution(f, ctx, b);
 		}
 		fprintf(f, "      \"rejected\": [");
 		for (int r = 0; r < sel->n_rejected; r++) {
