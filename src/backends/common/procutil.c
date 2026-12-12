@@ -555,3 +555,40 @@ double procutil_cgroup_cpu_capacity(const char *cgroup_path)
 	}
 	return cap;
 }
+
+int procutil_controller_listed(const char *list, const char *name)
+{
+	if (!list || !name || !*name)
+		return 0;
+
+	size_t n = strlen(name);
+	const char *p = list;
+
+	while (*p) {
+		while (*p == ' ' || *p == '\t' || *p == '\n')
+			p++;
+		if (!*p)
+			break;
+
+		const char *tok = p;
+
+		while (*p && *p != ' ' && *p != '\t' && *p != '\n')
+			p++;
+		if ((size_t)(p - tok) == n && strncmp(tok, name, n) == 0)
+			return 1;
+	}
+	return 0;
+}
+
+int procutil_cgroup_has_controller(const char *cgroup_path, const char *name)
+{
+	if (!cgroup_path || !*cgroup_path)
+		return -1;
+
+	char path[1100], buf[512];
+
+	snprintf(path, sizeof(path), "%s/cgroup.controllers", cgroup_path);
+	if (procutil_read_file(path, buf, sizeof(buf)) < 0)
+		return -1;
+	return procutil_controller_listed(buf, name);
+}

@@ -103,4 +103,14 @@ int procutil_count_cpulist(const char *list);
  * --cpu-norm=cgroup. */
 double procutil_cgroup_cpu_capacity(const char *cgroup_path);
 
+/* Is `name` a whole token of a whitespace-separated controller list such
+ * as the contents of cgroup.controllers ("cpuset cpu io memory pids")?
+ * Returns 1 or 0. */
+int procutil_controller_listed(const char *list, const char *name);
+
+/* Does the cgroup v2 path have its own css for controller `name`, i.e. is
+ * `name` listed in <cgroup_path>/cgroup.controllers? Returns 1 or 0, -1
+ * when the file cannot be read. intp only (ADR-0015). */
+int procutil_cgroup_has_controller(const char *cgroup_path, const char *name);
+
 #endif /* INTP_PROCUTIL_H */
