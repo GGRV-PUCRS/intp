@@ -84,6 +84,11 @@ measure; both are now selection-time properties in `--print-schema`:
   speed) makes the
   percentage relative, not absolute (across-intp C34); reads carry the
   note `ceiling_fallback` unless `--mem-bw-max-bps` overrides it.
+- **mbw `event_encoding`** (ADR-0016): `imc_sysfs_alias` when the
+  `perf_uncore_imc` counters use the kernel's CAS_COUNT aliases,
+  `imc_fixed_skx` when the PMU has no `cas_count` alias and the
+  Skylake-SP encoding is used; reads on the latter carry the note
+  `imc_fixed_encoding`.
 
 ### 3. Units: ratio in the schema-facing surfaces, percent in legacy
 
