@@ -4,10 +4,12 @@
 # run-remote-gate.sh — the release-blocking RDT validation gate.
 #
 # Runs the gates that only an RDT-capable host can close, against the
-# Hetzner Sapphire Rapids testbed (or any resctrl-capable target).
+# host given as the first argument. The gate host is a 2x Xeon Silver
+# 4514Y host (Emerald Rapids, DDR5, kernel 7.3.8); any resctrl-capable
+# target works.
 #
-#   DO NOT run this while the testbed is busy with a research
-#   campaign. Coordinate with the operator first. Every step is
+#   DO NOT run this while the host is busy with a research campaign
+#   or other validation runs. Coordinate with the operator first. Every step is
 #   minutes, not hours; cleanup traps remove workloads, the scratch
 #   tree, and any intp_v2_* resctrl mon_groups this run created.
 #
@@ -38,8 +40,9 @@
 #                    event family (ADR-0012)
 #
 # Steps 1-6 (and 9 with a guest) green => the release may be tagged.
-# Any red => fix in intp (never in across-intp) and re-run the failed
-# step; each step is independently re-runnable.
+# Any red => fix in intp first (the fix is then ported to the affected
+# across-intp variants, SYNC.md) and re-run the failed step; each step
+# is independently re-runnable.
 #
 # Environment:
 #   INTP_REMOTE_SCRATCH   remote scratch dir (default /root/intp-gate)
