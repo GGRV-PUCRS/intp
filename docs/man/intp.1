@@ -82,7 +82,10 @@ target kind.
 .B \-\-exact
 Leaf-only cgroup matching: attribute only events of tasks in exactly
 the targeted cgroup, not its descendants (default: the whole
-subtree).
+subtree). Exception for eBPF \fBblk\fR: writeback of pages dirtied in a
+descendant that has no io controller of its own is charged to the
+target, because the kernel records the target as the owner of that
+I/O.
 .TP
 .B \-\-cpu\-norm \fIMODE\fR
 Divisor of the cpu metric for a cgroup target.
@@ -158,9 +161,12 @@ sampling interval).
 reproducing across-intp v2.1.
 .B ebpf
 (alias \fBv3.3\fR) runs only the eBPF lineage plus the resctrl
-backends v3.3 shares, reproducing across-intp v3.3; it exits with status
-2 when eBPF cannot load. Under a single lineage a metric that lineage
-cannot serve reads unavailable instead of borrowing from the other.
+backends v3.3 shares, reproducing across-intp v3.3 except for
+per-cgroup \fBblk\fR, which intp charges to the request's owner cgroup
+(or its submitter) instead of the task current at completion; it exits
+with status 2 when eBPF cannot load. Under a single lineage a metric
+that lineage cannot serve reads unavailable instead of borrowing from
+the other.
 .TP
 .B \-\-disable\-backend \fINAME\fR
 Skip a backend during selection. \fINAME\fR is a backend id

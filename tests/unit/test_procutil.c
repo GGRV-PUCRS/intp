@@ -93,6 +93,47 @@ static void test_cpu_capacity(void)
 	INTP_EXPECT(procutil_cgroup_cpu_capacity(NULL) <= 0.0);
 }
 
+/* eBPF per-cgroup blk decides by request owner only when the target has
+ * its own io css: "io" must be a whole token of cgroup.controllers
+ * (ADR-0015). */
+static void test_has_controller(void)
+{
+	INTP_EXPECT_EQ(procutil_controller_listed("cpuset cpu io memory pids\n",
+						  "io"),
+		       1);
+	INTP_EXPECT_EQ(procutil_controller_listed("io\n", "io"), 1);
+	INTP_EXPECT_EQ(procutil_controller_listed("cpu memory pids\n", "io"),
+		       0);
+	/* prefixes and suffixes of other tokens are not a match */
+	INTP_EXPECT_EQ(procutil_controller_listed("iox ion rdma\n", "io"), 0);
+	INTP_EXPECT_EQ(procutil_controller_listed("bio\n", "io"), 0);
+	INTP_EXPECT_EQ(procutil_controller_listed("", "io"), 0);
+	INTP_EXPECT_EQ(procutil_controller_listed(NULL, "io"), 0);
+
+	char top[] = "/tmp/intp-ctrltest-XXXXXX";
+
+	if (!mkdtemp(top)) {
+		INTP_EXPECT(0 && "mkdtemp failed");
+		return;
+	}
+
+	char child[96];
+
+	snprintf(child, sizeof(child), "%s/child", top);
+	INTP_EXPECT(mkdir(child, 0755) == 0);
+
+	write_cg_file(top, "cgroup.controllers", "cpuset cpu io memory pids\n");
+	write_cg_file(child, "cgroup.controllers", "cpu memory pids\n");
+	INTP_EXPECT_EQ(procutil_cgroup_has_controller(top, "io"), 1);
+	INTP_EXPECT_EQ(procutil_cgroup_has_controller(child, "io"), 0);
+
+	char missing[128];
+
+	snprintf(missing, sizeof(missing), "%s/absent", top);
+	INTP_EXPECT_EQ(procutil_cgroup_has_controller(missing, "io"), -1);
+	INTP_EXPECT_EQ(procutil_cgroup_has_controller(NULL, "io"), -1);
+}
+
 /* Build a fake nested cgroup tree (top has NO direct procs, the payload
  * lives in child + grandchild cgroups — the incus/lxc layout) and check
  * that the recursive reader captures the descendants the non-recursive
@@ -263,6 +304,7 @@ int main(void)
 	test_cgroup_threads_recursion();
 	test_proc_tasks();
 	test_cpu_capacity();
+	test_has_controller();
 
 	return INTP_TEST_END();
 }

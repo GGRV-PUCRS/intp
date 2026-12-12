@@ -145,7 +145,7 @@ binary can stand in for either research variant:
 | ----------------- | ---------------------------------------------- | ----------------- |
 | `auto` (default)  | eBPF where it probes and keeps scope, else C   | the hybrid        |
 | `stable` (`c`)    | stable-ABI backends and the shared resctrl ones | across-intp v2.1  |
-| `ebpf` (`v3.3`)   | eBPF backends and the shared ones              | across-intp v3.3  |
+| `ebpf` (`v3.3`)   | eBPF backends and the shared ones              | across-intp v3.3, except per-cgroup `blk` |
 
 Under `stable` or `ebpf` a metric the lineage cannot serve reads
 unavailable instead of borrowing from the other: `--engine=ebpf` gives
@@ -159,7 +159,12 @@ measures system-wide. v3.3 is the per-cgroup variant: without a cgroup
 target it reads 0 for every cgroup-scoped column, while
 `--engine=ebpf` reads the host-wide counters there (as v3.2, its
 system-wide counterpart, does). Compare `--engine=ebpf` with v3.3 on a
-cgroup target.
+cgroup target. Per-cgroup `blk` intentionally differs (ADR-0015): v3.3
+charges a request to the task current at completion, which runs in
+interrupt context, while intp charges it to the request's owner cgroup
+when the target has its own io controller, and otherwise to the
+submitting task. `--print-schema` reports which as `attribution`
+(`request_owner` or `submitter`).
 
 For finer control, `--force-backend` picks a backend per metric from
 either lineage, core or portable, and overrides the engine for that

@@ -13,6 +13,24 @@ in any minor release and will be flagged in the relevant section below.
 
 ### Fixed
 
+- Per-cgroup `blk` on the eBPF engine: service time is charged to the
+  request's owner cgroup (`bio->bi_blkg`), read when the request is
+  issued, instead of to the task current at completion. Completion runs
+  in interrupt context, so writeback and any completion landing away
+  from the submitter were lost or charged to a bystander: on a SAS RAID
+  controller under buffered writes a cgroup that kept the disk 95 % busy
+  read 1.4 %. The owner decides alone when the target has its own io
+  controller (`io` in its `cgroup.controllers`). Otherwise (a systemd
+  slice without `IOAccounting`), and for requests without a bio, the
+  submitting task decides, stamped at `block_rq_insert`: the task that
+  issues a request runs the hardware queue, which under an I/O scheduler
+  is often another cgroup's task or a kblockd worker. Under `--exact`,
+  requests submitted from a descendant are no longer charged to the
+  leaf. Requests are keyed by pointer from insert to completion
+  (`tp_btf`); the writeback byte top-up on `block_bio_complete` is gone.
+  `--print-schema` reports the rule in use as `attribution`. This is an
+  intentional divergence from across-intp v3.3: `--engine=ebpf` no
+  longer reproduces v3.3 for per-cgroup `blk` (ADR-0015, SYNC.md).
 - `mbw` on multi-socket hosts: the uncore backend opened each IMC PMU on
   CPU 0 only and so counted the first socket alone; it now opens every
   CPU of the PMU's cpumask. Free-running IMC pseudo PMUs are skipped.
