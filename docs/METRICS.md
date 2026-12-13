@@ -316,6 +316,67 @@ group down on exit, and reaps groups left behind by a crashed run.
 
 ---
 
+## Comparing tenants: filesystem and swap
+
+Two settings outside intp change what it reads for a tenant that writes
+files or reaches its memory limit: the filesystem under the tenant's
+scratch files, and the tenant's swap limit. Container engines choose
+both, and each chooses differently, so two deployments of one workload
+can differ in `blk` and `mbw` for reasons that are not the deployment.
+Check both before comparing tenants. The measurements behind this
+section are in across-intp decision C43 ([SYNC.md](../SYNC.md)).
+
+**The filesystem decides whether a file-writing workload is disk-bound
+or memory-bound.** On ext4, a file truncated to zero and written again
+is flushed to disk when it is closed (`auto_da_alloc`, on by default).
+btrfs has no such flush, and the data can live and die in the page
+cache. On a 2x Xeon Silver 4514Y host, intp read `blk` 100 % for a
+stress-ng `--hdd` stressor with its files on ext4, and 0 with them on
+btrfs, where the stressor loaded memory bandwidth instead. Without a
+mounted volume, a container writes into its engine's storage: overlayfs
+over the filesystem that holds `/var/lib/docker` (or podman's storage),
+or the Incus storage pool (btrfs, zfs, lvm or a directory). On that
+host the engines' storage sat
+on a btrfs root while bare-metal runs wrote to an ext4 data partition,
+and that alone separated bare metal from the containers. Put each
+tenant's scratch files on the same filesystem in every environment you
+compare, for example a bind-mounted host directory, and record which
+filesystem it is.
+
+**Engines set swap differently.** Docker and podman give a container
+started with `--memory X` as much swap again (`memory.swap.max = X`).
+Incus 6.0 writes `memory.swap.max = 0`, even with
+`limits.memory.swap=true`, and the kubelet gives pods none by default
+(`NoSwap`). A cgroup you create yourself has no swap limit (`max`). At
+its memory limit, a tenant without swap evicts its own file pages and
+reads them back from disk. intp reports that as disk and
+memory-bandwidth load of the tenant: the reading is right, but the
+cause is the limit, not the application. On the same host, a
+memory-bound stressor at its limit read 1 to 4 MB/s from disk under
+docker and 340 MB/s to 1.7 GB/s under Incus, where `blk` reached 71 %.
+Read `memory.max` and `memory.swap.max` in each tenant's cgroup before
+interpreting `blk` or `mbw`, and set the same swap limit where you
+compare engines (`--memory-swap` for docker and podman,
+`lxc.cgroup2.memory.swap.max` through `raw.lxc` for Incus).
+
+**Past memory plus swap, a system container behaves differently.**
+Equal swap limits hold only while the host's swap device has room.
+Once memory and swap are both exhausted, an application container
+(docker, podman), which runs only the workload, loses processes to the
+OOM killer. A system container (Incus, LXC) runs its own init and
+daemons inside the same limit: they are evicted too and read their
+executables back from disk, which shows in `blk` (systemd, journald and
+rsyslogd led the major faults on that host). This is a property of the
+engine, not a setting to match. Size a memory-bound workload to fit in
+memory plus swap, or compare engines with this in mind.
+
+**Know the host's ext4 mode.** An ext4 mounted `noauto_da_alloc` does
+not flush at close, and behaves like btrfs for the pattern above.
+Check the mount options of the filesystem under each tenant's files
+(`findmnt -T <dir>`).
+
+---
+
 ## Cross-variant equivalence (heritage from `across-intp`)
 
 The metric definitions above are the *aligned* ones documented in

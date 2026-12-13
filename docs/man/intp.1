@@ -281,6 +281,39 @@ with the reason recorded in the schema.
 .SH EXIT STATUS
 0 on success; 1 on runtime failure; 2 on usage errors. \fB\-\-probe\fR
 uses 0/2/3/4/5 as described above.
+.SH CAVEATS
+Two settings outside intp change what it reads for a tenant that
+writes files or reaches its memory limit.
+The filesystem under the tenant's scratch files decides whether a
+file-writing workload is disk-bound or memory-bound: ext4, with its
+default
+.BR auto_da_alloc ,
+flushes a file truncated and written again when it is closed, btrfs
+does not, and a container writes into its engine's storage unless a
+volume is mounted.
+The swap limit differs by engine: docker and podman allow as much swap
+as memory, Incus 6.0 none, and the kubelet none by default.
+At its memory limit a tenant without swap re-reads its own file pages,
+which intp reports as
+.B blk
+and
+.B mbw
+load.
+Compare tenants whose files sit on the same filesystem, and read
+.I memory.swap.max
+in each tenant's cgroup before reading
+.B blk
+or
+.BR mbw .
+Details: "Comparing tenants: filesystem and swap" in
+.IR METRICS.md ,
+installed as
+.I /usr/share/doc/intp/METRICS.md.gz
+on Debian and Ubuntu (package
+.BR intp\-doc ),
+and online at
+.br
+https://github.com/GGRV\-PUCRS/intp/blob/main/docs/METRICS.md.
 .SH EXAMPLES
 Profile the whole host once a second, JSONL on stdout:
 .PP

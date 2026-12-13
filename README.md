@@ -194,6 +194,9 @@ Local documentation:
 
 - [docs/VISION.md](docs/VISION.md) — *Why `intp`, and why now.*
 - [docs/ROADMAP.md](docs/ROADMAP.md) — *The steps to the official package.*
+- [Comparing tenants: filesystem and swap](docs/METRICS.md#comparing-tenants-filesystem-and-swap)
+  — *Two settings outside intp that change `blk` and `mbw` for a
+  container or other tenant; check them before comparing.*
 
 ## Citation
 

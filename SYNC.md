@@ -122,6 +122,21 @@ Metric formula questions are settled by across-intp's
 per-cgroup `nets` byte-share proxy divergence (upstream decision C2)
 is encoded in the parity tooling, not just documented.
 
+## Measurement guidance from across-intp
+
+Some upstream decisions change no code intp shares, but change how its
+readings should be taken. intp documents those for its users:
+
+- **C43** (across-intp
+  [PR #19](https://github.com/GGRV-PUCRS/across-intp/pull/19), not yet
+  in a tag). The benchmark harness now gives every engine one ext4 work
+  directory and the same swap limit, because the filesystem under a
+  tenant's files and the tenant's swap limit changed `blk` and `mbw`
+  more than the deployment did. The harness is research-only, so a
+  re-sync ports nothing; the guidance is in
+  [METRICS.md](docs/METRICS.md#comparing-tenants-filesystem-and-swap)
+  and the man page's CAVEATS.
+
 ## Re-running cross-repo parity
 
 `tests/regression/xval.sh --cross` compares this repo's binary
