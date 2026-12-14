@@ -8,8 +8,9 @@
  *
  *   cpu = cpu_on_ns_sum / (interval_ns * num_cores) * 100, clamped
  *
- * cpu_on_ns_sum is the on-CPU time closed at sched_switch, gated on
- * the outgoing task's cgroup identity (ancestor gate). Per-cgroup the
+ * cpu_on_ns_sum is the runtime the kernel accounts in update_curr(),
+ * summed from sched_stat_runtime and gated on the task's cgroup
+ * identity (ancestor gate; ADR-0017). Per-cgroup the
  * sum comes from the target's agg_per_cgroup slot, system-wide from
  * agg_global (where the gate passes everything). num_cores resolves
  * through detect_cached(), v3.3's caps.num_cores.
@@ -32,23 +33,23 @@ static struct {
 
 static struct intp_core_backend cpu_ebpf_backend;
 
-/* AUTO engine: keep a per-PID target's scope, and otherwise prefer the
- * exact accounting of cgroup cpu.stat or /proc/stat. The eBPF reading
- * credits on-CPU time only when a task is switched out, so a CPU-bound
- * task that is rarely switched out is under-counted, and a thread
- * already on a CPU when the program attaches is not counted until its
- * next switch. First seen inside KVM guests (JSA section 6.1.2); on a
- * kernel with lazy preemption it also happens on bare metal: four busy
- * workers on four CPUs read 26 % instead of 100 %. --force-backend
- * cpu:ebpf_sched or --engine=ebpf keep it. */
+/* AUTO engine: keep a per-PID target's scope, and otherwise prefer
+ * cgroup cpu.stat or /proc/stat, which read the same kernel accounting
+ * without a BPF program. Through the v3.3 port of across-intp v0.2.3
+ * the eBPF reading credited on-CPU time only when a task was switched
+ * out, so a CPU-bound task that was rarely switched out was
+ * under-counted (inside KVM guests, JSA section 6.1.2, and on bare
+ * metal under lazy preemption: four busy workers on four CPUs read
+ * 26 % instead of 100 %). It now sums sched_stat_runtime (ADR-0017);
+ * AUTO keeps the cheaper reading. --force-backend cpu:ebpf_sched or
+ * --engine=ebpf select it. */
 static const char *cpu_ebpf_defer(void)
 {
 	if (intp_ebpf_pid_target())
 		return "per-PID target: eBPF attributes per cgroup or "
 		       "system-wide only, so the per-PID backend is kept";
-	return "credits on-CPU time only at sched_switch, so a rarely "
-	       "switched-out task is under-counted; cpu.stat or procfs "
-	       "preferred";
+	return "cpu.stat or procfs read the same kernel accounting "
+	       "without a BPF program, so they are preferred";
 }
 
 static int cpu_ebpf_probe(void)
@@ -120,7 +121,7 @@ static void cpu_ebpf_cleanup(void)
 static struct intp_core_backend cpu_ebpf_backend = {
 	.metric = "cpu",
 	.id = "ebpf_sched",
-	.description = "eBPF sched_switch on-CPU time, cgroup-identity gated",
+	.description = "eBPF sched_stat_runtime CPU time, cgroup gated",
 	.model = "sched_oncpu_share",
 	.scope = "system",
 	.requires = "requires eBPF (kernel 5.8+, BTF, CAP_BPF or root)",

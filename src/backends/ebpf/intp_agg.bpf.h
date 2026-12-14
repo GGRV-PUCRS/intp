@@ -1,12 +1,12 @@
 /* SPDX-License-Identifier: MIT */
 /*
  * Ported from across-intp:
- *   variants/v3.3-ebpf-core-cgroup/src/intp_agg.bpf.h @ e0cb443acfa6 (v0.2.3)
+ *   variants/v3.3-ebpf-core-cgroup/src/intp_agg.bpf.h @ 7774863a9aab (branch fix/post-v023-audit)
  * Frozen; identical to the origin apart from this header and comments
- * that cite ADR-0015 where the origin cites its D25. struct intp_config
- * carries target_has_io, taken from the former padding, for the
- * per-cgroup blk owner attribution: an intp divergence through v0.2.2
- * (ADR-0015), adopted by across-intp v0.2.3 (ADR-0017).
+ * that cite ADR-0015 or ADR-0017 where the origin cites its D25 or D27.
+ * struct intp_config carries target_has_io, taken from the former
+ * padding, for the per-cgroup blk owner attribution: an intp divergence
+ * through v0.2.2 (ADR-0015), adopted by across-intp v0.2.3 (ADR-0017).
  */
 
 /*
@@ -116,9 +116,9 @@ struct intp_config {
  *      (svctm = complete - issue) and request count + bytes, attributed to
  *      the owning cgroup via the bio's blkcg (bio->bi_blkg). blk = svctm /
  *      interval_ns * 100 -- canonical unit unchanged (C7).
- *   cpu_on_ns_sum : aggregate on-CPU ns of the cgroup's tasks at
- *      sched_switch; userspace normalizes against (interval_ns *
- *      num_cores).
+ *   cpu_on_ns_sum : aggregate on-CPU ns of the cgroup's tasks, summed
+ *      from sched_stat_runtime (the kernel's own runtime accounting, ADR-0017);
+ *      userspace normalizes against (interval_ns * num_cores).
  *   llc_refs / llc_misses : already scaled by perf_event sample_period
  *      so the ratio stays correct regardless of the period chosen.
  */

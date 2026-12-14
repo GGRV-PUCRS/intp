@@ -548,7 +548,7 @@ int intp_ebpf_acquire(void)
 	    attach_prog(st.skel->progs.tp_block_rq_requeue) == 0 &&
 	    attach_prog(st.skel->progs.tp_block_rq_merge) == 0)
 		st.attached |= INTP_EBPF_BLK;
-	if (attach_prog(st.skel->progs.tp_sched_switch) == 0)
+	if (attach_prog(st.skel->progs.tp_cpu_runtime) == 0)
 		st.attached |= INTP_EBPF_CPU;
 	{
 		/* tp_schedlat counts psp and idle_preempt on its own;

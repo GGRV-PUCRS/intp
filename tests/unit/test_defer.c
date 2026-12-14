@@ -93,7 +93,7 @@ int main(void)
 	/* --- bare metal, system-wide: the eBPF cpu backend defers --- */
 	INTP_EXPECT_EQ(intp_core_open_ex(NULL, &ex, &ctx), 0);
 	INTP_EXPECT(mentions(reason_for(find_sel(ctx, "cpu"), "ebpf_sched"),
-			     "sched_switch"));
+			     "cpu.stat or procfs"));
 	INTP_EXPECT_NOT_NULL(find_sel(ctx, "cpu")->active);
 	INTP_EXPECT_STREQ(find_sel(ctx, "cpu")->active->id, "procfs_system");
 	intp_close(ctx);
@@ -110,7 +110,7 @@ int main(void)
 	caps->env = ENV_VM;
 	INTP_EXPECT_EQ(intp_core_open_ex(NULL, &ex, &ctx), 0);
 	INTP_EXPECT(mentions(reason_for(find_sel(ctx, "cpu"), "ebpf_sched"),
-			     "sched_switch"));
+			     "cpu.stat or procfs"));
 	INTP_EXPECT(!mentions(reason_for(find_sel(ctx, "llcmr"), "ebpf_perf"),
 			      "KVM guest"));
 	INTP_EXPECT_NOT_NULL(find_sel(ctx, "cpu")->active);
@@ -121,7 +121,7 @@ int main(void)
 	ex.engine = INTP_ENGINE_EBPF;
 	INTP_EXPECT_EQ(intp_core_open_ex(NULL, &ex, &ctx), 0);
 	INTP_EXPECT(!mentions(reason_for(find_sel(ctx, "cpu"), "ebpf_sched"),
-			      "sched_switch"));
+			      "cpu.stat or procfs"));
 	intp_close(ctx);
 
 	/* --force-backend overrides the guest rule under AUTO. */
