@@ -122,6 +122,32 @@ Metric formula questions are settled by across-intp's
 per-cgroup `nets` byte-share proxy divergence (upstream decision C2)
 is encoded in the parity tooling, not just documented.
 
+## Measurement guidance from across-intp
+
+Some upstream decisions change no code intp shares, but change how its
+readings should be taken. intp documents those for its users:
+
+- **C43** (across-intp
+  [v0.2.4](https://github.com/GGRV-PUCRS/across-intp/releases/tag/v0.2.4)).
+  The benchmark harness now gives every engine one ext4 work
+  directory and the same swap limit, because the filesystem under a
+  tenant's files and the tenant's swap limit changed `blk` and `mbw`
+  more than the deployment did. The harness is research-only, so a
+  re-sync ports nothing; the guidance is in
+  [METRICS.md](docs/METRICS.md#comparing-tenants-filesystem-and-swap)
+  and the man page's CAVEATS.
+- **C44** (same release). The kubelet sets `memory.oom.group = 1` and, by
+  default, no swap on a pod's container cgroup, so the first OOM kill
+  ends the pod while the other engines lose one process. The harness
+  writes `memory.oom.group = 0` and the other engines' swap limit into
+  that cgroup after the pod starts. Research-only as well; the guidance
+  is in the same METRICS.md section.
+- **D28** (same release). MBM does not count memory traffic of the Data
+  Streaming Accelerator: copies offloaded to it read `mbw` 0 for the
+  tenant and show only in the system IMC. Recorded upstream without a
+  code change; documented in the `mbw` entry of
+  [METRICS.md](docs/METRICS.md#semantic-models-adr-0010).
+
 ## Re-running cross-repo parity
 
 `tests/regression/xval.sh --cross` compares this repo's binary

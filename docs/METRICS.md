@@ -221,7 +221,16 @@ model family:
   `--print-schema`). A PMU with no `cas_count` alias gets the fixed
   Skylake-SP encoding (`imc_fixed_skx`, note `imc_fixed_encoding`),
   which matches the kernel only on Skylake-SP and older servers
-  (ADR-0016).
+  (ADR-0016). A cgroup or PID target's `mbw` always comes from
+  `resctrl_mbm`, since the uncore backends cannot attribute bandwidth,
+  and MBM charges traffic to the RMID of the core that issued it.
+  Copies offloaded to a device carry none: on a 2x Xeon Silver 4514Y
+  host, a cgroup copying 27.8 GB/s through the Data Streaming
+  Accelerator from user space read `mbw` 0 while the system IMC read
+  56 GB/s, and MBM summed over the host missed it too. Only the
+  system-wide IMC reading sees that traffic (across-intp D28; kernel
+  users of the accelerators, such as zswap compression, were not
+  tested).
 
 Units: the C API/JSONL/Prometheus carry ratios [0,1]; `tsv-legacy-v1`
 renders integer percent (the frozen IADA contract). Canonical formula
@@ -313,6 +322,93 @@ groups are mutually exclusive — a PID can be in exactly one
 `mon_group` at a time. `intp` creates its own `mon_group` for the
 target, re-enrolls the target's live tasks on a cadence, tears the
 group down on exit, and reaps groups left behind by a crashed run.
+
+---
+
+## Comparing tenants: filesystem and swap
+
+Settings outside intp change what it reads for a tenant that writes
+files or reaches its memory limit: the filesystem under the tenant's
+scratch files, and how the tenant's cgroup handles memory pressure (its
+swap limit and, for a pod, its OOM policy). Container engines choose
+these, and each chooses differently, so two deployments of one workload
+can differ in their readings for reasons that are not the deployment.
+Check them before comparing tenants. The measurements behind this
+section are in across-intp decisions C43 and C44
+([SYNC.md](../SYNC.md)).
+
+**The filesystem decides whether a file-writing workload is disk-bound
+or memory-bound.** On ext4, a file truncated to zero and written again
+is flushed to disk when it is closed (`auto_da_alloc`, on by default).
+btrfs has no such flush, and the data can live and die in the page
+cache. On a 2x Xeon Silver 4514Y host, intp read `blk` 100 % for a
+stress-ng `--hdd` stressor with its files on ext4, and 0 with them on
+btrfs, where the stressor loaded memory bandwidth instead. Without a
+mounted volume, a container writes into its engine's storage: overlayfs
+over the filesystem that holds `/var/lib/docker` (or podman's storage),
+or the Incus storage pool (btrfs, zfs, lvm or a directory). On that
+host the engines' storage sat
+on a btrfs root while bare-metal runs wrote to an ext4 data partition,
+and that alone separated bare metal from the containers. Put each
+tenant's scratch files on the same filesystem in every environment you
+compare, for example a bind-mounted host directory, and record which
+filesystem it is.
+
+**Engines set swap differently.** Docker and podman give a container
+started with `--memory X` as much swap again (`memory.swap.max = X`).
+Incus 6.0 writes `memory.swap.max = 0`, even with
+`limits.memory.swap=true`. The kubelet's default `NoSwap` gives pods
+none, and `LimitedSwap` gives swap only to Burstable pods, so a pod with
+limits alone gets none either. A cgroup you create yourself has no swap
+limit (`max`). At its memory limit, a tenant without swap evicts its own
+file pages and reads them back from disk. intp reports that as disk and
+memory-bandwidth load of the tenant: the reading is right, but the
+cause is the limit, not the application.
+
+**A pod loses its whole container at the first OOM kill.** The kubelet
+sets `memory.oom.group = 1` on a pod's container cgroup, so the kernel's
+first OOM kill takes every process in it. Docker, podman, Incus and a
+bare cgroup leave it at 0 and lose one process. On the same host, a
+memory-bound stressor's pod died about 11 s into its run, and intp
+spent the rest of the window measuring an empty tenant.
+
+Read `memory.max`, `memory.swap.max` and `memory.oom.group` in each
+tenant's cgroup before interpreting its readings, and set the same
+values where you compare engines: `--memory-swap` for docker and podman,
+`lxc.cgroup2.memory.swap.max` through `raw.lxc` for Incus, and for a
+pod, `memory.oom.group = 0` and the swap limit written into its
+container's cgroup once it runs. The pod's own cgroup above it has no
+swap limit, so the container's applies, and the kubelet does not rewrite
+either file. With both set, the pod above ran to the end and read `blk`
+7, `mbw` 14 and `cpu` 12, as docker did. The kubelet's
+`singleProcessOOMKill: true` covers the OOM part only, for every pod on
+the node, and not the swap. Compare the `memory.max` values themselves,
+not the strings you passed: Kubernetes reads `41G` as 41 x 10^9 bytes
+(`41Gi` is 41 GiB), while docker and podman read `41g` as 41 GiB, so the
+same number gives a pod 7 % less memory.
+
+**Past memory plus swap, a system container can stall.** Equal swap
+limits hold only while the host's swap device has room. Once memory and
+swap are both exhausted, an application container (docker, podman, or a
+pod set as above) or a bare cgroup, which runs only the workload, has no
+other file pages to give up, and the OOM killer ends a process. A system
+container (Incus, LXC) runs its own init and daemons inside the same
+limit. The limit keeps evicting their file pages, they read them back
+from disk, and the kernel counts that as reclaim progress and defers the
+OOM killer. On that host, 4 of 8 such Incus runs stalled 27 to 56 s in:
+from then on intp read `blk` 100 % and `mbw` 0, the host read at the
+disk's speed (1.1 to 1.2 GB/s), and the workload made no progress. intp
+was measuring a stalled tenant, not the workload. The other runs read 18
+to 97 MB/s and `blk` 7 to 10 %, close to docker, and none of 16
+bare-metal and docker runs stalled. Which outcome a run gets is chance,
+and averaged over a run a stall looks like heavy disk load of the
+application. This is a property of the engine, not a setting to match:
+size a memory-bound workload to fit in memory plus swap.
+
+**Know the host's ext4 mode.** An ext4 mounted `noauto_da_alloc` does
+not flush at close, and behaves like btrfs for the pattern above.
+Check the mount options of the filesystem under each tenant's files
+(`findmnt -T <dir>`).
 
 ---
 

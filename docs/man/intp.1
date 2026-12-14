@@ -281,6 +281,54 @@ with the reason recorded in the schema.
 .SH EXIT STATUS
 0 on success; 1 on runtime failure; 2 on usage errors. \fB\-\-probe\fR
 uses 0/2/3/4/5 as described above.
+.SH CAVEATS
+Settings outside intp change what it reads for a tenant that writes
+files or reaches its memory limit.
+.PP
+The filesystem under the tenant's scratch files decides whether a
+file-writing workload is disk-bound or memory-bound: ext4, with its
+default
+.BR auto_da_alloc ,
+flushes a file truncated and written again when it is closed, btrfs
+does not, and a container writes into its engine's storage unless a
+volume is mounted.
+Compare tenants whose files sit on the same filesystem.
+.PP
+The swap limit differs by engine: docker and podman allow as much swap
+as memory, Incus 6.0 none, and the kubelet none by default.
+At its memory limit a tenant without swap re-reads its own file pages,
+which intp reports as
+.B blk
+and
+.B mbw
+load.
+The kubelet also sets
+.I \%memory.oom.group
+to 1, so the first OOM kill ends a pod's whole container, where the
+other engines lose one process.
+Past memory plus swap, a system container (Incus, LXC) can stall while
+its own init and daemons re-read their files: intp then reads
+.B blk
+100\ % and
+.B mbw
+0 from a tenant that makes no progress.
+Read
+.IR \%memory.max ,
+.I \%memory.swap.max
+and
+.I \%memory.oom.group
+in each tenant's cgroup before interpreting its readings, and size
+memory-bound workloads to fit in memory plus swap.
+.PP
+Details: "Comparing tenants: filesystem and swap" in
+.IR METRICS.md ,
+installed as
+.I \%/usr/share/doc/intp/METRICS.md.gz
+on Debian and Ubuntu (package
+.BR intp\-doc ),
+and online at
+.br
+https://github.com/GGRV\-PUCRS/intp/blob/main/docs/METRICS.md.
 .SH EXAMPLES
 Profile the whole host once a second, JSONL on stdout:
 .PP
