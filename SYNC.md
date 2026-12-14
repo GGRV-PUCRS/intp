@@ -11,13 +11,17 @@ entries to `docs/DECISIONS-container.md`, `S` entries to
 
 ## The contract: pinned re-sync
 
-- **Current pin:** across-intp **`e0cb443acfa6`**, signed tag `v0.2.3`
-  (2026-12-12), recorded in
-  [ADR-0017](docs/design/0017-resync-across-intp-v0.2.3.md). The tag
-  carries the fixes for the four defects the 0.10.0 gate found, which
-  intp made first (across-intp D25, D26, C41); nothing upstream needed
-  porting here.
-  Earlier pins: `a1aad1a7277e` (tag `v0.2.2`,
+- **Current pin:** across-intp **`a45ebefa291a`**, signed tag `v0.2.4`
+  (2026-12-14), recorded in
+  [ADR-0018](docs/design/0018-resync-across-intp-v0.2.4.md). The tag
+  carries the two-socket audit (across-intp D27): intp's 0.10.0 fixes
+  for system-wide LL-cache events, the `netp` interface and the resctrl
+  rescan, ported upstream, and the eBPF `cpu` fix, which intp took from
+  it.
+  Earlier pins: `e0cb443acfa6` (tag `v0.2.3`,
+  [ADR-0017](docs/design/0017-resync-across-intp-v0.2.3.md); the four
+  defects the 0.10.0 gate found, fixed in intp first, across-intp D25,
+  D26, C41), `a1aad1a7277e` (tag `v0.2.2`,
   [ADR-0014](docs/design/0014-resync-v0.2.2-cpu-norm.md); the audit
   read `release/v0.2.2` at `5d90acc`, whose tree the tag's merge commit
   carries unchanged), `a214643cb1be` (tag `v0.2.1`,
@@ -61,17 +65,21 @@ Recorded in ADR-0014: the `--cpu-norm` basis is reported by
 `--print-schema` instead of a `# cpu normalization:` line in the TSV,
 which keeps its legacy header.
 
-Opened by intp 0.10.0, to be ported to v2.1 (ADR-0017): system-wide
-`llcmr`, the `llcocc` proxy and portable `membw_est` open one LL-cache
-event pair per online CPU; v2.1 `perfev.c` opens CPU 0 only, so
-without a PID or cgroup target `--engine=stable` differs from v2.1 for
-those metrics until the port lands.
+Recorded in ADR-0017: under `--engine=auto` the eBPF `cpu` backend
+steps aside outside KVM guests too, so intp reads `cpu.stat` or
+`/proc/stat`; `--engine=ebpf` reads `cpu` as v3.3 does.
 
-Known and not changed (ADR-0017): `llcocc` through resctrl divides by
-the L3 size times the socket count, as v2.1 does; v3.2 and v3.3 divide
-by one socket's L3 (and clamp at 100), so on a multi-socket host
-`--engine=ebpf` reads `llcocc` lower than v3.3 by the socket count
-unless `--llc-size-bytes` is given.
+Known and not changed (ADR-0018): `llcocc` is clamped at 99, as in
+v2.1; v3.2 and v3.3 clamp at 100.
+
+Closed at v0.2.4 (ADR-0018): system-wide `llcmr`, the `llcocc` proxy
+and portable `membw_est` open one LL-cache event pair per online CPU,
+the `netp` interface is the default-route interface, and the resctrl
+rescan of a cgroup target writes the TIDs the group lacks on every
+sample. intp made these in 0.10.0 and across-intp v2.1 and v3.3 now
+carry them. v3.3 also divides `llcocc` by the L3 size times the socket
+count, as intp and v2.1 do, and sums eBPF `cpu` from
+`sched_stat_runtime`, as intp's BPF program does.
 
 Closed at v0.2.3 (ADR-0017): per-cgroup eBPF `blk` by request owner,
 else submitter
@@ -89,7 +97,9 @@ Origins are paths in across-intp. Each was first ported at
 `2e87b30fc762`, audited at `24f26e5a5df1` (ADR-0012), at `a214643cb1be`
 (ADR-0013), where the v0.2.1 changes were ported, at v0.2.2
 (ADR-0014), where the cgroup cpu normalization was ported, and at
-v0.2.3 (ADR-0017), which took intp's gate fixes upstream.
+v0.2.3 (ADR-0017), which took intp's gate fixes upstream, and at
+v0.2.4 (ADR-0018), which took intp's 0.10.0 fixes upstream and gave it
+the eBPF `cpu` fix.
 
 | intp | across-intp origin |
 |---|---|
@@ -107,7 +117,7 @@ v0.2.3 (ADR-0017), which took intp's gate fixes upstream.
 | `src/backends/llcocc/llcocc_stable.c` | `variants/v2.1-c-abi-cgroup/src/llcocc.c` (+ hygiene in init) |
 | `src/backends/cpu/cpu_procfs.c` | `variants/v2.1-c-abi-cgroup/src/cpu.c` |
 | `src/backends/ebpf/cpu_ebpf.c` (cpu basis) | `variants/v3.3-ebpf-core-cgroup/src/{intp_agg.c,cgroup_cap.c}` (`compute_sample`, `--cpu-norm`) |
-| `src/backends/ebpf/intp_agg.bpf.{c,h}` (frozen; equal to the origin at v0.2.3 apart from comments, ADR-0017) | `variants/v3.3-ebpf-core-cgroup/src/intp_agg.bpf.{c,h}` |
+| `src/backends/ebpf/intp_agg.bpf.{c,h}` (frozen; equal to the origin at v0.2.4 apart from comments, ADR-0018) | `variants/v3.3-ebpf-core-cgroup/src/intp_agg.bpf.{c,h}` |
 | `src/backends/ebpf/ebpf_loader.c` + shims | `variants/v3.3-ebpf-core-cgroup/src/intp_agg.c` (split: skeleton lifecycle / map polling / compute_sample slices) |
 | `src/output/tsv_legacy.c` (rendering) | `variants/v2.1-c-abi-cgroup/intp-hybrid.c` (`emit_tsv`/`format_value`) |
 | `src/plugins/portable-metrics/` (stable-ABI backends) | `variants/v2.1-c-abi-cgroup/src/portable.c` |

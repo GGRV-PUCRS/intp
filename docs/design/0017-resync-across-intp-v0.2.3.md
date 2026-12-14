@@ -5,6 +5,7 @@
 - **Deciders:** Lead maintainer
 - **Supersedes:** [ADR-0014](0014-resync-v0.2.2-cpu-norm.md) as the current pin (its audit stays the baseline for the v0.2.2 sync), and the rule of [ADR-0012](0012-resync-across-intp.md) §6 that fixes found in intp stay in intp
 - **Amends:** [ADR-0015](0015-ebpf-blk-request-owner.md) and [ADR-0016](0016-imc-cas-encoding-from-sysfs.md): across-intp now carries both rules, so neither is a divergence at this pin
+- **Amended by:** [ADR-0018](0018-resync-across-intp-v0.2.4.md) (across-intp v0.2.4 ported the §4 changes opened by intp 0.10.0 and corrected the v3.3 `llcocc` denominator; they are no longer divergences)
 - **Related:** [SYNC.md](../../SYNC.md), across-intp `DECISIONS.md` D25 and D26, `docs/DECISIONS-container.md` C41
 
 ## Context

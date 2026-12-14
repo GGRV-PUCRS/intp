@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: GPL-2.0-only OR MIT */
 /*
  * Ported from across-intp:
- *   variants/v3.3-ebpf-core-cgroup/src/intp_agg.bpf.c @ 7774863a9aab (branch fix/post-v023-audit)
+ *   variants/v3.3-ebpf-core-cgroup/src/intp_agg.bpf.c @ a45ebefa291a (tag v0.2.4)
  * BPF programs frozen; identical to the origin apart from this header
  * and comments that cite ADR-0015 or ADR-0017 where the origin cites
  * its D25 or D27.
