@@ -172,8 +172,10 @@ sudo apt install intp
   the same output schema.
 - **arm64:** builds, but is not validated — the release gate runs on
   x86_64 only. Metrics a host cannot provide read unavailable.
-- Upgrading from the 0.2.0 placeholder replaces its `libintp1` package
-  with `libintp0` automatically.
+- Upgrading from the 0.2.0 placeholder takes `sudo apt install intp`
+  or `sudo apt full-upgrade`, which replace its `libintp1` package with
+  `libintp0`. A plain `apt upgrade` removes no package and keeps `intp`
+  at the placeholder.
 
 Building from source: [docs/BUILDING.md](docs/BUILDING.md).
 
