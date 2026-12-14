@@ -20,7 +20,9 @@ in any minor release and will be flagged in the relevant section below.
   cores or 5 % disk (`INTP_GATE_IDLE_MAX_CORES`,
   `INTP_GATE_IDLE_MAX_DISK`; `INTP_GATE_IDLE_WARN_ONLY=1` reports and
   carries on). Background load inflates the system-wide totals of
-  step 6 and failed it falsely.
+  step 6 and failed it falsely. Steps 3–6 repeat the check and first
+  wait up to `INTP_GATE_IDLE_WAIT` seconds (120) for leftover load to
+  settle.
 
 ### Fixed
 

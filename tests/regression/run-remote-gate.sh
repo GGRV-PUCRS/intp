@@ -13,7 +13,8 @@
 #   minutes, not hours; cleanup traps remove workloads, the scratch
 #   tree, and any intp_v2_* resctrl mon_groups this run created.
 #   Background load inflates the system-wide totals that step 6
-#   compares against, so step 1 stops the gate on a busy host.
+#   compares against, so step 1 stops the gate on a busy host, and
+#   steps 3-6 first wait for the load of the step before to settle.
 #
 # Usage:
 #   tests/regression/run-remote-gate.sh user@host [step...]
@@ -23,7 +24,9 @@
 #                    + host-idle check: 2 s of busy cores, the three
 #                    busiest processes and the utilization of the disk
 #                    under INTP_REMOTE_SCRATCH; stops the gate past
-#                    0.5 busy cores or 5 % disk
+#                    0.5 busy cores or 5 % disk. Steps 3-6 repeat the
+#                    check and re-sample for up to INTP_GATE_IDLE_WAIT
+#                    seconds before they stop the gate
 #     2 build        meson setup + compile + unit/integration suites
 #     3 live         root live suite (eBPF load-attach + ctxsw
 #                    amplification gate <= 1.10)
@@ -59,10 +62,13 @@
 #                         step 1 when it cannot be created or written;
 #                         point it at a writable local filesystem on
 #                         the host. Step 1 samples the disk under it.
-#   INTP_GATE_IDLE_MAX_CORES  step 1 stops past this many busy cores
-#                         (default 0.5)
-#   INTP_GATE_IDLE_MAX_DISK   step 1 stops past this utilization of the
-#                         scratch disk, in percent (default 5)
+#   INTP_GATE_IDLE_MAX_CORES  the host-idle check stops past this many
+#                         busy cores (default 0.5)
+#   INTP_GATE_IDLE_MAX_DISK   ... past this utilization of the scratch
+#                         disk, in percent (default 5)
+#   INTP_GATE_IDLE_WAIT   seconds steps 3-6 wait for a busy host to
+#                         settle before they stop (default 120; step 1
+#                         does not wait)
 #   INTP_GATE_IDLE_WARN_ONLY  1 = report a busy host and carry on
 #   INTP_REMOTE_NO_PUSH   1 = do NOT rsync; validate an EXISTING checkout
 #                         at ${SCRATCH}/intp that the operator keeps
@@ -97,6 +103,12 @@ STEPS=("${@:-1 2 3 4 5 6}")
 GUEST_SCRATCH="${INTP_GUEST_SCRATCH:-/root/intp}"
 
 SCRATCH="${INTP_REMOTE_SCRATCH:-/root/intp-gate}"
+IDLE_MAX_CORES="${INTP_GATE_IDLE_MAX_CORES:-0.5}"
+IDLE_MAX_DISK="${INTP_GATE_IDLE_MAX_DISK:-5}"
+IDLE_WAIT="${INTP_GATE_IDLE_WAIT:-120}"
+case "$IDLE_WAIT" in
+'' | *[!0-9]*) echo "ERROR: INTP_GATE_IDLE_WAIT must be whole seconds" >&2; exit 2 ;;
+esac
 ACROSS="${INTP_ACROSS_DIR:-/root/across-intp}"
 SSH="ssh ${INTP_SSH_OPTS:-} ${TARGET}"
 REPO_ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
@@ -161,11 +173,9 @@ ensure_scratch() {
 # /proc/<pid>/stat, and the disk is the whole device under the scratch
 # directory in /proc/diskstats (io_ticks), so load on another partition
 # of the same device counts too.
-step1_idle() {
-	local max_cores="${INTP_GATE_IDLE_MAX_CORES:-0.5}"
-	local max_disk="${INTP_GATE_IDLE_MAX_DISK:-5}"
-	local rc=0
-	remote "python3 - ${SCRATCH} ${max_cores} ${max_disk}" <<'PY' || rc=$?
+# idle_sample: one 2 s sample, printed; rc 0 idle, 3 busy, else failure.
+idle_sample() {
+	remote "python3 - ${SCRATCH} ${IDLE_MAX_CORES} ${IDLE_MAX_DISK}" <<'PY'
 import os, re, sys, time
 
 WINDOW = 2.0
@@ -278,18 +288,34 @@ print('host idle: %s (limits %g busy cores, %g %% disk)'
       % ('BUSY' if over else 'IDLE', max_cores, max_disk))
 sys.exit(3 if over else 0)
 PY
-	[ "$rc" -eq 0 ] && return 0
-	if [ "$rc" -ne 3 ]; then
-		echo "ERROR: host-idle sampler failed (rc=$rc)" >&2
-		exit 1
-	fi
+}
+
+# require_idle WAIT: stop the gate (or warn) when the host is busy. With
+# WAIT > 0, re-sample every 10 s for up to WAIT seconds first, so a step
+# starts once leftover load, from the step before or from outside the
+# gate, has settled.
+require_idle() {
+	local wait="$1" start="$SECONDS" rc
+	while :; do
+		rc=0
+		idle_sample || rc=$?
+		[ "$rc" -eq 0 ] && return 0
+		if [ "$rc" -ne 3 ]; then
+			echo "ERROR: host-idle sampler failed (rc=$rc)" >&2
+			exit 1
+		fi
+		[ $((SECONDS - start)) -lt "$wait" ] || break
+		echo "host idle: waiting for the load to settle ($((wait - SECONDS + start)) s left)"
+		sleep 10
+	done
 	if [ "${INTP_GATE_IDLE_WARN_ONLY:-0}" = "1" ]; then
 		echo "WARNING: host is not idle; INTP_GATE_IDLE_WARN_ONLY=1, carrying on" >&2
 		return 0
 	fi
 	echo "ERROR: host is not idle; stop the load above, or raise" >&2
-	echo "       INTP_GATE_IDLE_MAX_CORES / INTP_GATE_IDLE_MAX_DISK, or set" >&2
-	echo "       INTP_GATE_IDLE_WARN_ONLY=1 to run anyway" >&2
+	echo "       INTP_GATE_IDLE_MAX_CORES / INTP_GATE_IDLE_MAX_DISK /" >&2
+	echo "       INTP_GATE_IDLE_WAIT, or set INTP_GATE_IDLE_WARN_ONLY=1" >&2
+	echo "       to run anyway" >&2
 	exit 1
 }
 
@@ -307,7 +333,7 @@ step1_preflight() {
 			echo 'toolchain: ok'
 		# leftover state check before measuring anything
 		ls /sys/fs/resctrl/mon_groups/ | grep -v '^\$' || echo 'mon_groups: clean'"
-	step1_idle
+	require_idle 0
 }
 
 step2_build() {
@@ -322,12 +348,14 @@ step2_build() {
 
 step3_live() {
 	log "step 3: live suite (eBPF load-attach + amplification gate)"
+	require_idle "$IDLE_WAIT"
 	remote "cd ${SCRATCH}/intp
 		meson test -C build --suite live --print-errorlogs"
 }
 
 step4_smoke() {
 	log "step 4: 7/7 smoke + resctrl sanity + RMID crash-reap"
+	require_idle "$IDLE_WAIT"
 	remote "cd ${SCRATCH}/intp
 		BIN=./build/src/cli/intp
 		\$BIN --print-schema
@@ -357,6 +385,7 @@ step4_smoke() {
 
 step5_parity() {
 	log "step 5: cross-variant parity vs v2.1 / v3.3 (release-blocking, cgroup mode)"
+	require_idle "$IDLE_WAIT"
 	# v3.3 (ebpf-core-cgroup) only counts under a cgroup target -- it
 	# silent-zeros system-wide -- and per-cgroup resctrl monitoring
 	# cannot run concurrently across arms (RMID contention), so xval runs
@@ -373,6 +402,7 @@ step5_parity() {
 
 step6_attribution() {
 	log "step 6: per-cgroup attribution validation"
+	require_idle "$IDLE_WAIT"
 	remote "cd ${SCRATCH}/intp
 		tests/regression/validate-attribution.sh ./build/src/cli/intp"
 }

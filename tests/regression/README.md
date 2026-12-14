@@ -32,7 +32,8 @@ only when the testbed is **not** running a research campaign:
 1. preflight (full RDT matrix expected) + host-idle check: stops past
    0.5 busy cores or 5 % utilization of the scratch disk
    (`INTP_GATE_IDLE_MAX_CORES`, `INTP_GATE_IDLE_MAX_DISK`,
-   `INTP_GATE_IDLE_WARN_ONLY=1`)
+   `INTP_GATE_IDLE_WARN_ONLY=1`). Steps 3–6 repeat the check and
+   wait up to `INTP_GATE_IDLE_WAIT` seconds (120) for the host to settle
 2. build + default suites
 3. live suite on the reference hardware
 4. 7/7-metric smoke + multi-domain resctrl sanity + RMID crash-reap
