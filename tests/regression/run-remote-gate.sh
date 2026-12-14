@@ -141,7 +141,10 @@ cleanup_remote() {
 	# return 255 on a transient connection blip after a long run).
 	local rc=$?
 	log "cleanup: stray workloads + leaked mon_groups"
-	remote "pkill -f 'stress-ng.*intp-gate' 2>/dev/null || true
+	# [s]: the remote bash -c carries this pattern in its own command
+	# line, and a plain one made pkill kill the cleanup shell before
+	# the mon_groups loop ran.
+	remote "pkill -f '[s]tress-ng.*intp-gate' 2>/dev/null || true
 		for g in /sys/fs/resctrl/mon_groups/intp_v2_*; do
 			[ -d \"\$g\" ] && rmdir \"\$g\" 2>/dev/null || true
 		done" >/dev/null 2>&1 || true
