@@ -11,6 +11,17 @@ in any minor release and will be flagged in the relevant section below.
 
 ## [Unreleased]
 
+### Fixed
+
+- The live ctxsw amplification test (release gate step 3) failed at
+  1.21-1.33 on an idle 64-CPU host whenever its profiler window held
+  one ssh login more than its baseline window. It now compares the
+  median of 1 s `vmstat` samples with the profiler against a baseline
+  split before and after it, under one stress-ng run whose reference
+  load adds a switch pair paced at 500 Hz (`SWITCH_FREQ`; 0 restores
+  the paper's load). The limit stays 1.10 (ADR-0020). across-intp v3.2
+  and v3.3 carry the same test (D30).
+
 ### Added
 
 - The release gate (`tests/regression/run-remote-gate.sh`) checks in

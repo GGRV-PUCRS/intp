@@ -73,6 +73,11 @@ Recorded in ADR-0019: under `--engine=auto` the eBPF `llcmr` steps
 aside inside a VM, so a guest reads `llcmr` from a counting backend;
 `--engine=ebpf` reads it as v3.3 does.
 
+Recorded in ADR-0020: `tests/regression/test-no-ctxsw-amplification.sh`
+compares medians of 1 s samples against a baseline split around the
+profiler's window, under a stress-ng switch pair paced at 500 Hz. It is
+ported to across-intp v3.2 and v3.3 ([across-intp#23](https://github.com/GGRV-PUCRS/across-intp/pull/23), D30).
+
 Known and not changed (ADR-0018): `llcocc` is clamped at 99, as in
 v2.1; v3.2 and v3.3 clamp at 100.
 
