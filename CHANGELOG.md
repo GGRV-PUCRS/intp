@@ -87,6 +87,15 @@ in any minor release and will be flagged in the relevant section below.
   the runtime still in progress; `--engine=ebpf` or
   `--force-backend cpu:ebpf_sched` keep the eBPF reading. The defect
   came from across-intp v3.3.
+
+- The eBPF `cpu` backend (`ebpf_sched`) now sums `sched_stat_runtime`,
+  which the kernel fires in `update_curr()` where it adds to the task's
+  runtime and to its cgroup's `cpu.stat`, instead of closing on-CPU
+  intervals at `sched_switch`. Time still being run is counted, so
+  `--engine=ebpf` no longer under-counts rarely switched-out tasks or
+  threads already running at start. Same change as across-intp v3.3,
+  where it is fixed in the same pass; `--engine=auto` still prefers
+  `cpu.stat` and `/proc/stat`, which need no BPF program.
 - The `netp` denominator, the speed of the "default" interface, came
   from the first interface that was up in `/sys/class/net` readdir
   order, which the kernel sets and which is neither alphabetical nor

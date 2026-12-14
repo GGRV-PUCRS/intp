@@ -118,11 +118,14 @@ normalized with intp's `.clang-format` and diffed at `e0cb443`.
   interface that is up by name; v2.1 and v3.3 still take the first
   interface that is up in readdir order. Runs that pass `--iface` or
   `--nic-speed-bps` agree.
-- *Widened.* The `auto` defer rule for the eBPF `cpu` backend now
-  applies outside KVM guests too, so under `--engine=auto` intp reads
-  `cpu.stat` or `/proc/stat` where v3.3 credits on-CPU time at
-  `sched_switch` and under-counts rarely preempted tasks.
-  `--engine=ebpf` still reproduces v3.3, defect included.
+- *Widened, then fixed in both.* The `auto` defer rule for the eBPF
+  `cpu` backend now applies outside KVM guests too, so under
+  `--engine=auto` intp reads `cpu.stat` or `/proc/stat`. v3.3 credited
+  on-CPU time at `sched_switch` and under-counted rarely preempted
+  tasks; across-intp #19 (D27 item 5) makes v3, v3.1, v3.2 and v3.3 sum
+  `sched_stat_runtime` instead, and intp's BPF program takes the same
+  change, so `--engine=ebpf` still reproduces v3.3, now without the
+  defect.
 - *Opened by intp 0.10.0, to be ported.* The resctrl rescan of a cgroup
   target runs every sample and writes only the TIDs the group lacks;
   v2.1 and v3.3 re-assign the whole member set on the first five

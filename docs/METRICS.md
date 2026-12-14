@@ -93,12 +93,13 @@ these is bound:
      `netp`: the BPF programs attribute per cgroup or system-wide only,
      so the per-PID stable backend keeps the target's scope. `nets` and
      `blk` have no per-PID backend in either lineage and stay eBPF;
-   - for any other target, `cpu`: the eBPF reading credits on-CPU time
-     only when a task is switched out, so a CPU-bound task that is
-     rarely switched out is under-counted. First seen inside KVM guests
-     (JSA §6.1.2), it also happens on bare metal under lazy preemption,
-     so `cgroup` (cpu.stat) or `procfs_system`, which account the
-     runtime still in progress, are used.
+   - for any other target, `cpu`: `cgroup` (cpu.stat) or
+     `procfs_system` read the kernel's runtime accounting without a BPF
+     program, so they are used. Until 0.10.0 the eBPF reading credited
+     on-CPU time only when a task was switched out, so a CPU-bound task
+     that was rarely switched out was under-counted (inside KVM guests,
+     JSA §6.1.2, and on bare metal under lazy preemption); it now sums
+     `sched_stat_runtime`, the same accounting.
 5. **Probe passes** on this host (capabilities, kernel, PMU, files).
 6. **Init succeeds**; otherwise selection falls through to the next
    candidate that passes 2–5.
