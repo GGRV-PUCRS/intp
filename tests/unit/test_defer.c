@@ -2,8 +2,9 @@
 /*
  * test_defer.c — the AUTO-engine defer rules of the real eBPF backends
  * (ADR-0013): for a per-PID target the eBPF cpu, llcmr and netp backends
- * step aside for the per-PID stable ones, and inside a KVM guest the eBPF
- * cpu backend steps aside for procfs. --engine=ebpf ignores both rules.
+ * step aside for the per-PID stable ones, and for any other target the
+ * eBPF cpu backend steps aside for cpu.stat or procfs, which account the
+ * runtime still in progress (ADR-0017). --engine=ebpf ignores both rules.
  *
  * The rules are evaluated before the probe, so their rejection reasons are
  * recorded whether or not eBPF can load here. The guest case marks the
@@ -89,6 +90,14 @@ int main(void)
 	intp_close(ctx);
 	ex.engine = INTP_ENGINE_AUTO;
 
+	/* --- bare metal, system-wide: the eBPF cpu backend defers --- */
+	INTP_EXPECT_EQ(intp_core_open_ex(NULL, &ex, &ctx), 0);
+	INTP_EXPECT(mentions(reason_for(find_sel(ctx, "cpu"), "ebpf_sched"),
+			     "cpu.stat or procfs"));
+	INTP_EXPECT_NOT_NULL(find_sel(ctx, "cpu")->active);
+	INTP_EXPECT_STREQ(find_sel(ctx, "cpu")->active->id, "procfs_system");
+	intp_close(ctx);
+
 	/* --- inside a KVM guest: only the eBPF cpu backend defers --- */
 	/* detect_cached() hands out the cached result read-only; the test
 	 * edits it in place to stand in for a guest. */
@@ -101,7 +110,7 @@ int main(void)
 	caps->env = ENV_VM;
 	INTP_EXPECT_EQ(intp_core_open_ex(NULL, &ex, &ctx), 0);
 	INTP_EXPECT(mentions(reason_for(find_sel(ctx, "cpu"), "ebpf_sched"),
-			     "KVM guest"));
+			     "cpu.stat or procfs"));
 	INTP_EXPECT(!mentions(reason_for(find_sel(ctx, "llcmr"), "ebpf_perf"),
 			      "KVM guest"));
 	INTP_EXPECT_NOT_NULL(find_sel(ctx, "cpu")->active);
@@ -112,7 +121,7 @@ int main(void)
 	ex.engine = INTP_ENGINE_EBPF;
 	INTP_EXPECT_EQ(intp_core_open_ex(NULL, &ex, &ctx), 0);
 	INTP_EXPECT(!mentions(reason_for(find_sel(ctx, "cpu"), "ebpf_sched"),
-			      "KVM guest"));
+			      "cpu.stat or procfs"));
 	intp_close(ctx);
 
 	/* --force-backend overrides the guest rule under AUTO. */

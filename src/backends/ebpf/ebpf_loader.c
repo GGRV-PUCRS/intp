@@ -498,7 +498,7 @@ int intp_ebpf_acquire(void)
 			 * (bio->bi_blkg) only when the target has its
 			 * own io css; otherwise the blkcg is an
 			 * ancestor and the submitter decides
-			 * (ADR-0015, an intp divergence from v3.3).
+			 * (ADR-0015; v3.3 since across-intp v0.2.3).
 			 * Read once, like the cpu-norm basis;
 			 * --print-schema reports it as blk
 			 * "attribution". */
@@ -548,7 +548,7 @@ int intp_ebpf_acquire(void)
 	    attach_prog(st.skel->progs.tp_block_rq_requeue) == 0 &&
 	    attach_prog(st.skel->progs.tp_block_rq_merge) == 0)
 		st.attached |= INTP_EBPF_BLK;
-	if (attach_prog(st.skel->progs.tp_sched_switch) == 0)
+	if (attach_prog(st.skel->progs.tp_cpu_runtime) == 0)
 		st.attached |= INTP_EBPF_CPU;
 	{
 		/* tp_schedlat counts psp and idle_preempt on its own;

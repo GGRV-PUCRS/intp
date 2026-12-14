@@ -67,7 +67,10 @@ int detect_memory_bandwidth_is_fallback(void);
 int detect_mbw_imc_boxes(const char *devices_dir);	    /* uncore_imc_<N> */
 int detect_mbw_edac_channels(const char *mc_dir);	    /* 0 if unusable */
 int detect_mbw_parse_dmi(const char *text, long *speed_mt); /* DIMMs */
+/* netp denominator interface: the default route first, then a physical
+ * interface that is up (see detect.c). Static storage; never NULL. */
 const char *detect_default_iface(void);
+int detect_route_iface(const char *route_path, char *out, size_t out_sz);
 int detect_default_disk(char *out, size_t out_sz);
 long detect_disk_max_bps(const char *disk); /* class estimate (bytes/s);
 					     * -1 unknown */

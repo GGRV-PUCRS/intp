@@ -63,14 +63,12 @@ int resctrl_enumerate_domains(const char *group_name, const char *filename,
 			      char paths[][RESCTRL_PATH_MAX], int max_domains);
 long resctrl_sum_paths(char paths[][RESCTRL_PATH_MAX], int n_paths);
 
-/* Re-read <cgroup_path>/cgroup.procs and re-assign the live member set to the
- * mon_group <name>, on a cadence keyed by <sample_idx> (tight for the first
- * few samples to catch an app's initial fork storm, then periodic). Picks up
- * tasks that joined the cgroup after init (late-launched workers, cgroup
- * migrations) that RMID fork-inheritance alone would miss. No-op when
- * cgroup_path is NULL or off-cadence; the root group is skipped by
- * resctrl_assign_pids. Returns 0 when nothing was done or assignment
- * succeeded. */
+/* Write to the mon_group <name> every TID of the <cgroup_path> subtree
+ * (cgroup.threads, recursive) that the group does not hold yet. Picks up
+ * tasks that joined the cgroup after init (an exec into a container, a
+ * cgroup migration) that RMID fork-inheritance alone would miss. Runs on
+ * every call; <sample_idx> is unused. No-op when cgroup_path is NULL or
+ * <name> is the root group. Returns 0, or -1 when out of memory. */
 int resctrl_rescan_cgroup(const char *name, const char *cgroup_path,
 			  int sample_idx);
 
@@ -90,7 +88,7 @@ int resctrl_rescan_cgroup(const char *name, const char *cgroup_path,
  *              no pids and no cgroup it yields the root group (no RMID
  *              cost). Backends pass their target's pids/cgroup so this
  *              module stays decoupled from the core target type.
- *   rescan()   re-syncs a cgroup target's live members on cadence;
+ *   rescan()   re-syncs a cgroup target's live members every sample;
  *              no-op for pid/system targets.
  *   release()  drops the refcount; removes the group at zero. */
 int resctrl_target_group_acquire(const pid_t *pids, size_t n_pids,

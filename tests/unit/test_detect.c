@@ -155,6 +155,34 @@ static void test_mbw_parsers(void)
 	INTP_EXPECT_EQ(detect_mbw_edac_channels(path), 0);
 	INTP_EXPECT_EQ(detect_mbw_edac_channels("/nonexistent"), 0);
 
+	/* netp interface: the up default route with the lowest metric; a
+	 * bridge listed first or a down default route is not chosen. */
+	static const char route_hdr[] =
+		"Iface\tDestination\tGateway \tFlags\tRefCnt\tUse\tMetric\t"
+		"Mask\t\tMTU\tWindow\tIRTT\n";
+	char rt[1024], ifn[64] = {0};
+
+	snprintf(
+		rt, sizeof(rt),
+		"%scni0\t002A0A0A\t00000000\t0001\t0\t0\t0\t00FFFFFF\t0\t0\t0\n"
+		"eno2\t00000000\t012D200A\t0002\t0\t0\t50\t00000000\t0\t0\t0\n"
+		"eno9\t00000000\t012D200A\t0003\t0\t0\t200\t00000000\t0\t0\t0\n"
+		"eno1\t00000000\t012D200A\t0003\t0\t0\t100\t00000000\t0\t0\t0"
+		"\n",
+		route_hdr);
+	put("route", rt);
+	snprintf(path, sizeof(path), "%s/route", g_tmp);
+	INTP_EXPECT_EQ(detect_route_iface(path, ifn, sizeof(ifn)), 0);
+	INTP_EXPECT_STREQ(ifn, "eno1");
+	snprintf(rt, sizeof(rt),
+		 "%scni0\t002A0A0A\t00000000\t0001\t0\t0\t0\t00FFFFFF\t0\t0\t0"
+		 "\n",
+		 route_hdr);
+	put("route", rt);
+	INTP_EXPECT_EQ(detect_route_iface(path, ifn, sizeof(ifn)), -1);
+	INTP_EXPECT_EQ(detect_route_iface("/nonexistent", ifn, sizeof(ifn)),
+		       -1);
+
 	char cmd[128];
 
 	snprintf(cmd, sizeof(cmd), "rm -rf '%s'", g_tmp);

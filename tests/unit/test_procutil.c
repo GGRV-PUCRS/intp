@@ -263,6 +263,45 @@ static void test_proc_tasks(void)
 		       0);
 }
 
+/* The resctrl rescan writes only the TIDs of the cgroup that the group
+ * does not hold yet: want[] minus have[], in the order of want[]. */
+static void test_ids_missing(void)
+{
+	char path[] = "/tmp/intp-tasks-XXXXXX";
+	int fd = mkstemp(path);
+
+	INTP_EXPECT(fd >= 0);
+	if (fd < 0)
+		return;
+	close(fd);
+
+	FILE *f = fopen(path, "w");
+
+	if (f) {
+		fputs("3007\n3001\n3005\n", f);
+		fclose(f);
+	}
+
+	pid_t have[8], miss[8];
+	int n_have = procutil_read_id_file(path, have, 8);
+
+	INTP_EXPECT_EQ(n_have, 3);
+	INTP_EXPECT_EQ(procutil_read_id_file("/nonexistent/tasks", have, 8), 0);
+	unlink(path);
+
+	pid_t held[] = {3007, 3001, 3005};
+	const pid_t want[] = {3001, 3002, 3005, 3009};
+	size_t n = procutil_ids_missing(held, 3, want, 4, miss, 8);
+
+	INTP_EXPECT_EQ((int)n, 2);
+	INTP_EXPECT_EQ((int)miss[0], 3002);
+	INTP_EXPECT_EQ((int)miss[1], 3009);
+	/* An empty group needs every TID; the cap is honoured. */
+	INTP_EXPECT_EQ((int)procutil_ids_missing(NULL, 0, want, 4, miss, 8), 4);
+	INTP_EXPECT_EQ((int)procutil_ids_missing(held, 3, want, 4, miss, 1), 1);
+	INTP_EXPECT_EQ((int)miss[0], 3002);
+}
+
 int main(void)
 {
 	INTP_TEST_BEGIN("backends/procutil");
@@ -303,6 +342,7 @@ int main(void)
 	test_cgroup_procs_recursion();
 	test_cgroup_threads_recursion();
 	test_proc_tasks();
+	test_ids_missing();
 	test_cpu_capacity();
 	test_has_controller();
 

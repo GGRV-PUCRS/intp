@@ -11,6 +11,28 @@ in any minor release and will be flagged in the relevant section below.
 
 ## [Unreleased]
 
+## [0.10.0] — 2026-12-14
+
+First release of 0.10.0, and the first with the measurement engines on
+the main PPA (`ppa:norohim/intp`), for Ubuntu 22.04, 24.04 and 26.04 on
+amd64 and arm64. On top of 0.10.0-beta1 and 0.10.0-beta2 it carries the
+fixes found while gating it on a 2x Xeon Silver 4514Y host (Emerald
+Rapids, DDR5, kernel 7.3.8) and the re-syncs with across-intp `v0.2.3`
+(ADR-0017) and `v0.2.4` (ADR-0018).
+Like every release it is gated on the RDT host
+(`tests/regression/run-remote-gate.sh`) before it is tagged.
+
+### Added
+
+- Measurement guidance for tenants. A new METRICS.md section,
+  "Comparing tenants: filesystem and swap", explains how the filesystem
+  under a tenant's files, the engine's swap limit and the kubelet's OOM
+  policy change `blk` and `mbw` more than the deployment does, and what
+  to read before comparing tenants (across-intp C43 and C44). The `mbw`
+  entry notes that MBM does not count memory traffic of the Data
+  Streaming Accelerator (across-intp D28). intp(1) gains a CAVEATS
+  section that points there, and SYNC.md lists the upstream guidance.
+
 ### Fixed
 
 - Per-cgroup `blk` on the eBPF engine: service time is charged to the
@@ -28,9 +50,10 @@ in any minor release and will be flagged in the relevant section below.
   requests submitted from a descendant are no longer charged to the
   leaf. Requests are keyed by pointer from insert to completion
   (`tp_btf`); the writeback byte top-up on `block_bio_complete` is gone.
-  `--print-schema` reports the rule in use as `attribution`. This is an
-  intentional divergence from across-intp v3.3: `--engine=ebpf` no
-  longer reproduces v3.3 for per-cgroup `blk` (ADR-0015, SYNC.md).
+  `--print-schema` reports the rule in use as `attribution`
+  (ADR-0015). across-intp v0.2.3 ported the same rule into v3.3, so
+  `--engine=ebpf` reproduces v3.3 at the new pin, but not v3.3 of
+  v0.2.2 and earlier, for per-cgroup `blk` (ADR-0017).
 - `mbw` on multi-socket hosts: the uncore backend opened each IMC PMU on
   CPU 0 only and so counted the first socket alone; it now opens every
   CPU of the PMU's cpumask. Free-running IMC pseudo PMUs are skipped.
@@ -54,14 +77,96 @@ in any minor release and will be flagged in the relevant section below.
   socket (EDAC, else dmidecode DIMMs capped at the uncore_imc boxes),
   not the uncore_imc PMUs. On a two-socket host with 2 of 8 channels
   populated per socket the PMU count gave twice the host's peak, and
-  free-running PMUs, where the kernel exposes them, inflated it further. `ceiling_source` now reads e.g. "4 memory channels
-  (dmidecode: 4 DIMMs) x 4400 MT/s (dmidecode) x 8 B". Single-socket
-  hosts with every channel populated, such as the testbed of the
-  published results (8 channels, 281.6 GB/s), keep the same ceiling.
+  free-running PMUs, where the kernel exposes them, inflated it
+  further. `ceiling_source` now reads e.g. "4 memory channels
+  (dmidecode: 4 DIMMs) x 4400 MT/s (dmidecode) x 8 B". A fully
+  populated single-socket host changes too: earlier releases counted
+  every `uncore_imc_*` entry, including the four
+  `uncore_imc_free_running_*` PMUs of Sapphire Rapids and Emerald
+  Rapids (same uncore driver), so on the Xeon Gold 5412U host (Sapphire
+  Rapids) of the published results (8 channels) they detected
+  12 x 4400 MT/s x 8 B = 422.4 GB/s. The ceiling there drops to
+  281.6 GB/s, and `mbw` reads 1.5 times higher. The published results
+  were measured with across-intp, not with intp.
+- System-wide `llcmr` and portable `membw_est` (`perf_hwcache` and
+  `perf_raw` backends): without a PID or cgroup target the LL-cache
+  events were opened on CPU 0 only, so they counted what ran on CPU 0
+  and missed every other CPU; the `llcocc` proxy, which reuses `llcmr`,
+  inherited the same blind spot. They now open one event pair per
+  online CPU (`/sys/devices/system/cpu/online`) and sum them. Per-PID
+  and cgroup targets were not affected, and neither were the eBPF
+  backends, which already opened every CPU. The defect came from
+  across-intp v2.1 `perfev.c`.
+
+- `cpu` under `--engine=auto` no longer uses the eBPF backend outside a
+  KVM guest either: it credits on-CPU time only when a task is switched
+  out, so a CPU-bound task that is rarely switched out was
+  under-counted, and a thread already on a CPU when the program
+  attached was not counted until its next switch. On kernel 7.3 with
+  lazy preemption, four busy workers on four CPUs read 26 % instead of
+  100 %, and four threads already spinning read 0 %. cgroup targets now
+  read `cpu.stat` and system-wide targets `/proc/stat`, which account
+  the runtime still in progress; `--engine=ebpf` or
+  `--force-backend cpu:ebpf_sched` keep the eBPF reading. The defect
+  came from across-intp v3.3.
+
+- The eBPF `cpu` backend (`ebpf_sched`) now sums `sched_stat_runtime`,
+  which the kernel fires in `update_curr()` where it adds to the task's
+  runtime and to its cgroup's `cpu.stat`, instead of closing on-CPU
+  intervals at `sched_switch`. Time still being run is counted, so
+  `--engine=ebpf` no longer under-counts rarely switched-out tasks or
+  threads already running at start. Same change as across-intp v3.3,
+  where it is fixed in the same pass; `--engine=auto` still prefers
+  `cpu.stat` and `/proc/stat`, which need no BPF program.
+- The `netp` denominator, the speed of the "default" interface, came
+  from the first interface that was up in `/sys/class/net` readdir
+  order, which the kernel sets and which is neither alphabetical nor
+  the route: on a host with a k3s bridge it could be the 10 Gbit/s
+  `cni0` rather than the 1 GbE NIC, so `netp` read ten times low. It is
+  now the interface of the IPv4 default route with the lowest metric;
+  without one, the first physical interface that is up, by name.
+  `--iface` still overrides it, and `--list-backends` prints the
+  interface and its speed. The defect came from across-intp v2.1 and
+  v3.3.
+- `mbw` and `llcocc` of a cgroup target missed tasks that entered the
+  cgroup after the first five samples. A task forked inside the
+  monitoring group inherits its RMID, but one that enters from outside
+  (an exec into a container, a shell that writes `cgroup.procs`) does
+  not, and the rescan that adds such tasks ran only every fifth call.
+  On a query loop whose processes lived 1.4 s, across-intp v2.1 and
+  v3.3, which share the cadence, read `mbw` as 0.5 GB/s while the
+  LL-cache demand misses of the same cgroup alone came to 1.6 GB/s. Every sample now writes to the group the TIDs of the cgroup
+  subtree that it does not hold yet. The cadence came from across-intp
+  v2.1 and v3.3.
 
 - The SBAC-PAD 2026 citation in README, CITATION.cff and intp(1) gives
   the published pages, 55-65 (0.10.0-beta2 cited wrong ones), and the
   DOI 10.1109/SBAC-PAD70266.2026.00014; README adds a BibTeX entry.
+- The V3 context-switch amplification quoted in an `intp_agg.bpf.c`
+  comment and in the messages of
+  `tests/regression/test-no-ctxsw-amplification.sh` is the published
+  194-416x (SBAC-PAD 2026 §V-B), not the stale 188-390x that
+  across-intp corrected in its D14. The test's 1.10 threshold is
+  unchanged.
+- Installed documentation paths: the intp-plugin-bpftrace description
+  points to `/usr/share/doc/intp/PLUGINS.md.gz`, where the intp-doc
+  package installs it, and docs/BUILDING.md lists what `meson install`
+  installs (no docs tree and no `intp-collector.8` man page; the
+  plugins directory only with `-Dwith_bpftrace=true`).
+
+### Changed
+
+- Synced with across-intp `v0.2.4` (`a45ebefa291a`, ADR-0018), after
+  `v0.2.3` (`e0cb443acfa6`, ADR-0017) and `v0.2.2` (`a1aad1a7277e`,
+  ADR-0014). v0.2.3 carries the IMC encoding, every-socket uncore,
+  populated-channel ceiling and eBPF `blk` fixes above, ported from
+  intp, so per-cgroup eBPF `blk` (ADR-0015) and the IMC encoding
+  (ADR-0016) are no longer divergences. v0.2.4 carries the LL-cache,
+  `netp` interface and resctrl rescan fixes above, ported from intp,
+  and the eBPF `cpu` fix, which intp took from it; its v3.3 also
+  divides `llcocc` by the L3 of every socket, as intp does. The two
+  repositories are now kept in mutual sync: a fix made in one is
+  ported to the other (SYNC.md).
 
 ## [0.10.0-beta2] — 2026-11-24
 

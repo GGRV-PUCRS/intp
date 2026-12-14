@@ -93,8 +93,13 @@ these is bound:
      `netp`: the BPF programs attribute per cgroup or system-wide only,
      so the per-PID stable backend keeps the target's scope. `nets` and
      `blk` have no per-PID backend in either lineage and stay eBPF;
-   - inside a KVM guest, `cpu`: the in-guest eBPF reading depends on
-     the sampling interval (JSA §6.1.2), so `procfs` is used.
+   - for any other target, `cpu`: `cgroup` (cpu.stat) or
+     `procfs_system` read the kernel's runtime accounting without a BPF
+     program, so they are used. Until 0.10.0 the eBPF reading credited
+     on-CPU time only when a task was switched out, so a CPU-bound task
+     that was rarely switched out was under-counted (inside KVM guests,
+     JSA §6.1.2, and on bare metal under lazy preemption); it now sums
+     `sched_stat_runtime`, the same accounting.
 5. **Probe passes** on this host (capabilities, kernel, PMU, files).
 6. **Init succeeds**; otherwise selection falls through to the next
    candidate that passes 2–5.
@@ -159,12 +164,13 @@ measures system-wide. v3.3 is the per-cgroup variant: without a cgroup
 target it reads 0 for every cgroup-scoped column, while
 `--engine=ebpf` reads the host-wide counters there (as v3.2, its
 system-wide counterpart, does). Compare `--engine=ebpf` with v3.3 on a
-cgroup target. Per-cgroup `blk` intentionally differs (ADR-0015): v3.3
-charges a request to the task current at completion, which runs in
-interrupt context, while intp charges it to the request's owner cgroup
+cgroup target. Per-cgroup `blk` charges a request to its owner cgroup
 when the target has its own io controller, and otherwise to the
-submitting task. `--print-schema` reports which as `attribution`
-(`request_owner` or `submitter`).
+submitting task (ADR-0015); `--print-schema` reports which as
+`attribution` (`request_owner` or `submitter`). v3.3 follows the same
+rule since across-intp v0.2.3 (ADR-0017); earlier v3.3 releases
+charged the task current at completion, which runs in interrupt
+context.
 
 For finer control, `--force-backend` picks a backend per metric from
 either lineage, core or portable, and overrides the engine for that
@@ -257,7 +263,7 @@ measure instead of emitting zeros:
 
 | Metric | In a KVM guest |
 | --- | --- |
-| `cpu` | available; under `--engine=auto` the procfs backends are chosen automatically, because the eBPF `cpu` backend's in-guest reading depends on the sampling interval (`--force-backend cpu:ebpf_sched` keeps it) |
+| `cpu` | available; under `--engine=auto` the procfs backends are chosen, as on bare metal, because the eBPF `cpu` backend under-counts rarely preempted tasks (`--force-backend cpu:ebpf_sched` keeps it) |
 | `llcmr` | degraded: `arch_cache_refs` family, directional only |
 | `llcocc` | proxy from the miss ratio, directional only |
 | `mbw` | unavailable (no resctrl MBM) |

@@ -1,16 +1,17 @@
 /* SPDX-License-Identifier: GPL-2.0-only OR MIT */
 /*
  * Ported from across-intp:
- *   variants/v3.3-ebpf-core-cgroup/src/intp_agg.bpf.c @ a214643cb1be (v0.2.1)
- * BPF programs frozen except for this header and one intentional
- * divergence (ADR-0015): per-cgroup blk. v3.3 gates block_rq_complete on
- * the task current at completion (interrupt context) and tops up
- * writeback bytes at block_bio_complete; intp charges a request to its
- * owner cgroup (bio->bi_blkg, read at block_rq_issue) when the target
- * has its own io css, and otherwise to its submitter (stamped at
- * block_rq_insert), keyed by request pointer (tp_btf). The rq_start map,
- * the blk programs and the helper comments that name them changed; the
- * C7 svctm model and the agg_global path did not.
+ *   variants/v3.3-ebpf-core-cgroup/src/intp_agg.bpf.c @ a45ebefa291a (tag v0.2.4)
+ * BPF programs frozen; identical to the origin apart from this header
+ * and comments that cite ADR-0015 or ADR-0017 where the origin cites
+ * its D25 or D27.
+ * Per-cgroup blk charges a request to its owner cgroup (bio->bi_blkg,
+ * read at block_rq_issue) when the target has its own io css, and
+ * otherwise to its submitter (stamped at block_rq_insert), keyed by
+ * request pointer (tp_btf). That rule was an intp divergence from v3.3
+ * through v0.2.2 (ADR-0015), which gated block_rq_complete on the task
+ * current at completion (interrupt context); across-intp v0.2.3 adopted
+ * it (ADR-0017).
  */
 
 /*
@@ -19,8 +20,8 @@
  * V3.3 is the per-CGROUP sibling of V3.2. Like V3.2 it accumulates the
  * per-event signal directly into per-CPU / per-cgroup counter maps and is
  * polled once per --interval by userspace -- no ring buffer, no
- * ring_buffer__poll, no consumer-wakeup feedback loop (the 188-390x
- * context-switch amplification V3 incurs, SBAC-PAD 2026 section V-D).
+ * ring_buffer__poll, no consumer-wakeup feedback loop (the 194-416x
+ * context-switch amplification V3 incurs, SBAC-PAD 2026 §V-B).
  *
  * The change from V3.2 is the ATTRIBUTION KEY: instead of a static
  * target_pids[] + a fork/exit-maintained descendant_tgids hash (membership
@@ -139,14 +140,6 @@ struct {
     __type(value, struct rq_issue);
 } rq_start SEC(".maps");
 
-/* Per-task on-CPU start timestamp, keyed by tid. */
-struct {
-    __uint(type, BPF_MAP_TYPE_HASH);
-    __uint(max_entries, 32768);
-    __type(key, __u32);
-    __type(value, __u64);
-} task_oncpu_start SEC(".maps");
-
 /* Per-task wakeup timestamp, keyed by tid, for run-queue (scheduling) latency
  * (schedlat). Stamped at sched_wakeup/sched_wakeup_new when the task becomes
  * runnable; consumed + deleted at sched_switch when it is dispatched. */
@@ -163,21 +156,6 @@ static __always_inline struct intp_config *intp_cfg(void)
 {
     __u32 key = 0;
     return bpf_map_lookup_elem(&intp_cfg_map, &key);
-}
-
-/* Cgroup-identity gate for TASK-CONTEXT probes (sched_switch close, perf
- * overflow). Returns 1 when the *current* task's cgroup is the target
- * (exact) or a descendant of it (ancestor gate, the V3.3 default).
- * DESIGN §3. */
-static __always_inline int cg_in_filter(struct intp_config *cfg)
-{
-    if (!cfg)             return 1;   /* misconfigured -> observe all */
-    if (cfg->system_wide) return 1;
-
-    if (cfg->exact_flag)
-        return bpf_get_current_cgroup_id() == cfg->target_cgid;
-    return bpf_get_current_ancestor_cgroup_id(cfg->target_level)
-               == cfg->target_cgid;
 }
 
 /* Return the per-CPU agg_global slot for the calling probe. NULL on lookup
@@ -209,8 +187,8 @@ agg_per_cgroup_slot(__u64 cgid)
 
 /* Convenience: the per-cgroup slot to charge a current-task event to.
  * Always keyed by target_cgid so a single --cgroup run uses one slot the
- * loader can read directly; cg_in_filter() has already confirmed the current
- * task belongs to the target. */
+ * loader can read directly; the caller has already confirmed that the task
+ * belongs to the target. */
 static __always_inline struct intp_counters *
 target_cgroup_slot(struct intp_config *cfg)
 {
@@ -552,44 +530,40 @@ int BPF_PROG(tp_block_rq_complete, struct request *rq, blk_status_t error,
 }
 
 /* =====================================================================
- * cpu -- CPU utilization via sched_switch
+ * cpu -- CPU utilization via sched_stat_runtime (ADR-0017)
  *
- * On every sched_switch we close the outgoing task's on-CPU interval
- * (delta = now - task_oncpu_start[prev_pid]) and start the incoming task's
- * interval. At this tracepoint `current` is still the prev task, so
- * cg_in_filter() (which reads the current task's cgroup) decides whether the
- * outgoing slice belongs to the target cgroup. DESIGN §4: keyed by the
- * ancestor-cgroup-id of the switching task.
+ * The kernel fires this tracepoint in update_curr(), where it adds to the
+ * task's sum_exec_runtime and to its cgroup's cpu.stat usage: on every tick
+ * of a running task and when the task leaves the CPU. Summing `runtime` here
+ * counts time that is still being run. The former close-at-sched_switch
+ * accounting credited a task only when it left the CPU, so a task alone on
+ * its CPU (switched every few seconds on kernel 7.x with lazy preemption) was
+ * credited late in one lump that the 100 % cap of its sample then cut, and a
+ * task already running at attach counted 0 until its first switch.
+ * The task comes from the arguments, not `current`: update_curr() also runs
+ * for a task on another CPU (task_sched_runtime()), and its cgroup is read
+ * with the same typed-pointer gate as the request owner (cg_ptr_matches_target).
+ * Kernels before 6.8 pass a third argument (vruntime), which is not read.
  * ===================================================================== */
 
-SEC("tracepoint/sched/sched_switch")
-int tp_sched_switch(struct trace_event_raw_sched_switch *ctx)
+SEC("tp_btf/sched_stat_runtime")
+int BPF_PROG(tp_cpu_runtime, struct task_struct *p, __u64 runtime)
 {
     struct intp_config *cfg = intp_cfg();
 
-    __u32 prev_pid = BPF_CORE_READ(ctx, prev_pid);
-    __u32 next_pid = BPF_CORE_READ(ctx, next_pid);
-    __u64 now      = bpf_ktime_get_ns();
+    int match = (!cfg || cfg->system_wide)
+                    ? 1
+                    : cg_ptr_matches_target(cfg, BPF_CORE_READ(p, cgroups, dfl_cgrp));
+    if (!match)
+        return 0;
 
-    __u64 *start_ts = bpf_map_lookup_elem(&task_oncpu_start, &prev_pid);
-    if (start_ts) {
-        __u64 delta = now - *start_ts;
+    struct intp_counters *g = agg_global_slot();
+    if (g) __sync_fetch_and_add(&g->cpu_on_ns_sum, runtime);
 
-        /* current == prev at sched_switch; gate on its cgroup. */
-        int match = cg_in_filter(cfg);
-
-        struct intp_counters *g = agg_global_slot();
-        if (g && match) __sync_fetch_and_add(&g->cpu_on_ns_sum, delta);
-
-        if (cfg && !cfg->system_wide && match) {
-            struct intp_counters *p = target_cgroup_slot(cfg);
-            if (p) __sync_fetch_and_add(&p->cpu_on_ns_sum, delta);
-        }
-        bpf_map_delete_elem(&task_oncpu_start, &prev_pid);
+    if (cfg && !cfg->system_wide) {
+        struct intp_counters *t = target_cgroup_slot(cfg);
+        if (t) __sync_fetch_and_add(&t->cpu_on_ns_sum, runtime);
     }
-
-    if (next_pid != 0)
-        bpf_map_update_elem(&task_oncpu_start, &next_pid, &now, BPF_ANY);
     return 0;
 }
 

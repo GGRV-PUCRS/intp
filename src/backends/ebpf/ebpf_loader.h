@@ -27,7 +27,7 @@ enum intp_ebpf_prog_bit {
 	INTP_EBPF_NETP_DEV = 1 << 1, /* net_dev_xmit + netif_receive_skb */
 	INTP_EBPF_NETS = 1 << 2,     /* softirq entry+exit		   */
 	INTP_EBPF_BLK = 1 << 3,	     /* block_rq_issue + block_rq_complete */
-	INTP_EBPF_CPU = 1 << 4,	     /* sched_switch			   */
+	INTP_EBPF_CPU = 1 << 4,	     /* sched_stat_runtime		   */
 	INTP_EBPF_LLC = 1 << 5,	     /* perf_event LLC refs+misses	   */
 	INTP_EBPF_SCHEDLAT = 1 << 6, /* sched_wakeup{,_new} + tp_schedlat */
 	INTP_EBPF_REGIME = 1 << 7,   /* tp_schedlat (psp + idle_preempt)  */

@@ -9,14 +9,15 @@
  * fail with the kernel's errno on permission denial; backends translate
  * EACCES into a clear "needs paranoid<=-1" message in their probe().
  *
- * Intentional divergence from the origin (ADR-0016): the Intel IMC
- * CAS_COUNT events are encoded from the kernel's sysfs aliases
- * (events/cas_count_{read,write}, or their _sch0/_sch1 split on Granite
- * Rapids and Sierra Forest, through format/) instead of the fixed
- * Skylake-SP event 0x04 umask 0x03/0x0c. That encoding matches the
- * kernel only on SNB-EP through Skylake-SP: on Ice Lake-SP its write
- * umask selects no writes, and on Sapphire Rapids it counts one of the
- * two DDR5 sub-channels and so reads half the traffic.
+ * The Intel IMC CAS_COUNT events are encoded from the kernel's sysfs
+ * aliases (events/cas_count_{read,write}, or their _sch0/_sch1 split on
+ * Granite Rapids and Sierra Forest, through format/) instead of the
+ * fixed Skylake-SP event 0x04 umask 0x03/0x0c (ADR-0016; the origin
+ * does the same since across-intp v0.2.3, ADR-0017). That encoding
+ * matches the kernel only on SNB-EP through Skylake-SP: on Ice Lake-SP
+ * its write umask selects no writes, and on Sapphire Rapids and Emerald
+ * Rapids (same uncore driver) it counts one of the two DDR5
+ * sub-channels and so reads half the traffic.
  */
 
 #include "perfev.h"
@@ -31,6 +32,7 @@
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <limits.h>
 #include <math.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -161,12 +163,19 @@ int perfev_read_scaled(int fd, uint64_t *value, uint64_t *enabled,
 	return 0;
 }
 
-int perfev_open_llc_cache(pid_t pid, int *fd_loads, int *fd_misses)
+int perfev_open_llc_cache(pid_t pid, int cpu, int *fd_loads, int *fd_misses)
 {
 	if (!fd_loads || !fd_misses)
 		return -1;
 	*fd_loads = -1;
 	*fd_misses = -1;
+	/* A system-wide event counts one CPU. The origin opened it on CPU 0
+	 * only, so system-wide llcmr, the llcocc proxy and membw_est saw
+	 * CPU 0 alone; the caller now opens one pair per online CPU. */
+	if (pid == -1 && cpu < 0) {
+		errno = EINVAL;
+		return -1;
+	}
 
 	uint64_t loads_cfg =
 		(uint64_t)PERF_COUNT_HW_CACHE_LL |
@@ -175,8 +184,6 @@ int perfev_open_llc_cache(pid_t pid, int *fd_loads, int *fd_misses)
 	uint64_t miss_cfg = (uint64_t)PERF_COUNT_HW_CACHE_LL |
 			    ((uint64_t)PERF_COUNT_HW_CACHE_OP_READ << 8) |
 			    ((uint64_t)PERF_COUNT_HW_CACHE_RESULT_MISS << 16);
-
-	int cpu = (pid == -1) ? 0 : -1;
 
 	*fd_loads = perfev_open(PERF_TYPE_HW_CACHE, loads_cfg, pid, cpu);
 	if (*fd_loads >= 0) {
@@ -297,6 +304,91 @@ int perfev_open_llc_cache_cgroup(int cgroup_fd, int cpu, int *fd_loads,
 		return -1;
 	}
 	return PERFEV_LLC_ARCH;
+}
+
+/* Highest CPU id accepted in a CPU list; the kernel's NR_CPUS limit is
+ * far below it. */
+#define PERFEV_MAX_CPU_ID (1 << 20)
+
+int perfev_parse_cpulist(const char *list, int *cpus, int max)
+{
+	if (!list || max < 0 || (max > 0 && !cpus))
+		return -1;
+
+	const char *p = list;
+	int n = 0;
+
+	for (;;) {
+		while (*p == ' ' || *p == '\t' || *p == '\n')
+			p++;
+		if (!*p)
+			break;
+		if (!isdigit((unsigned char)*p))
+			return -1;
+
+		char *end;
+		long a = strtol(p, &end, 10);
+		long b = a;
+
+		if (*end == '-') {
+			if (!isdigit((unsigned char)end[1]))
+				return -1;
+			b = strtol(end + 1, &end, 10);
+		}
+		if (a > PERFEV_MAX_CPU_ID || b > PERFEV_MAX_CPU_ID || b < a ||
+		    b - a + 1 > (long)(INT_MAX - n))
+			return -1;
+		for (long c = a; c <= b && n + (c - a) < max; c++)
+			cpus[n + (c - a)] = (int)c;
+		n += (int)(b - a + 1);
+
+		p = end;
+		if (*p == ',') {
+			if (!isdigit((unsigned char)p[1]))
+				return -1;
+			p++;
+		} else if (*p && *p != ' ' && *p != '\t' && *p != '\n') {
+			return -1;
+		}
+	}
+	return n;
+}
+
+int perfev_online_cpus(int **cpus_out)
+{
+	if (!cpus_out)
+		return -1;
+	*cpus_out = NULL;
+
+	char buf[4096];
+	int n = -1;
+	FILE *f = fopen("/sys/devices/system/cpu/online", "r");
+
+	if (f) {
+		if (fgets(buf, sizeof(buf), f))
+			n = perfev_parse_cpulist(buf, NULL, 0);
+		fclose(f);
+	}
+
+	int *cpus;
+
+	if (n > 0) {
+		cpus = malloc(sizeof(int) * (size_t)n);
+		if (!cpus)
+			return -1;
+		(void)perfev_parse_cpulist(buf, cpus, n);
+	} else {
+		long c = sysconf(_SC_NPROCESSORS_ONLN);
+
+		n = c > 0 ? (int)c : 1;
+		cpus = malloc(sizeof(int) * (size_t)n);
+		if (!cpus)
+			return -1;
+		for (int i = 0; i < n; i++)
+			cpus[i] = i;
+	}
+	*cpus_out = cpus;
+	return n;
 }
 
 /* Read /sys/devices/<pmu>/type as an integer (perf event type for that PMU). */
