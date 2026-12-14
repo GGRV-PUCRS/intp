@@ -142,6 +142,11 @@ readings should be taken. intp documents those for its users:
   writes `memory.oom.group = 0` and the other engines' swap limit into
   that cgroup after the pod starts. Research-only as well; the guidance
   is in the same METRICS.md section.
+- **D28** (same PR). MBM does not count memory traffic of the Data
+  Streaming Accelerator: copies offloaded to it read `mbw` 0 for the
+  tenant and show only in the system IMC. Recorded upstream without a
+  code change; documented in the `mbw` entry of
+  [METRICS.md](docs/METRICS.md#semantic-models-adr-0010).
 
 ## Re-running cross-repo parity
 

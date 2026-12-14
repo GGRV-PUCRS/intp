@@ -221,7 +221,16 @@ model family:
   `--print-schema`). A PMU with no `cas_count` alias gets the fixed
   Skylake-SP encoding (`imc_fixed_skx`, note `imc_fixed_encoding`),
   which matches the kernel only on Skylake-SP and older servers
-  (ADR-0016).
+  (ADR-0016). A cgroup or PID target's `mbw` always comes from
+  `resctrl_mbm`, since the uncore backends cannot attribute bandwidth,
+  and MBM charges traffic to the RMID of the core that issued it.
+  Copies offloaded to a device carry none: on a 2x Xeon Silver 4514Y
+  host, a cgroup copying 27.8 GB/s through the Data Streaming
+  Accelerator from user space read `mbw` 0 while the system IMC read
+  56 GB/s, and MBM summed over the host missed it too. Only the
+  system-wide IMC reading sees that traffic (across-intp D28; kernel
+  users of the accelerators, such as zswap compression, were not
+  tested).
 
 Units: the C API/JSONL/Prometheus carry ratios [0,1]; `tsv-legacy-v1`
 renders integer percent (the frozen IADA contract). Canonical formula
