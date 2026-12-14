@@ -4,6 +4,7 @@
 - **Date:** 2026-09-22
 - **Deciders:** Lead maintainer
 - **Supersedes:** the port-and-freeze contract of [SYNC.md](../../SYNC.md) (2026-06-10)
+- **Amended by:** [ADR-0019](0019-guest-llc-readings.md) (the guest `llcmr` and `llcocc` rows: AUTO counts `llcmr` in a guest, and the proxy repeats it)
 - **Related:** [ADR-0003](0003-ebpf-acceleration.md), [ADR-0008](0008-experimental-feature-policy.md), [ADR-0009](0009-portable-metrics-plugin.md), [ADR-0010](0010-metric-semantic-models.md), across-intp `DECISIONS.md` D10 to D15, across-intp `docs/DECISIONS-container.md` C25 to C37
 
 ## Context

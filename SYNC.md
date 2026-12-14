@@ -69,8 +69,17 @@ Recorded in ADR-0017: under `--engine=auto` the eBPF `cpu` backend
 steps aside outside KVM guests too, so intp reads `cpu.stat` or
 `/proc/stat`; `--engine=ebpf` reads `cpu` as v3.3 does.
 
+Recorded in ADR-0019: under `--engine=auto` the eBPF `llcmr` steps
+aside inside a VM, so a guest reads `llcmr` from a counting backend;
+`--engine=ebpf` reads it as v3.3 does.
+
 Known and not changed (ADR-0018): `llcocc` is clamped at 99, as in
 v2.1; v3.2 and v3.3 clamp at 100.
+
+Fixed in intp 0.10.1 (ADR-0019) and ported to across-intp v2 and v2.1
+([across-intp#21](https://github.com/GGRV-PUCRS/across-intp/pull/21),
+D29): the `llcocc` proxy repeats the `llcmr` value of the same sample
+instead of reading the `llcmr` counters a second time.
 
 Closed at v0.2.4 (ADR-0018): system-wide `llcmr`, the `llcocc` proxy
 and portable `membw_est` open one LL-cache event pair per online CPU,
