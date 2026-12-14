@@ -11,6 +11,31 @@ in any minor release and will be flagged in the relevant section below.
 
 ## [Unreleased]
 
+### Fixed
+
+- The `llcocc` proxy (`proxy_from_miss_ratio`, used where resctrl is
+  unavailable) repeats the `llcmr` value of the same sample. It read
+  the `llcmr` counters a second time and consumed their deltas, so it
+  measured only the microseconds since `llcmr` had read them. The
+  defect came from across-intp v2 and v2.1. Discard proxy values from
+  earlier releases (ADR-0019).
+- Inside a KVM guest with a vPMU, `--engine=auto` reads `llcmr` from a
+  counting backend (`perf_hwcache` or `cgroup`). The eBPF backend
+  counts one overflow per 100 000 architectural cache events per CPU
+  there, so an idle 8-vCPU guest read 0 in every 1 s sample
+  (ADR-0019). `--engine=ebpf` keeps it.
+- The eBPF `llcmr` reports its `event_family` in `--print-schema` and,
+  on the guest's architectural events, status `degraded` with the note
+  `arch_cache_refs`, as the stable backends do. Without the family the
+  `llcocc` proxy refused to start, and `llcocc` read unavailable.
+
+### Changed
+
+- Gate step 9 fails when `--engine=auto` picks the eBPF `llcmr` in a
+  guest or when the proxy differs from `llcmr`, and it can pipe in a
+  binary built for the guest (`INTP_GUEST_BIN`, `INTP_GUEST_ENV`) when
+  the guest image has no compiler.
+
 ## [0.10.0] — 2026-12-14
 
 First release of 0.10.0, and the first with the measurement engines on

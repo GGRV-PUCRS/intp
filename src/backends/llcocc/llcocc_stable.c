@@ -10,8 +10,8 @@
  *
  *   resctrl		resctrl llc_occupancy summed across L3 domains
  *   proxy_from_miss_ratio
- *			reuse llcmr value as a coarse occupancy
- *			indicator (status PROXY)
+ *			repeat the llcmr value of the same sample as a
+ *			coarse occupancy indicator (status PROXY)
  *
  * The proxy is only a directional signal: a process with many LLC
  * misses is contending for cache, but the value is not directly
@@ -28,9 +28,6 @@
 #include "../../core/core.h"
 #include "../../core/detect.h"
 #include "../common/resctrl.h"
-
-extern double intp_llcmr_last_value(void); /* defined in the llcmr backend */
-extern const char *intp_llcmr_event_family(void); /* ditto */
 
 static struct {
 	int valid;
@@ -140,18 +137,24 @@ static int proxy_probe(void)
 
 static int proxy_init(void)
 {
-	/* The proxy has nothing to read unless llcmr opened perf counters.
-	 * llcmr initialises first (metric order), so refuse here rather
-	 * than let --print-schema claim a proxy with no source; the metric
-	 * then reads unavailable, which is what the samples show anyway. */
+	/* The proxy has nothing to repeat unless an llcmr backend, stable or
+	 * eBPF, opened perf counters. llcmr initialises first (metric
+	 * order), so refuse here rather than let --print-schema claim a
+	 * proxy with no source; the metric then reads unavailable, which is
+	 * what the samples show anyway. */
 	return intp_llcmr_event_family() ? 0 : -1;
 }
 
+/* Repeats the llcmr value read earlier in the same sample (llcmr comes
+ * before llcocc in the metric order). Through 0.10.0, as in across-intp
+ * v2 and v2.1, the proxy read the stable llcmr counters a second time
+ * and consumed their deltas, so it measured only the microseconds since
+ * llcmr had read them (ADR-0019). */
 static int proxy_read(struct intp_core_sample *out, double interval_sec)
 {
 	(void)interval_sec;
 
-	double miss = intp_llcmr_last_value();
+	double miss = intp_core_last_value("llcmr");
 
 	if (isnan(miss))
 		return -1;

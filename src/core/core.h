@@ -333,6 +333,19 @@ int intp_core_select(struct intp_ctx *ctx);
 int intp_core_init_backends(struct intp_ctx *ctx);
 void intp_core_read_metric(struct intp_core_selection *sel,
 			   struct intp_core_sample *out, double interval_sec);
+/* The value (percent) the named metric read last, or NAN when it has not
+ * been read or its last read was unavailable. Metrics are read in
+ * intp_core_metric_short_names order, so a proxy backend repeats a metric
+ * read earlier in the same sample: the llcocc proxy repeats llcmr
+ * (ADR-0019). */
+double intp_core_last_value(const char *metric);
+/* The event family behind the active llcmr counters, published by the
+ * llcmr backend that initialised: "ll_read" (LLC-loads/LLC-load-misses),
+ * "arch_cache_refs" (architectural cache-references/misses, the KVM guest
+ * fallback), "vendor_raw" (perf_raw codes), or NULL when no perf-based
+ * llcmr backend is active (ADR-0012, ADR-0019). */
+void intp_core_set_llcmr_family(const char *family);
+const char *intp_llcmr_event_family(void);
 void intp_core_cleanup_backends(struct intp_ctx *ctx);
 int intp_core_force_backend(struct intp_ctx *ctx, const char *metric,
 			    const char *backend_id);

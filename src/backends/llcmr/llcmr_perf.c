@@ -48,6 +48,8 @@ typedef struct {
 
 static llcmr_state_t st;
 
+static void set_valid(void);
+
 static int alloc_state(int n)
 {
 	st.fd_loads = calloc((size_t)n, sizeof(int));
@@ -66,6 +68,8 @@ static int alloc_state(int n)
 
 static void free_state(void)
 {
+	if (st.valid)
+		intp_core_set_llcmr_family(NULL);
 	if (st.fd_loads)
 		for (int i = 0; i < st.n; i++)
 			perfev_close(st.fd_loads[i]);
@@ -158,7 +162,7 @@ static int hwcache_init(void)
 		perfev_read(st.fd_misses[i], &st.prev_misses[i]);
 	}
 	free(cpus);
-	st.valid = 1;
+	set_valid();
 	return 0;
 }
 
@@ -208,20 +212,18 @@ static int generic_read(struct intp_core_sample *out, double interval_sec)
 	return 0;
 }
 
-/* Event family behind the active llcmr counters, for --print-schema:
- * "ll_read" (LLC-loads/LLC-load-misses), "arch_cache_refs" (guest vPMU
- * fallback), "vendor_raw" (perf_raw codes), or NULL when no perf-based llcmr
- * backend is initialised. */
-const char *intp_llcmr_event_family(void);
-const char *intp_llcmr_event_family(void)
+/* Mark the state valid and publish its event family (for --print-schema
+ * and the llcocc proxy, ADR-0019): "arch_cache_refs" under a guest vPMU,
+ * "vendor_raw" for the perf_raw codes, "ll_read" otherwise. */
+static void set_valid(void)
 {
-	if (!st.valid || !st.fd_loads)
-		return NULL;
+	st.valid = 1;
 	if (st.arch_fallback)
-		return "arch_cache_refs";
-	if (st.backend_id && strcmp(st.backend_id, "perf_raw") == 0)
-		return "vendor_raw";
-	return "ll_read";
+		intp_core_set_llcmr_family("arch_cache_refs");
+	else if (st.backend_id && strcmp(st.backend_id, "perf_raw") == 0)
+		intp_core_set_llcmr_family("vendor_raw");
+	else
+		intp_core_set_llcmr_family("ll_read");
 }
 
 static void hwcache_cleanup(void)
@@ -308,7 +310,7 @@ static int raw_init(void)
 		perfev_read(st.fd_misses[i], &st.prev_misses[i]);
 	}
 	free(cpus);
-	st.valid = 1;
+	set_valid();
 	return 0;
 }
 
@@ -392,7 +394,7 @@ static int cgroup_init(void)
 		free_state();
 		return -1;
 	}
-	st.valid = 1;
+	set_valid();
 	return 0;
 }
 
@@ -445,32 +447,6 @@ static const struct intp_core_backend b_raw = {
 	.read = generic_read,
 	.cleanup = raw_cleanup,
 };
-
-/* Public probe-time helper for the llcocc proxy backend. Reads counter
- * deltas since the last call (consumes them), returning the miss ratio
- * percentage. */
-double intp_llcmr_last_value(void);
-double intp_llcmr_last_value(void)
-{
-	if (!st.valid)
-		return NAN;
-
-	uint64_t loads_d = 0, miss_d = 0;
-
-	for (int i = 0; i < st.n; i++) {
-		uint64_t lv = 0, mv = 0;
-
-		perfev_read(st.fd_loads[i], &lv);
-		perfev_read(st.fd_misses[i], &mv);
-		loads_d += (lv - st.prev_loads[i]);
-		miss_d += (mv - st.prev_misses[i]);
-		st.prev_loads[i] = lv;
-		st.prev_misses[i] = mv;
-	}
-	if (loads_d == 0)
-		return 0.0;
-	return ((double)miss_d / (double)loads_d) * 100.0;
-}
 
 INTP_BACKEND_REGISTER(b_cgroup);
 INTP_BACKEND_REGISTER(b_hwcache);

@@ -200,9 +200,12 @@ model family:
 - **nets** per-cgroup exists only as the eBPF byte-share proxy
   (`softirq_byteshare_proxy`, status PROXY) — divergent **by design**
   from the system-wide softirq figure; parity tooling exempts it.
-- **llcocc**'s `proxy_from_miss_ratio` fallback is directional-only
-  (status PROXY), never comparable to occupancy bytes, and never
-  counted as RDT coverage.
+- **llcocc**'s `proxy_from_miss_ratio` fallback repeats the `llcmr`
+  value of the same sample. It is directional-only (status PROXY),
+  never comparable to occupancy bytes, and never counted as RDT
+  coverage. Through 0.10.0 it read the `llcmr` counters a second time
+  and measured only the microseconds since `llcmr` had read them, so
+  discard proxy values from earlier releases (ADR-0019).
 - **llcmr** reports its counter family as `event_family` in
   `--print-schema`: `ll_read` (LLC-loads / LLC-load-misses, the
   canonical host reading), `vendor_raw` (vendor raw codes), or
@@ -210,7 +213,10 @@ model family:
   guest falls back to when its vPMU refuses the LL-read events. Guest
   samples on that family carry status DEGRADED and the note
   `arch_cache_refs`; they rank workloads but are not comparable with
-  a host `llcmr` value.
+  a host `llcmr` value. On that family the eBPF backend counts one
+  overflow per 100 000 events per CPU, so a short sample at a low rate
+  reads 0; under `--engine=auto` a guest therefore reads `llcmr` from
+  a counting backend (ADR-0019).
 - **mbw** is a share of a detected ceiling: the populated memory
   channels of every socket x configured MT/s x 8 B. The channels come
   from EDAC, else from the DIMMs dmidecode lists (capped at the
@@ -264,14 +270,21 @@ measure instead of emitting zeros:
 | Metric | In a KVM guest |
 | --- | --- |
 | `cpu` | available; under `--engine=auto` the procfs backends are chosen, as on bare metal, because the eBPF `cpu` backend under-counts rarely preempted tasks (`--force-backend cpu:ebpf_sched` keeps it) |
-| `llcmr` | degraded: `arch_cache_refs` family, directional only |
-| `llcocc` | proxy from the miss ratio, directional only |
+| `llcmr` | degraded: `arch_cache_refs` family, directional only; under `--engine=auto` from `perf_hwcache` or the `cgroup` backend, which count the events exactly (ADR-0019) |
+| `llcocc` | proxy: repeats `llcmr`, directional only; unavailable under `--engine=ebpf`, as in v3.3 |
 | `mbw` | unavailable (no resctrl MBM) |
 | `netp`, `nets`, `blk` | available, measuring the guest's virtual devices |
 
 The experimental portable set (`--experimental --portable-metrics`,
 [PLUGINS.md](PLUGINS.md)) exists for this case: its signals stay
 observable inside a guest.
+
+Cache stressors run inside a guest size their buffers from the virtual
+topology, not the host's. QEMU's `-cpu host` advertises a 16 MiB L3
+unless `host-cache-info=on` is set, so `stress-ng --cache` in a guest
+can fit in the physical L3 and barely miss while the same command on
+the host misses heavily. Set the buffer size (`--cache-size`) when a
+guest workload must load the LLC.
 
 ---
 

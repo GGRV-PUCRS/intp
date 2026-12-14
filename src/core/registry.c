@@ -383,6 +383,40 @@ int intp_core_init_backends(struct intp_ctx *ctx)
  * sample to unavailable for that tick rather than emitting stale or
  * zero values.
  */
+static struct {
+	int have;
+	double value;
+} g_last[INTP_CORE_METRICS_COUNT];
+
+static const char *g_llcmr_family;
+
+static int metric_index(const char *metric)
+{
+	if (!metric)
+		return -1;
+	for (size_t m = 0; m < INTP_CORE_METRICS_COUNT; m++)
+		if (strcmp(intp_core_metric_short_names[m], metric) == 0)
+			return (int)m;
+	return -1;
+}
+
+double intp_core_last_value(const char *metric)
+{
+	int i = metric_index(metric);
+
+	return (i >= 0 && g_last[i].have) ? g_last[i].value : NAN;
+}
+
+void intp_core_set_llcmr_family(const char *family)
+{
+	g_llcmr_family = family;
+}
+
+const char *intp_llcmr_event_family(void)
+{
+	return g_llcmr_family;
+}
+
 void intp_core_read_metric(struct intp_core_selection *sel,
 			   struct intp_core_sample *out, double interval_sec)
 {
@@ -393,11 +427,19 @@ void intp_core_read_metric(struct intp_core_selection *sel,
 	out->backend_id = "none";
 	out->note = NULL;
 
-	if (!sel || !sel->active || !sel->active->read)
-		return;
-	if (sel->active->read(out, interval_sec) != 0) {
+	if (sel && sel->active && sel->active->read &&
+	    sel->active->read(out, interval_sec) != 0) {
 		out->status = INTP_CORE_UNAVAILABLE;
 		out->backend_id = sel->active->id;
+	}
+
+	int i = metric_index(sel ? sel->metric : NULL);
+
+	if (i >= 0) {
+		g_last[i].have = 1;
+		g_last[i].value = out->value;
+		if (out->status == INTP_CORE_UNAVAILABLE)
+			g_last[i].value = NAN;
 	}
 }
 
@@ -415,6 +457,7 @@ void intp_core_cleanup_backends(struct intp_ctx *ctx)
 		sel->active = NULL;
 	}
 	ctx->n_active = 0;
+	memset(g_last, 0, sizeof(g_last));
 }
 
 /**
