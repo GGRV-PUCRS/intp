@@ -11,16 +11,16 @@ in any minor release and will be flagged in the relevant section below.
 
 ## [Unreleased]
 
-### Fixed
+## [0.10.1] — 2026-12-14
 
-- The live ctxsw amplification test (release gate step 3) failed at
-  1.21-1.33 on an idle 64-CPU host whenever its profiler window held
-  one ssh login more than its baseline window. It now compares the
-  median of 1 s `vmstat` samples with the profiler against a baseline
-  split before and after it, under one stress-ng run whose reference
-  load adds a switch pair paced at 500 Hz (`SWITCH_FREQ`; 0 restores
-  the paper's load). The limit stays 1.10 (ADR-0020). across-intp v3.2
-  and v3.3 carry the same test (D30).
+Fixes the LLC readings inside a KVM guest and the `llcocc` miss-ratio
+proxy. Both were found when gate step 9 ran in a guest for the first time,
+after 0.10.0 (ADR-0019). Readings on bare metal with resctrl do not
+change. The release gate checks that the host is idle before it
+measures, its cleanup removes leaked monitoring groups again, and its
+ctxsw amplification test no longer fails on an ssh login during the
+measurement (ADR-0020). Like every release it is gated on the RDT host
+(`tests/regression/run-remote-gate.sh`) before it is tagged.
 
 ### Added
 
@@ -56,9 +56,24 @@ in any minor release and will be flagged in the relevant section below.
   with a clear message when it cannot be created or written. When the
   default `/root/intp-gate` did not exist, the rsync of step 2 failed
   with rc 11.
+- The release gate's cleanup removes leaked `intp_v2_*` monitoring
+  groups again: its `pkill` pattern matched the cleanup's own remote
+  shell and ended it before the groups were removed.
+- The live ctxsw amplification test (release gate step 3) failed at
+  1.21-1.33 on an idle 64-CPU host whenever its profiler window held
+  one ssh login more than its baseline window. It now compares the
+  median of 1 s `vmstat` samples with the profiler against a baseline
+  split before and after it, under one stress-ng run whose reference
+  load adds a switch pair paced at 500 Hz (`SWITCH_FREQ`; 0 restores
+  the paper's load). The limit stays 1.10 (ADR-0020). across-intp v3.2
+  and v3.3 carry the same test (D30).
 
 ### Changed
 
+- Synced with across-intp `v0.2.6` (`e4b0e4cce1b2`, ADR-0019). It ports
+  the `llcocc` proxy fix to v2 and v2.1 (D29) and this release's ctxsw
+  amplification test to v3.2 and v3.3 (D30); v3.3's code is unchanged
+  since `v0.2.4`.
 - Gate step 9 fails when `--engine=auto` picks the eBPF `llcmr` in a
   guest or when the proxy differs from `llcmr`, and it can pipe in a
   binary built for the guest (`INTP_GUEST_BIN`, `INTP_GUEST_ENV`) when
@@ -545,6 +560,7 @@ failed to build on Launchpad and its version is burned.
 `0.1.0-placeholder2` and `0.2.0-placeholder` were PPA placeholders
 without metrics. `0.9.0-rc1` and `0.9.0` passed the RDT-testbed gate
 but were never published. `0.10.0-beta1` and `0.10.0-beta2` are
-staging-only betas that skip the gate; `0.10.0` is the first release on the main PPA.
+staging-only betas that skip the gate; `0.10.0` is the first release on the main PPA,
+and `0.10.1` fixes its LLC readings inside a KVM guest and the `llcocc` proxy.
 `1.0.0` is reserved for the plugin ABI freeze, per
 [docs/ROADMAP.md](docs/ROADMAP.md).

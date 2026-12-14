@@ -158,10 +158,11 @@ a KVM guest, for \fBcpu\fR (its in-guest reading depends on the
 sampling interval).
 .B stable
 (alias \fBc\fR, \fBv2.1\fR) runs only the stable-ABI C backends,
-reproducing across-intp v2.1.
+reproducing across-intp v2.1 as of v0.2.5 (earlier releases' \fBllcocc\fR
+proxy read only the microseconds between two counter reads).
 .B ebpf
 (alias \fBv3.3\fR) runs only the eBPF lineage plus the resctrl
-backends v3.3 shares, reproducing across-intp v3.3 as of v0.2.4
+backends v3.3 shares, reproducing across-intp v3.3 as of v0.2.5
 (earlier v3.3 releases credit \fBcpu\fR at switch-out and divide
 \fBllcocc\fR by one socket's L3, and releases before v0.2.3 charge
 per-cgroup \fBblk\fR to the task current at completion instead of the

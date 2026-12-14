@@ -4,6 +4,7 @@
 - **Date:** 2026-12-14
 - **Deciders:** Lead maintainer
 - **Amends:** [ADR-0012](0012-resync-across-intp.md) (the guest `llcmr` and `llcocc` rows)
+- **Supersedes:** [ADR-0018](0018-resync-across-intp-v0.2.4.md) as the current pin (across-intp `v0.2.6`)
 - **Related:** [ADR-0010](0010-metric-semantic-models.md), [ADR-0017](0017-resync-across-intp-v0.2.3.md), [ADR-0018](0018-resync-across-intp-v0.2.4.md), across-intp `docs/DECISIONS-container.md` C26 and C36
 
 ## Context
@@ -76,6 +77,17 @@ reading of guest `llcmr` (C36) holds.
    for the guest (`INTP_GUEST_BIN`, with `INTP_GUEST_ENV` for its
    environment).
 
+## Pin
+
+intp 0.10.1 is synced with across-intp **`e4b0e4cce1b2`**, the commit of the
+signed tag `v0.2.6`. It ports decision 1 to v2 and v2.1 (D29, first
+tagged in `v0.2.5`) and ADR-0020's ctxsw amplification test to v3.2 and
+v3.3 (D30). Apart from that test, v3.3 and the harness are unchanged
+since `v0.2.4` (`git diff a45ebefa291a e4b0e4cce1b2 --
+variants/v3.3-ebpf-core-cgroup bench` changes only
+`tests/integration/test-no-ctxsw-amplification.sh`), so the audit and
+divergences of [ADR-0018](0018-resync-across-intp-v0.2.4.md) stand.
+
 ## Not changed
 
 - **The eBPF `llcmr` sampling periods** (1000 for the LL events, 100 000
@@ -91,8 +103,8 @@ reading of guest `llcmr` (C36) holds.
   ratios of a few events, so discard anything computed from it.
 - **In a guest, AUTO's `llcmr` uses a counting backend:**
   `perf_hwcache` (system or PID scope) or the `cgroup` backend.
-- **across-intp gets the proxy fix in v2 and v2.1,** the only variants
-  that have the proxy. v0 is the frozen original and is not touched.
+- **across-intp gets the proxy fix in v2 and v2.1** (`v0.2.5`), the
+  only variants that have the proxy. v0 is the frozen original and is not touched.
   The VM defer has no counterpart there, because across-intp has no
   AUTO engine. The v3.3 quantization in a guest is recorded there as a
   finding.

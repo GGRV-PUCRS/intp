@@ -12,12 +12,12 @@
 #
 # Ported from across-intp:
 #   variants/v3.3-ebpf-core-cgroup/tests/integration/
-#   test-no-ctxsw-amplification.sh @ 2e87b30fc762
+#   test-no-ctxsw-amplification.sh @ e4b0e4cce1b2 (tag v0.2.6)
 # adapted to invoke the intp binary (path in $1 or INTP_BIN). vmstat
 # stays the ground truth and 1.10 the limit; the statistic and the
-# reference load changed in ADR-0020 (ported back to across-intp v3.2
-# and v3.3, see SYNC.md). INTP_AMPL_SECONDS (default 90) shortens the
-# windows for local runs.
+# reference load changed in ADR-0020, written here first and carried by
+# across-intp v3.2 and v3.3 since v0.2.6 (D30). INTP_AMPL_SECONDS
+# (default 90) shortens the windows for local runs.
 #
 # Methodology (the cs column of 'vmstat 1', one sample per second):
 #   1. Start one reference workload for the whole test: stress-ng

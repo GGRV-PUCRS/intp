@@ -11,14 +11,19 @@ entries to `docs/DECISIONS-container.md`, `S` entries to
 
 ## The contract: pinned re-sync
 
-- **Current pin:** across-intp **`a45ebefa291a`**, signed tag `v0.2.4`
+- **Current pin:** across-intp **`e4b0e4cce1b2`**, signed tag `v0.2.6`
   (2026-12-14), recorded in
-  [ADR-0018](docs/design/0018-resync-across-intp-v0.2.4.md). The tag
-  carries the two-socket audit (across-intp D27): intp's 0.10.0 fixes
-  for system-wide LL-cache events, the `netp` interface and the resctrl
-  rescan, ported upstream, and the eBPF `cpu` fix, which intp took from
-  it.
-  Earlier pins: `e0cb443acfa6` (tag `v0.2.3`,
+  [ADR-0019](docs/design/0019-guest-llc-readings.md). The tag carries
+  intp 0.10.1's fix of the `llcocc` proxy, ported to v2 and v2.1
+  (across-intp D29, first tagged in `v0.2.5`), and ADR-0020's ctxsw
+  amplification test, ported to v3.2 and v3.3 (D30). Apart from that
+  test, v3.3 and the harness are unchanged since `v0.2.4`.
+  Earlier pins: `a45ebefa291a` (tag `v0.2.4`,
+  [ADR-0018](docs/design/0018-resync-across-intp-v0.2.4.md); the
+  two-socket audit, across-intp D27: intp's 0.10.0 fixes for system-wide
+  LL-cache events, the `netp` interface and the resctrl rescan, ported
+  upstream, and the eBPF `cpu` fix, which intp took from it),
+  `e0cb443acfa6` (tag `v0.2.3`,
   [ADR-0017](docs/design/0017-resync-across-intp-v0.2.3.md); the four
   defects the 0.10.0 gate found, fixed in intp first, across-intp D25,
   D26, C41), `a1aad1a7277e` (tag `v0.2.2`,
@@ -76,14 +81,16 @@ aside inside a VM, so a guest reads `llcmr` from a counting backend;
 Recorded in ADR-0020: `tests/regression/test-no-ctxsw-amplification.sh`
 compares medians of 1 s samples against a baseline split around the
 profiler's window, under a stress-ng switch pair paced at 500 Hz. It is
-ported to across-intp v3.2 and v3.3 ([across-intp#23](https://github.com/GGRV-PUCRS/across-intp/pull/23), D30).
+ported to across-intp v3.2 and v3.3 in
+[v0.2.6](https://github.com/GGRV-PUCRS/across-intp/releases/tag/v0.2.6)
+([across-intp#23](https://github.com/GGRV-PUCRS/across-intp/pull/23), D30).
 
 Known and not changed (ADR-0018): `llcocc` is clamped at 99, as in
 v2.1; v3.2 and v3.3 clamp at 100.
 
 Fixed in intp 0.10.1 (ADR-0019) and ported to across-intp v2 and v2.1
-([across-intp#21](https://github.com/GGRV-PUCRS/across-intp/pull/21),
-D29): the `llcocc` proxy repeats the `llcmr` value of the same sample
+in [v0.2.5](https://github.com/GGRV-PUCRS/across-intp/releases/tag/v0.2.5)
+(D29): the `llcocc` proxy repeats the `llcmr` value of the same sample
 instead of reading the `llcmr` counters a second time.
 
 Closed at v0.2.4 (ADR-0018): system-wide `llcmr`, the `llcocc` proxy
@@ -131,7 +138,7 @@ the eBPF `cpu` fix.
 | `src/backends/llcocc/llcocc_stable.c` | `variants/v2.1-c-abi-cgroup/src/llcocc.c` (+ hygiene in init) |
 | `src/backends/cpu/cpu_procfs.c` | `variants/v2.1-c-abi-cgroup/src/cpu.c` |
 | `src/backends/ebpf/cpu_ebpf.c` (cpu basis) | `variants/v3.3-ebpf-core-cgroup/src/{intp_agg.c,cgroup_cap.c}` (`compute_sample`, `--cpu-norm`) |
-| `src/backends/ebpf/intp_agg.bpf.{c,h}` (frozen; equal to the origin at v0.2.4 apart from comments, ADR-0018) | `variants/v3.3-ebpf-core-cgroup/src/intp_agg.bpf.{c,h}` |
+| `src/backends/ebpf/intp_agg.bpf.{c,h}` (frozen; equal to the origin at v0.2.6 apart from comments, unchanged since v0.2.4, ADR-0018) | `variants/v3.3-ebpf-core-cgroup/src/intp_agg.bpf.{c,h}` |
 | `src/backends/ebpf/ebpf_loader.c` + shims | `variants/v3.3-ebpf-core-cgroup/src/intp_agg.c` (split: skeleton lifecycle / map polling / compute_sample slices) |
 | `src/output/tsv_legacy.c` (rendering) | `variants/v2.1-c-abi-cgroup/intp-hybrid.c` (`emit_tsv`/`format_value`) |
 | `src/plugins/portable-metrics/` (stable-ABI backends) | `variants/v2.1-c-abi-cgroup/src/portable.c` |
