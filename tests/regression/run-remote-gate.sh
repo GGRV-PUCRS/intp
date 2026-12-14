@@ -37,7 +37,9 @@
 #                    guest, mbw must read unavailable, llcocc must be the
 #                    miss-ratio proxy or unavailable (never an RDT
 #                    reading, never a bare 0), and llcmr must name its
-#                    event family (ADR-0012)
+#                    event family (ADR-0012); AUTO must not pick the
+#                    eBPF llcmr, and the proxy must repeat llcmr in every
+#                    sample (ADR-0019)
 #
 # Steps 1-6 (and 9 with a guest) green => the release may be tagged.
 # Any red => fix in intp first (the fix is then ported to the affected
@@ -58,7 +60,16 @@
 #   INTP_GUEST_SSH        step 9: command run ON THE HOST to reach the
 #                         guest, e.g. "ssh root@192.168.122.10". The guest
 #                         keeps an intp checkout of the commit under test
-#                         at INTP_GUEST_SCRATCH (default /root/intp).
+#                         at INTP_GUEST_SCRATCH (default /root/intp) and
+#                         builds it, unless INTP_GUEST_BIN is set.
+#   INTP_GUEST_BIN        step 9: path ON THE HOST of an intp executable
+#                         built from the commit under test for the guest's
+#                         distribution (a guest image without a compiler).
+#                         It is piped into the guest through
+#                         INTP_GUEST_SSH (so no ssh -n there) and run; the
+#                         guest needs its runtime libraries (PACKAGING.md).
+#   INTP_GUEST_ENV        step 9: environment for the guest command, e.g.
+#                         "LD_LIBRARY_PATH=/root/lib" (default empty).
 
 set -euo pipefail
 
@@ -214,16 +225,26 @@ step9_guest() {
 		echo "ERROR: step 9 needs INTP_GUEST_SSH (host-side command to reach the guest)" >&2
 		exit 1
 	}
-	# Build in the guest, then assert on the host side: the schema and
+	# Build in the guest, or pipe in a binary built for it
+	# (INTP_GUEST_BIN), then assert on the host side: the schema and
 	# one short JSONL run come back over the nested ssh.
-	remote "${INTP_GUEST_SSH} 'cd ${GUEST_SCRATCH} &&
+	local gbin="${GUEST_SCRATCH}/build/src/cli/intp"
+	local prep="cd ${GUEST_SCRATCH} &&
 			echo guest HEAD: \$(git rev-parse --short HEAD 2>/dev/null || echo ?) &&
-			systemd-detect-virt &&
 			rm -rf build && meson setup build >/dev/null &&
-			meson compile -C build >/dev/null' &&
-		${INTP_GUEST_SSH} '${GUEST_SCRATCH}/build/src/cli/intp --print-schema' \
+			meson compile -C build >/dev/null"
+	if [ -n "${INTP_GUEST_BIN:-}" ]; then
+		gbin=/tmp/intp-gate-guest-bin
+		prep="cat > ${gbin} && chmod +x ${gbin}"
+		remote "test -x '${INTP_GUEST_BIN}' && ${INTP_GUEST_SSH} '${prep}' < '${INTP_GUEST_BIN}'"
+	else
+		remote "${INTP_GUEST_SSH} '${prep}'"
+	fi
+	local run="env ${INTP_GUEST_ENV:-} ${gbin}"
+	remote "${INTP_GUEST_SSH} 'systemd-detect-virt && ${run} --version' &&
+		${INTP_GUEST_SSH} '${run} --print-schema' \
 			>/tmp/intp-guest-schema.json &&
-		${INTP_GUEST_SSH} '${GUEST_SCRATCH}/build/src/cli/intp -d 3 -i 1 -f jsonl' \
+		${INTP_GUEST_SSH} '${run} -d 3 -i 1 -f jsonl' \
 			>/tmp/intp-guest-samples.jsonl &&
 		python3 - /tmp/intp-guest-schema.json /tmp/intp-guest-samples.jsonl <<'PY'
 import json, sys
@@ -239,11 +260,22 @@ if occ.get('available') and occ.get('backend') != 'proxy_from_miss_ratio':
 mr = m('llcmr')
 if mr.get('available') and mr.get('event_family') not in ('arch_cache_refs', 'll_read', 'vendor_raw'):
     bad.append('llcmr without event_family')
+if mr.get('backend') == 'ebpf_perf':
+    bad.append('AUTO picked the eBPF llcmr in a guest (ADR-0019 defers it)')
 for r in rows:
     vals = r.get('metrics', {})
     if 'system.interference.mbw' in vals:
         bad.append('mbw emitted in a guest sample: %r' % vals['system.interference.mbw'])
         break
+# The proxy repeats llcmr of the same sample, clamped at 0.99 (ADR-0019).
+if occ.get('backend') == 'proxy_from_miss_ratio':
+    for r in rows:
+        vals = r.get('metrics', {})
+        a = vals.get('system.interference.llcmr')
+        b = vals.get('system.interference.llcocc')
+        if a is not None and b is not None and abs(min(a, 0.99) - b) > 1e-6:
+            bad.append('llcocc proxy %r differs from llcmr %r' % (b, a))
+            break
 print('guest llcmr family:', mr.get('event_family'), '| llcocc:', occ.get('backend'),
       '| mbw available:', m('mbw').get('available'), '| samples:', len(rows))
 if not rows:
