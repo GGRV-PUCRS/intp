@@ -11,6 +11,19 @@ in any minor release and will be flagged in the relevant section below.
 
 ## [Unreleased]
 
+### Added
+
+- The release gate (`tests/regression/run-remote-gate.sh`) checks in
+  step 1 that the host is idle. It samples busy cores, the three
+  busiest processes and the utilization of the disk under the remote
+  scratch directory for 2 s, prints them, and stops past 0.5 busy
+  cores or 5 % disk (`INTP_GATE_IDLE_MAX_CORES`,
+  `INTP_GATE_IDLE_MAX_DISK`; `INTP_GATE_IDLE_WARN_ONLY=1` reports and
+  carries on). Background load inflates the system-wide totals of
+  step 6 and failed it falsely. Steps 3–6 repeat the check and first
+  wait up to `INTP_GATE_IDLE_WAIT` seconds (120) for leftover load to
+  settle.
+
 ### Fixed
 
 - The `llcocc` proxy (`proxy_from_miss_ratio`, used where resctrl is
@@ -28,6 +41,10 @@ in any minor release and will be flagged in the relevant section below.
   on the guest's architectural events, status `degraded` with the note
   `arch_cache_refs`, as the stable backends do. Without the family the
   `llcocc` proxy refused to start, and `llcocc` read unavailable.
+- The release gate creates the remote scratch directory and stops
+  with a clear message when it cannot be created or written. When the
+  default `/root/intp-gate` did not exist, the rsync of step 2 failed
+  with rc 11.
 
 ### Changed
 
