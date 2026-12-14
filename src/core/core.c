@@ -357,10 +357,6 @@ static void json_escape(FILE *f, const char *s)
 	}
 }
 
-/* Defined in the llcmr backend: "ll_read", "arch_cache_refs",
- * "vendor_raw", or NULL when no perf counter is open. */
-extern const char *intp_llcmr_event_family(void);
-
 /* Defined in the mbw backend: "imc_sysfs_alias", "imc_fixed_skx", or NULL
  * when the uncore IMC backend is not active (ADR-0016). */
 extern const char *intp_mbw_event_encoding(void);

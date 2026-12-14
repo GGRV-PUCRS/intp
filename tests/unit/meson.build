@@ -68,6 +68,19 @@ test('core/dispatcher-sampling',
      suite: 'unit',
 )
 
+test_unit_llcocc_proxy = executable(
+        'test-unit-llcocc-proxy',
+        'test_llcocc_proxy.c',
+        include_directories: [test_common_inc],
+        dependencies: intp_internal_dep,
+        install: false,
+)
+
+test('backends/llcocc-proxy',
+     test_unit_llcocc_proxy,
+     suite: 'unit',
+)
+
 test_unit_procutil = executable(
         'test-unit-procutil',
         'test_procutil.c',
