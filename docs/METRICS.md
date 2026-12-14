@@ -354,39 +354,47 @@ limits alone gets none either. A cgroup you create yourself has no swap
 limit (`max`). At its memory limit, a tenant without swap evicts its own
 file pages and reads them back from disk. intp reports that as disk and
 memory-bandwidth load of the tenant: the reading is right, but the
-cause is the limit, not the application. On the same host, a
-memory-bound stressor at its limit read 1 to 4 MB/s from disk under
-docker and 340 MB/s to 1.7 GB/s under Incus, where `blk` reached 71 %.
+cause is the limit, not the application.
 
 **A pod loses its whole container at the first OOM kill.** The kubelet
 sets `memory.oom.group = 1` on a pod's container cgroup, so the kernel's
 first OOM kill takes every process in it. Docker, podman, Incus and a
-bare cgroup leave it at 0 and lose one process. On the same host, the
+bare cgroup leave it at 0 and lose one process. On the same host, a
 memory-bound stressor's pod died about 11 s into its run, and intp
 spent the rest of the window measuring an empty tenant.
 
 Read `memory.max`, `memory.swap.max` and `memory.oom.group` in each
 tenant's cgroup before interpreting its readings, and set the same
-values where you compare engines: `--memory-swap` for docker and
-podman, `lxc.cgroup2.memory.swap.max` through `raw.lxc` for Incus, and
-for a pod, `memory.oom.group = 0` and the swap limit written into its
+values where you compare engines: `--memory-swap` for docker and podman,
+`lxc.cgroup2.memory.swap.max` through `raw.lxc` for Incus, and for a
+pod, `memory.oom.group = 0` and the swap limit written into its
 container's cgroup once it runs. The pod's own cgroup above it has no
-swap limit, so the container's applies, and the kubelet does not
-rewrite either file. With both set, the pod above ran to the end and
-read `blk` 7, `mbw` 14 and `cpu` 12, as docker did. The kubelet's
+swap limit, so the container's applies, and the kubelet does not rewrite
+either file. With both set, the pod above ran to the end and read `blk`
+7, `mbw` 14 and `cpu` 12, as docker did. The kubelet's
 `singleProcessOOMKill: true` covers the OOM part only, for every pod on
-the node, and not the swap.
+the node, and not the swap. Compare the `memory.max` values themselves,
+not the strings you passed: Kubernetes reads `41G` as 41 x 10^9 bytes
+(`41Gi` is 41 GiB), while docker and podman read `41g` as 41 GiB, so the
+same number gives a pod 7 % less memory.
 
-**Past memory plus swap, a system container behaves differently.** Equal
-swap limits hold only while the host's swap device has room. Once memory
-and swap are both exhausted, an application container (docker, podman,
-or a pod set as above), which runs only the workload, loses processes to
-the OOM killer. A system container (Incus, LXC) runs its own init and
-daemons inside the same limit: they are evicted too and read their
-executables back from disk, which shows in `blk` (systemd, journald and
-rsyslogd led the major faults on that host). This is a property of the
-engine, not a setting to match. Size a memory-bound workload to fit in
-memory plus swap, or compare engines with this in mind.
+**Past memory plus swap, a system container can stall.** Equal swap
+limits hold only while the host's swap device has room. Once memory and
+swap are both exhausted, an application container (docker, podman, or a
+pod set as above) or a bare cgroup, which runs only the workload, has no
+other file pages to give up, and the OOM killer ends a process. A system
+container (Incus, LXC) runs its own init and daemons inside the same
+limit. The limit keeps evicting their file pages, they read them back
+from disk, and the kernel counts that as reclaim progress and defers the
+OOM killer. On that host, 4 of 8 such Incus runs stalled 27 to 56 s in:
+from then on intp read `blk` 100 % and `mbw` 0, the host read at the
+disk's speed (1.1 to 1.2 GB/s), and the workload made no progress. intp
+was measuring a stalled tenant, not the workload. The other runs read 18
+to 97 MB/s and `blk` 7 to 10 %, close to docker, and none of 16
+bare-metal and docker runs stalled. Which outcome a run gets is chance,
+and averaged over a run a stall looks like heavy disk load of the
+application. This is a property of the engine, not a setting to match:
+size a memory-bound workload to fit in memory plus swap.
 
 **Know the host's ext4 mode.** An ext4 mounted `noauto_da_alloc` does
 not flush at close, and behaves like btrfs for the pattern above.
