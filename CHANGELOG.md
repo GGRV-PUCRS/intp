@@ -11,6 +11,17 @@ in any minor release and will be flagged in the relevant section below.
 
 ## [Unreleased]
 
+### Added
+
+- The release gate (`tests/regression/run-remote-gate.sh`) checks in
+  step 1 that the host is idle. It samples busy cores, the three
+  busiest processes and the utilization of the disk under the remote
+  scratch directory for 2 s, prints them, and stops past 0.5 busy
+  cores or 5 % disk (`INTP_GATE_IDLE_MAX_CORES`,
+  `INTP_GATE_IDLE_MAX_DISK`; `INTP_GATE_IDLE_WARN_ONLY=1` reports and
+  carries on). Background load inflates the system-wide totals of
+  step 6 and failed it falsely.
+
 ### Fixed
 
 - The `llcocc` proxy (`proxy_from_miss_ratio`, used where resctrl is

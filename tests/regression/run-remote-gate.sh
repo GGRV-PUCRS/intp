@@ -12,12 +12,18 @@
 #   or other validation runs. Coordinate with the operator first. Every step is
 #   minutes, not hours; cleanup traps remove workloads, the scratch
 #   tree, and any intp_v2_* resctrl mon_groups this run created.
+#   Background load inflates the system-wide totals that step 6
+#   compares against, so step 1 stops the gate on a busy host.
 #
 # Usage:
 #   tests/regression/run-remote-gate.sh user@host [step...]
 #
 #   steps (default: all release-blocking, i.e. 1-6):
 #     1 preflight    capability matrix (expect resctrl/RDT, BTF, libbpf)
+#                    + host-idle check: 2 s of busy cores, the three
+#                    busiest processes and the utilization of the disk
+#                    under INTP_REMOTE_SCRATCH; stops the gate past
+#                    0.5 busy cores or 5 % disk
 #     2 build        meson setup + compile + unit/integration suites
 #     3 live         root live suite (eBPF load-attach + ctxsw
 #                    amplification gate <= 1.10)
@@ -52,7 +58,12 @@
 #                         gate creates it if missing and stops before
 #                         step 1 when it cannot be created or written;
 #                         point it at a writable local filesystem on
-#                         the host.
+#                         the host. Step 1 samples the disk under it.
+#   INTP_GATE_IDLE_MAX_CORES  step 1 stops past this many busy cores
+#                         (default 0.5)
+#   INTP_GATE_IDLE_MAX_DISK   step 1 stops past this utilization of the
+#                         scratch disk, in percent (default 5)
+#   INTP_GATE_IDLE_WARN_ONLY  1 = report a busy host and carry on
 #   INTP_REMOTE_NO_PUSH   1 = do NOT rsync; validate an EXISTING checkout
 #                         at ${SCRATCH}/intp that the operator keeps
 #                         current by other means (e.g. git pull on the
@@ -126,9 +137,9 @@ cleanup_remote() {
 }
 trap cleanup_remote EXIT
 
-# The scratch directory has to exist before step 2 pushes into it:
-# rsync creates only the last level of the destination, so a missing
-# scratch directory failed step 2 with rc 11.
+# The scratch directory has to exist before step 1 samples its disk and
+# before step 2 pushes into it: rsync creates only the last level of the
+# destination, so a missing scratch directory failed step 2 with rc 11.
 ensure_scratch() {
 	local rc=0
 	remote "mkdir -p ${SCRATCH} && test -w ${SCRATCH}" || rc=$?
@@ -139,6 +150,146 @@ ensure_scratch() {
 		echo "ERROR: cannot create or write the remote scratch directory ${TARGET}:${SCRATCH};" >&2
 		echo "       set INTP_REMOTE_SCRATCH to a writable directory on the host" >&2
 	fi
+	exit 1
+}
+
+# Host-idle check. Background load lands in the system-wide totals that
+# step 6 compares the per-cgroup sums against: with stress-ng --cpu 3
+# --hdd 1 running outside the gate's cgroups, cpu conservation read 0.311
+# against the 0.25 limit, so a busy host fails the gate falsely. Busy
+# cores come from /proc/stat, the busiest processes from
+# /proc/<pid>/stat, and the disk is the whole device under the scratch
+# directory in /proc/diskstats (io_ticks), so load on another partition
+# of the same device counts too.
+step1_idle() {
+	local max_cores="${INTP_GATE_IDLE_MAX_CORES:-0.5}"
+	local max_disk="${INTP_GATE_IDLE_MAX_DISK:-5}"
+	local rc=0
+	remote "python3 - ${SCRATCH} ${max_cores} ${max_disk}" <<'PY' || rc=$?
+import os, re, sys, time
+
+WINDOW = 2.0
+scratch = sys.argv[1]
+try:
+    max_cores, max_disk = float(sys.argv[2]), float(sys.argv[3])
+except ValueError:
+    sys.exit('host idle: bad threshold %r / %r' % (sys.argv[2], sys.argv[3]))
+hz = os.sysconf('SC_CLK_TCK')
+
+
+def cpu():
+    # user..steal; guest time is already inside user
+    v = [int(x) for x in open('/proc/stat').readline().split()[1:9]]
+    return sum(v), v[3] + v[4]
+
+
+def procs():
+    out = {}
+    for p in os.listdir('/proc'):
+        if not p.isdigit():
+            continue
+        try:
+            s = open('/proc/%s/stat' % p).read()
+        except OSError:
+            continue
+        r = s.rindex(')')
+        f = s[r + 2:].split()
+        out[p] = (s[s.index('(') + 1:r], int(f[11]) + int(f[12]))
+    return out
+
+
+def unescape(m):
+    return re.sub(r'\\([0-7]{3})', lambda g: chr(int(g.group(1), 8)), m)
+
+
+def block_dev(path):
+    """maj:min of the block device under path, or None."""
+    st = os.stat(path)
+    mm = '%d:%d' % (os.major(st.st_dev), os.minor(st.st_dev))
+    if os.path.exists('/sys/dev/block/' + mm):
+        return mm
+    # btrfs and other anonymous-device filesystems: the mount's source
+    real, best, src = os.path.realpath(path), -1, None
+    for line in open('/proc/self/mountinfo'):
+        pre, post = line.split(' - ', 1)
+        mnt = unescape(pre.split()[4])
+        if real == mnt or real.startswith(mnt.rstrip('/') + '/'):
+            if len(mnt) >= best:
+                best, src = len(mnt), unescape(post.split()[1])
+    if src and src.startswith('/dev/'):
+        try:
+            rd = os.stat(src).st_rdev
+            return '%d:%d' % (os.major(rd), os.minor(rd))
+        except OSError:
+            pass
+    return None
+
+
+def disk_of(path):
+    """(partition, whole disk) names in /proc/diskstats, or (None, None)."""
+    mm = block_dev(path)
+    if mm is None:
+        return None, None
+    node = os.path.realpath('/sys/dev/block/' + mm)
+    part = os.path.basename(node)
+    if os.path.exists(os.path.join(node, 'partition')):
+        node = os.path.dirname(node)
+    return part, os.path.basename(node)
+
+
+def io_ticks(name):
+    for line in open('/proc/diskstats'):
+        f = line.split()
+        if f[2] == name:
+            return int(f[12])
+    return None
+
+
+part, disk = disk_of(scratch)
+t0, i0 = cpu()
+p0 = procs()
+d0 = io_ticks(disk) if disk else None
+w0 = time.monotonic()
+time.sleep(WINDOW)
+t1, i1 = cpu()
+p1 = procs()
+d1 = io_ticks(disk) if disk else None
+dt = time.monotonic() - w0
+
+busy = ((t1 - i1) - (t0 - i0)) / hz / dt
+top = sorted(((p1[p][1] - p0[p][1], p1[p][0], p) for p in p1 if p in p0),
+             reverse=True)[:3]
+util = None
+if d0 is not None and d1 is not None:
+    util = (d1 - d0) / (dt * 1000.0) * 100.0
+load = ' '.join(open('/proc/loadavg').read().split()[:3])
+
+print('host idle: %.2f busy cores of %d over %.1f s (loadavg %s)'
+      % (busy, os.cpu_count(), dt, load))
+print('host idle: busiest %s' % ', '.join(
+    '%s[%s] %.2f' % (n, p, t / hz / dt) for t, n, p in top))
+if util is None:
+    print('host idle: no block device under %s; disk not checked' % scratch)
+else:
+    print('host idle: %s is on %s; disk %s %.1f %% busy'
+          % (scratch, part, disk, util))
+over = busy > max_cores or (util is not None and util > max_disk)
+print('host idle: %s (limits %g busy cores, %g %% disk)'
+      % ('BUSY' if over else 'IDLE', max_cores, max_disk))
+sys.exit(3 if over else 0)
+PY
+	[ "$rc" -eq 0 ] && return 0
+	if [ "$rc" -ne 3 ]; then
+		echo "ERROR: host-idle sampler failed (rc=$rc)" >&2
+		exit 1
+	fi
+	if [ "${INTP_GATE_IDLE_WARN_ONLY:-0}" = "1" ]; then
+		echo "WARNING: host is not idle; INTP_GATE_IDLE_WARN_ONLY=1, carrying on" >&2
+		return 0
+	fi
+	echo "ERROR: host is not idle; stop the load above, or raise" >&2
+	echo "       INTP_GATE_IDLE_MAX_CORES / INTP_GATE_IDLE_MAX_DISK, or set" >&2
+	echo "       INTP_GATE_IDLE_WARN_ONLY=1 to run anyway" >&2
 	exit 1
 }
 
@@ -156,6 +307,7 @@ step1_preflight() {
 			echo 'toolchain: ok'
 		# leftover state check before measuring anything
 		ls /sys/fs/resctrl/mon_groups/ | grep -v '^\$' || echo 'mon_groups: clean'"
+	step1_idle
 }
 
 step2_build() {
