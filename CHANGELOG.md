@@ -28,6 +28,10 @@ in any minor release and will be flagged in the relevant section below.
   on the guest's architectural events, status `degraded` with the note
   `arch_cache_refs`, as the stable backends do. Without the family the
   `llcocc` proxy refused to start, and `llcocc` read unavailable.
+- The release gate creates the remote scratch directory and stops
+  with a clear message when it cannot be created or written. When the
+  default `/root/intp-gate` did not exist, the rsync of step 2 failed
+  with rc 11.
 
 ### Changed
 

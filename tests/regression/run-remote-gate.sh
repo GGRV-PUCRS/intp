@@ -47,7 +47,12 @@
 # is independently re-runnable.
 #
 # Environment:
-#   INTP_REMOTE_SCRATCH   remote scratch dir (default /root/intp-gate)
+#   INTP_REMOTE_SCRATCH   remote scratch dir holding the intp checkout
+#                         and its build (default /root/intp-gate). The
+#                         gate creates it if missing and stops before
+#                         step 1 when it cannot be created or written;
+#                         point it at a writable local filesystem on
+#                         the host.
 #   INTP_REMOTE_NO_PUSH   1 = do NOT rsync; validate an EXISTING checkout
 #                         at ${SCRATCH}/intp that the operator keeps
 #                         current by other means (e.g. git pull on the
@@ -120,6 +125,22 @@ cleanup_remote() {
 	exit "$rc"
 }
 trap cleanup_remote EXIT
+
+# The scratch directory has to exist before step 2 pushes into it:
+# rsync creates only the last level of the destination, so a missing
+# scratch directory failed step 2 with rc 11.
+ensure_scratch() {
+	local rc=0
+	remote "mkdir -p ${SCRATCH} && test -w ${SCRATCH}" || rc=$?
+	[ "$rc" -eq 0 ] && return 0
+	if [ "$rc" -eq 255 ]; then
+		echo "ERROR: ssh to ${TARGET} failed" >&2
+	else
+		echo "ERROR: cannot create or write the remote scratch directory ${TARGET}:${SCRATCH};" >&2
+		echo "       set INTP_REMOTE_SCRATCH to a writable directory on the host" >&2
+	fi
+	exit 1
+}
 
 step1_preflight() {
 	log "step 1: preflight"
@@ -285,6 +306,14 @@ for b in bad:
 sys.exit(1 if bad else 0)
 PY"
 }
+
+# Every step but 7 (a reboot note) and 9 (the guest) works in SCRATCH.
+for s in "${STEPS[@]}"; do
+	case "$s" in
+	7 | 9) ;;
+	*) ensure_scratch; break ;;
+	esac
+done
 
 for s in "${STEPS[@]}"; do
 	case "$s" in
