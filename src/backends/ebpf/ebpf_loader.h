@@ -65,6 +65,11 @@ int intp_ebpf_program_ok(int bit);
  * d_global operand exactly as v3.3 compute_sample does). */
 int intp_ebpf_have_cgroup(void);
 
+/* 1 when the llcmr counters are the architectural cache-references/misses
+ * (the guest vPMU fallback, sampled every 100000 events per CPU) rather
+ * than the LL read events. */
+int intp_ebpf_llc_arch(void);
+
 /* 1 when the target is a PID set (-p / --pids / --comm) with no cgroup.
  * The BPF programs attribute per cgroup or system-wide only (v3.3 has no
  * per-PID gate), so in this mode an eBPF backend would silently widen the

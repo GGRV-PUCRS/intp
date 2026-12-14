@@ -137,6 +137,7 @@ typedef struct {
 	int *fds;
 	int n_fds;
 	struct bpf_link **links;
+	int arch; /* opened the architectural fallback event (guest vPMU) */
 } perf_attach_t;
 
 static long sys_perf_event_open(struct perf_event_attr *a, pid_t pid, int cpu,
@@ -157,6 +158,7 @@ static int open_cache_counters(struct bpf_program *prog,
 	out->fds = calloc((size_t)n_cpus, sizeof(int));
 	out->links = calloc((size_t)n_cpus, sizeof(struct bpf_link *));
 	out->n_fds = 0;
+	out->arch = 0;
 	if (!out->fds || !out->links)
 		return -1;
 
@@ -205,6 +207,7 @@ static int open_cache_counters(struct bpf_program *prog,
 					      ? PERF_COUNT_HW_CACHE_MISSES
 					      : PERF_COUNT_HW_CACHE_REFERENCES;
 			attr.sample_period = 100000;
+			out->arch = 1;
 			if (verbose)
 				fprintf(stderr,
 					"warn: HW_CACHE LL perf unsupported "
@@ -644,6 +647,12 @@ int intp_ebpf_program_ok(int bit)
 int intp_ebpf_have_cgroup(void)
 {
 	return st.refcnt > 0 && st.have_cgroup;
+}
+
+int intp_ebpf_llc_arch(void)
+{
+	return (st.attached & INTP_EBPF_LLC) &&
+	       (st.perf_refs.arch || st.perf_miss.arch);
 }
 
 int intp_ebpf_pid_target(void)
