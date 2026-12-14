@@ -1,6 +1,6 @@
 # ADR-0018 — Re-sync with across-intp v0.2.4: the two-socket audit in both repositories
 
-- **Status:** Accepted
+- **Status:** Accepted; pin superseded by [ADR-0019](0019-guest-llc-readings.md) (across-intp `v0.2.6`)
 - **Date:** 2026-12-14
 - **Deciders:** Lead maintainer
 - **Supersedes:** [ADR-0017](0017-resync-across-intp-v0.2.3.md) as the current pin (its audit stays the baseline for the v0.2.3 sync)

@@ -18,10 +18,10 @@
 > designed, compared, and hardened across measured variants in
 > **[across-intp](https://github.com/GGRV-PUCRS/across-intp)**
 > (formerly intp-comparison; SBAC-PAD 2026), ported here in June 2026
-> and re-synced with across-intp `v0.2.4` for release 0.10.0 — see
+> and re-synced with across-intp `v0.2.6` for release 0.10.1 — see
 > [SYNC.md](SYNC.md) for the provenance map and
 > [ADR-0018](docs/design/0018-resync-across-intp-v0.2.4.md) for the
-> latest re-sync audit. The pure-C stable-ABI engine (heir of variant v2.1) is the
+> latest re-sync audit ([ADR-0019](docs/design/0019-guest-llc-readings.md) moves the pin to `v0.2.6`). The pure-C stable-ABI engine (heir of variant v2.1) is the
 > baseline; the eBPF/CO-RE engine (heir of v3.3) registers as
 > higher-priority backends on capable kernels and falls through cleanly
 > elsewhere (ADR-0003). Every release is gated on the RDT testbed
