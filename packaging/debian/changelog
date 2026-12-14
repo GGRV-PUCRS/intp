@@ -1,3 +1,24 @@
+intp (0.10.1-1) noble; urgency=medium
+
+  * 0.10.1 upstream release: LLC readings inside a KVM guest and the
+    llcocc miss-ratio proxy (ADR-0019), re-synced with across-intp
+    v0.2.6. For ppa:norohim/intp-staging first, then copied to
+    ppa:norohim/intp.
+  * The llcocc proxy, used where resctrl is unavailable, repeats the
+    llcmr value of the same sample; it measured only the microseconds
+    between two reads of the llcmr counters.
+  * Inside a VM, --engine=auto reads llcmr from a counting backend. The
+    eBPF backend, which read 0 at low rates there, now reports its event
+    family, and the degraded status on the guest's architectural events.
+  * Gate step 9 checks both, and accepts a binary built for the guest.
+    The release gate checks that the host is idle before it measures,
+    and its cleanup removes leaked resctrl monitoring groups again.
+  * The ctxsw amplification test of the release gate compares medians
+    of 1 s samples, so an ssh login during the measurement no longer
+    fails it (ADR-0020).
+
+ -- André Sacilotto Santos <sacilotto.andre@gmail.com>  Mon, 14 Dec 2026 12:17:24 -0300
+
 intp (0.10.0-1) noble; urgency=medium
 
   * 0.10.0 upstream release, re-synced with across-intp v0.2.4
