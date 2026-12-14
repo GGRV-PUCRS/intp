@@ -93,4 +93,5 @@ Description: Linux interference profiler — bpftrace research plugin
  toolchain is unavailable.
  .
  This is a research/experimental plugin; not part of the default
- install. See /usr/share/doc/intp-doc/PLUGINS.md for usage.
+ install. See /usr/share/doc/intp/PLUGINS.md.gz (package intp-doc) for
+ usage.

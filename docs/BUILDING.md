@@ -225,11 +225,13 @@ Default layout under `--prefix=/usr/local`:
 /usr/local/lib/libintp.so.0.<minor>
 /usr/local/include/intp/{intp,metrics,plugin,schema,version}.h
 /usr/local/lib/pkgconfig/intp.pc
-/usr/local/lib/intp/plugins/                       (empty by default)
+/usr/local/lib/intp/plugins/bpftrace.so            (with -Dwith_bpftrace=true)
 /usr/local/share/man/man1/intp.1
-/usr/local/share/man/man8/intp-collector.8         (when with_prometheus)
-/usr/local/share/doc/intp/                         (this docs/ tree)
 ```
+
+`meson install` does not install the `docs/` tree. The Debian
+`intp-doc` package does, under `/usr/share/doc/intp/` (gzipped when
+large, as Debian policy asks).
 
 For distro packagers, the Debian rules file uses `--prefix=/usr` with
 `--libdir=/usr/lib/x86_64-linux-gnu` (multi-arch). See
