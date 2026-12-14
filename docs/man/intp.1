@@ -282,8 +282,8 @@ with the reason recorded in the schema.
 0 on success; 1 on runtime failure; 2 on usage errors. \fB\-\-probe\fR
 uses 0/2/3/4/5 as described above.
 .SH CAVEATS
-Two settings outside intp change what it reads for a tenant that
-writes files or reaches its memory limit.
+Settings outside intp change what it reads for a tenant that writes
+files or reaches its memory limit.
 The filesystem under the tenant's scratch files decides whether a
 file-writing workload is disk-bound or memory-bound: ext4, with its
 default
@@ -299,16 +299,19 @@ which intp reports as
 and
 .B mbw
 load.
+The kubelet also sets
+.I \%memory.oom.group
+to 1, so the first OOM kill ends a pod's whole container, where the
+other engines lose one process.
 Compare tenants whose files sit on the same filesystem, and read
-.I memory.swap.max
-in each tenant's cgroup before reading
-.B blk
-or
-.BR mbw .
+.I \%memory.swap.max
+and
+.I \%memory.oom.group
+in each tenant's cgroup before interpreting its readings.
 Details: "Comparing tenants: filesystem and swap" in
 .IR METRICS.md ,
 installed as
-.I /usr/share/doc/intp/METRICS.md.gz
+.I \%/usr/share/doc/intp/METRICS.md.gz
 on Debian and Ubuntu (package
 .BR intp\-doc ),
 and online at

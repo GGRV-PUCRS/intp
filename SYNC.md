@@ -136,6 +136,12 @@ readings should be taken. intp documents those for its users:
   re-sync ports nothing; the guidance is in
   [METRICS.md](docs/METRICS.md#comparing-tenants-filesystem-and-swap)
   and the man page's CAVEATS.
+- **C44** (same PR). The kubelet sets `memory.oom.group = 1` and, by
+  default, no swap on a pod's container cgroup, so the first OOM kill
+  ends the pod while the other engines lose one process. The harness
+  writes `memory.oom.group = 0` and the other engines' swap limit into
+  that cgroup after the pod starts. Research-only as well; the guidance
+  is in the same METRICS.md section.
 
 ## Re-running cross-repo parity
 
