@@ -11,8 +11,8 @@
 This document traces the path from where this repository started — a
 public name reservation — to the long-term goal of `intp` being
 available as `sudo apt install intp` on mainstream Linux
-distributions. Today it carries the working profiler, and 0.10.0 is on
-its way through the PPA (Stage 4).
+distributions. Today it carries the working profiler, and 0.10.1
+installs from the PPA (Stage 4).
 
 It is written in stages. Each stage has a **gate** (what must be true
 before moving on), an **artefact** (what gets produced), and an
@@ -116,8 +116,8 @@ matching the dissertation's evaluated configuration.
 > `1.0.0` stays tied to the frozen CLI surface (Stage 2). v0.9.0 passed
 > the remote RDT-testbed gate (steps 1–6) on 2026-06-12 but was never
 > uploaded; the 0.10.0 betas are the first builds with the measurement
-> engines to reach a PPA (staging only), and 0.10.0 follows once its
-> gate passes.
+> engines to reach a PPA (staging only), and 0.10.0 and 0.10.1 followed,
+> each after its gate (Stage 4).
 
 **Gate:** Stage 2 produced a tagged release (`v1.0.0` or later) that
 builds reproducibly from a clean checkout on a vanilla Debian sid
@@ -148,13 +148,19 @@ it. This is one reason variant selection in Stage 1 matters.
 
 ## Stage 4 — Personal PPA on Launchpad
 
-> **Status: in progress.** `ppa:norohim/intp` carried placeholders
-> (0.1.0~placeholder2, 0.2.0~placeholder, noble only, no metrics).
-> 0.10.0 goes to `ppa:norohim/intp-staging` first for jammy, noble and
-> resolute on amd64 and arm64, and is copied to the main PPA once all
-> six builds pass. 0.10.0-beta1 and 0.10.0-beta2 precede it in staging
-> only, without the RDT-testbed gate; neither is copied to the main
-> PPA. Workflow: [PACKAGING.md](PACKAGING.md).
+> **Status: in progress; the package is live.** Since 2026-12-14
+> `ppa:norohim/intp` serves 0.10.1 for jammy, noble and resolute on
+> amd64 and arm64. 0.10.0 and 0.10.1 were built in
+> `ppa:norohim/intp-staging` first and copied to the main PPA once the
+> six builds of each had passed there; 0.10.0-beta1 and 0.10.0-beta2
+> stayed in staging, without the RDT-testbed gate. Until then the main
+> PPA carried placeholders (0.1.0~placeholder2, 0.2.0~placeholder,
+> noble only, no metrics). Installed from the main PPA in clean 22.04,
+> 24.04 and 26.04 containers (amd64), 0.10.1 passes the three
+> autopkgtest smoke commands, samples a process with the metrics an
+> unprivileged container can read, and purges without leftovers. What
+> remains is what the gate of Stage 5 asks for: time in use and
+> external users. Workflow: [PACKAGING.md](PACKAGING.md).
 
 **Gate:** Stage 3 produces a `.deb` that installs cleanly on Ubuntu
 LTS releases (22.04, 24.04 and 26.04).

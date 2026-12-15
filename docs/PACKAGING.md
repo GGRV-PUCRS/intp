@@ -206,9 +206,11 @@ versions.
 **libintp1 → libintp0.** The 0.2.0 placeholder published the binary
 package `libintp1` on noble, with the same library paths as
 `libintp0`. `libintp0` (the right name for SONAME 0) carries
-`Breaks`/`Replaces: libintp1 (<< 0.10.0~)`, so `apt upgrade` swaps them.
-Test that path in staging: install the placeholder from the main PPA,
-add staging, upgrade.
+`Breaks`/`Replaces: libintp1 (<< 0.10.0~)`, so `apt install intp` and
+`apt full-upgrade` swap them. `apt upgrade` removes no package, so it
+keeps `intp` back at the placeholder (seen with 0.10.1 from the main
+PPA on noble). Test that path in staging: install the placeholder, add
+staging, `apt full-upgrade`.
 
 **Tagging.** Every `chore(release)` commit on `main` gets an annotated
 `v<version>` tag at release time; pre-releases use `-rc1`-style
