@@ -212,6 +212,16 @@ keeps `intp` back at the placeholder (seen with 0.10.1 from the main
 PPA on noble). Test that path in staging: install the placeholder, add
 staging, `apt full-upgrade`.
 
+From the release after 0.10.1 on, the source also builds `libintp1` as
+an empty transitional package (`Section: oldlibs`) that depends on
+`libintp0`. With it, `apt upgrade` upgrades the placeholder's `libintp1`
+in place and installs `libintp0`, with no removal; `apt autoremove`
+drops the transitional package afterwards. `apt-get upgrade` installs
+no new package and still keeps `intp` and `libintp1` back. The package
+also supersedes the placeholder's `libintp1` in the PPA index. If the
+SONAME ever reaches 1, the real library takes the name back with a
+higher version.
+
 **Tagging.** Every `chore(release)` commit on `main` gets an annotated
 `v<version>` tag at release time; pre-releases use `-rc1`-style
 suffixes because `~` is illegal in git refnames (`debian/watch`

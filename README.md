@@ -175,7 +175,10 @@ sudo apt install intp
 - Upgrading from the 0.2.0 placeholder takes `sudo apt install intp`
   or `sudo apt full-upgrade`, which replace its `libintp1` package with
   `libintp0`. A plain `apt upgrade` removes no package and keeps `intp`
-  at the placeholder.
+  at the placeholder. From the release after 0.10.1 on, `libintp1` is an
+  empty transitional package, so `apt upgrade` completes the upgrade
+  too; `apt-get upgrade`, which installs no new package, still keeps
+  `intp` back.
 
 Building from source: [docs/BUILDING.md](docs/BUILDING.md).
 
