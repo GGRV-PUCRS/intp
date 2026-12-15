@@ -11,6 +11,17 @@ in any minor release and will be flagged in the relevant section below.
 
 ## [Unreleased]
 
+### Fixed
+
+- `intp --probe` and `intp_probe_ebpf()` name a missing permission as
+  such. An unprivileged caller on a current kernel was told that the
+  kernel lacks BPF program support (exit code 2): libbpf's feature
+  probe answers "unsupported" for a load the kernel refused with
+  `EPERM`. The probe now repeats the load and reads its errno, so that
+  caller gets `INTP_PROBE_NOT_PERMITTED` (exit code 3), as the header
+  documents. Found by the install test of the 0.10.1 packages in
+  unprivileged containers.
+
 ## [0.10.1] — 2026-12-14
 
 Fixes the LLC readings inside a KVM guest and the `llcocc` miss-ratio

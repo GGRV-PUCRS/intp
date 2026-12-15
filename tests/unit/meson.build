@@ -38,6 +38,19 @@ test('lib/version-string',
      suite: 'unit',
 )
 
+test_unit_probe = executable(
+        'test-unit-probe',
+        'test_probe.c',
+        include_directories: [intp_include, test_common_inc],
+        link_with: libintp,
+        install: false,
+)
+
+test('lib/probe-ebpf-reason',
+     test_unit_probe,
+     suite: 'unit',
+)
+
 # Registry/dispatcher tests link the internal static archive
 # (link_whole) so their fake backends land in the same linker section
 # the registry walks; the shared library cannot see test-registered
