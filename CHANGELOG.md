@@ -11,6 +11,11 @@ in any minor release and will be flagged in the relevant section below.
 
 ## [Unreleased]
 
+### Changed
+
+- README and `CITATION.cff` give the version DOI of 0.10.2,
+  10.5281/zenodo.25247177. The DOI of 0.10.1 stays listed.
+
 ## [0.10.2] — 2026-12-15
 
 Lets a plain `apt upgrade` complete the upgrade from the 0.2.0
