@@ -5,7 +5,7 @@
 **Interference profiling. Precise observability. For Linux.**
 
 <p align="center">
-  <img alt="status" src="https://img.shields.io/badge/release-0.10.1-blue?style=flat-square">
+  <img alt="status" src="https://img.shields.io/badge/release-0.10.2-blue?style=flat-square">
   <a href="https://launchpad.net/~norohim/+archive/ubuntu/intp"><img alt="PPA" src="https://img.shields.io/badge/PPA-norohim%2Fintp-E95420?style=flat-square&logo=ubuntu&logoColor=white"></a>
   <img alt="destination" src="https://img.shields.io/badge/destination-PPA%20%E2%86%92%20official%20package-success?style=flat-square">
   <img alt="kernel" src="https://img.shields.io/badge/Linux-kernel%206.8%2B-informational?style=flat-square">
@@ -176,7 +176,7 @@ sudo apt install intp
 - Upgrading from the 0.2.0 placeholder takes `sudo apt install intp`
   or `sudo apt full-upgrade`, which replace its `libintp1` package with
   `libintp0`. A plain `apt upgrade` removes no package and keeps `intp`
-  at the placeholder. From the release after 0.10.1 on, `libintp1` is an
+  at the placeholder. From 0.10.2 on, `libintp1` is an
   empty transitional package, so `apt upgrade` completes the upgrade
   too; `apt-get upgrade`, which installs no new package, still keeps
   `intp` back.
