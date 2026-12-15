@@ -4,7 +4,8 @@
 (formerly intp-comparison) is the public research repository where the
 measured variants, the benchmark campaigns and the papers live: its
 `v0.1.0` release is the SBAC-PAD 2026 artifact, and the JSA article cites
-its `v0.2.2` release for the code and the `v0.2.1` record for the data. Decision codes in comments here refer to across-intp's
+its `v0.2.7` release for the code (across-intp D33; it cited `v0.2.2`
+before) and the `v0.2.1` record for the data. Decision codes in comments here refer to across-intp's
 logs unless another log is named: `D` entries to `DECISIONS.md`, `C`
 entries to `docs/DECISIONS-container.md`, `S` entries to
 `bench/iada/DECISIONS-sim-experiments.md`.
@@ -17,7 +18,9 @@ entries to `docs/DECISIONS-container.md`, `S` entries to
   intp 0.10.1's fix of the `llcocc` proxy, ported to v2 and v2.1
   (across-intp D29, first tagged in `v0.2.5`), and ADR-0020's ctxsw
   amplification test, ported to v3.2 and v3.3 (D30). Apart from that
-  test, v3.3 and the harness are unchanged since `v0.2.4`.
+  test, v3.3 and the harness are unchanged since `v0.2.4`. `v0.2.7`
+  (D31 to D33) changes across-intp's analysis and documentation, not
+  the variants, so the pin stays at `v0.2.6`.
   Earlier pins: `a45ebefa291a` (tag `v0.2.4`,
   [ADR-0018](docs/design/0018-resync-across-intp-v0.2.4.md); the
   two-socket audit, across-intp D27: intp's 0.10.0 fixes for system-wide
