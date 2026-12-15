@@ -13,6 +13,13 @@ in any minor release and will be flagged in the relevant section below.
 
 ### Added
 
+- The release key, `1A99 2128 420B F440 F9A5  EDDA C634 7426 CDE6 5FE1`,
+  as `packaging/debian/upstream/signing-key.asc`, with a "Verifying
+  releases" section in SECURITY.md. `debian/watch` verifies the newest
+  tag against it (`pgpmode=gittag`). SECURITY.md named an earlier key
+  as the one that signs the PPA uploads; it signed only
+  `v0.10.0-beta2`.
+
 - `libintp1` as an empty transitional package that depends on
   `libintp0`. The 0.2.0 placeholder published the library under that
   name, and upgrading from it needed a removal, which a plain
