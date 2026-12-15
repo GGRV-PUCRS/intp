@@ -18,6 +18,14 @@ authors:
     affiliation: "School of Technology, Pontifícia Universidade Católica do Rio Grande do Sul (PUCRS)"
     orcid: "https://orcid.org/0000-0002-1639-3238"
 repository-code: "https://github.com/GGRV-PUCRS/intp"
+doi: "10.5281/zenodo.25218706"
+identifiers:
+  - type: doi
+    value: "10.5281/zenodo.25218706"
+    description: "Version DOI of release 0.10.1"
+  - type: doi
+    value: "10.5281/zenodo.25218705"
+    description: "Concept DOI, resolves to the latest release"
 license: MIT
 type: software
 keywords:

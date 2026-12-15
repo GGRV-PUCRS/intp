@@ -10,6 +10,7 @@
   <img alt="destination" src="https://img.shields.io/badge/destination-PPA%20%E2%86%92%20official%20package-success?style=flat-square">
   <img alt="kernel" src="https://img.shields.io/badge/Linux-kernel%206.8%2B-informational?style=flat-square">
   <img alt="license" src="https://img.shields.io/badge/license-MIT-blue?style=flat-square">
+  <a href="https://doi.org/10.5281/zenodo.25218705"><img alt="DOI" src="https://zenodo.org/badge/DOI/10.5281/zenodo.25218705.svg"></a>
 </p>
 
 ---
@@ -228,11 +229,24 @@ DOI [10.1109/SBAC-PAD70266.2026.00014](https://doi.org/10.1109/SBAC-PAD70266.202
 }
 ```
 
+To cite the software itself, use the version DOI of the release you
+ran: 0.10.1 is
+[10.5281/zenodo.25218706](https://doi.org/10.5281/zenodo.25218706).
+The concept DOI
+[10.5281/zenodo.25218705](https://doi.org/10.5281/zenodo.25218705)
+(the badge above) resolves to the latest release, so it does not
+identify the code behind a result. Zenodo archives every release from
+0.10.1 on; earlier releases have no DOI.
+
 The research artifacts are the releases of
 [across-intp](https://github.com/GGRV-PUCRS/across-intp): `v0.1.0` for
-the SBAC-PAD 2026 paper, `v0.2.0` for the container and VM deployment
-study. The dissertation reference will be added after the defense,
-expected in **March 2027**.
+the SBAC-PAD 2026 paper; for the container and VM deployment study,
+`v0.2.7` for the code
+([10.5281/zenodo.25218281](https://doi.org/10.5281/zenodo.25218281))
+and the `v0.2.1` record for the data
+([10.5281/zenodo.23071202](https://doi.org/10.5281/zenodo.23071202)).
+The dissertation reference will be added after the defense, expected
+in **March 2027**.
 
 Original work:
 
