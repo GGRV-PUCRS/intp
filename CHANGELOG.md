@@ -11,6 +11,16 @@ in any minor release and will be flagged in the relevant section below.
 
 ## [Unreleased]
 
+### Added
+
+- `libintp1` as an empty transitional package that depends on
+  `libintp0`. The 0.2.0 placeholder published the library under that
+  name, and upgrading from it needed a removal, which a plain
+  `apt upgrade` never does, so `intp` stayed at the placeholder. With
+  the transitional package `apt upgrade` completes the upgrade and
+  `apt autoremove` drops the package afterwards. `apt-get upgrade`
+  installs no new package and still keeps `intp` back.
+
 ### Fixed
 
 - `intp --probe` and `intp_probe_ebpf()` name a missing permission as

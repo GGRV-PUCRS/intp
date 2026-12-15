@@ -54,6 +54,22 @@ Description: Linux interference profiler — shared library
  This package contains the libintp.so shared library used by the
  intp(1) tool and by programs linking against the libintp public C API.
 
+Package: libintp1
+Section: oldlibs
+Architecture: any
+Multi-Arch: same
+Depends:
+ libintp0 (= ${binary:Version}),
+ ${misc:Depends},
+Description: Linux interference profiler — transitional package
+ The 0.2.0 placeholder published the shared library as libintp1. The
+ library has been in libintp0, the name that matches its SONAME, since
+ 0.10.0.
+ .
+ This is an empty transitional package. It lets "apt upgrade" move an
+ install of the placeholder to libintp0 without removing a package, and
+ it can be removed once that upgrade is done.
+
 Package: libintp-dev
 Section: libdevel
 Architecture: any
