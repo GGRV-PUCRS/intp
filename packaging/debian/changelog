@@ -1,3 +1,17 @@
+intp (0.10.2-1) noble; urgency=medium
+
+  * 0.10.2 upstream release, still synced with across-intp v0.2.6. For
+    ppa:norohim/intp-staging first, then copied to ppa:norohim/intp.
+  * New libintp1 transitional package, which depends on libintp0, so
+    that a plain apt upgrade completes the upgrade from the 0.2.0
+    placeholder.
+  * intp --probe reports a missing permission as such (exit code 3)
+    instead of a kernel without BPF program support (exit code 2).
+  * debian/upstream/signing-key.asc carries the release key, and
+    debian/watch verifies the signed tags against it (pgpmode=gittag).
+
+ -- André Sacilotto Santos <sacilotto.andre@gmail.com>  Tue, 15 Dec 2026 11:37:00 -0300
+
 intp (0.10.1-1) noble; urgency=medium
 
   * 0.10.1 upstream release: LLC readings inside a KVM guest and the

@@ -11,6 +11,16 @@ in any minor release and will be flagged in the relevant section below.
 
 ## [Unreleased]
 
+## [0.10.2] — 2026-12-15
+
+Lets a plain `apt upgrade` complete the upgrade from the 0.2.0
+placeholder, makes `intp --probe` report a missing permission as such,
+and publishes the key that signs the release tags, which `debian/watch`
+now verifies. The code that reads the metrics does not change, and the
+pin stays at across-intp `v0.2.6`. Like every release it is gated on
+the RDT host (`tests/regression/run-remote-gate.sh`) before it is
+tagged.
+
 ### Added
 
 - Zenodo archives each published GitHub release, from 0.10.1 on.
