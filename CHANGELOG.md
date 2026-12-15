@@ -13,6 +13,11 @@ in any minor release and will be flagged in the relevant section below.
 
 ### Added
 
+- Zenodo archives each published GitHub release, from 0.10.1 on.
+  README and `CITATION.cff` give the version DOI of 0.10.1,
+  10.5281/zenodo.25218706, and the concept DOI,
+  10.5281/zenodo.25218705.
+
 - The release key, `1A99 2128 420B F440 F9A5  EDDA C634 7426 CDE6 5FE1`,
   as `packaging/debian/upstream/signing-key.asc`, with a "Verifying
   releases" section in SECURITY.md. `debian/watch` verifies the newest

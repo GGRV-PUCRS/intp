@@ -248,6 +248,12 @@ gh release upload v0.10.0 ../intp_0.10.0.orig.tar.gz ../intp_0.10.0.orig.tar.gz.
 gh release edit v0.10.0 --draft=false
 ```
 
+Publishing the release, not creating the draft, makes Zenodo archive
+it and mint a version DOI. A tag cannot carry its own DOI, so the
+`doi` and `identifiers` of `CITATION.cff` and the version DOI in the
+README's "Citation" section are updated after publication, in a
+`docs:` commit on `main`.
+
 For a tag pushed while the workflow was broken, rebuild the draft with
 the current workflow: `gh workflow run release.yml -f tag=v0.10.0-beta1`.
 
