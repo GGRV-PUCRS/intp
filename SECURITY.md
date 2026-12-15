@@ -28,10 +28,10 @@ André Sacilotto Santos, with `[intp-security]` in the subject line:
   or concerns a deployment there;
 - **sacilotto.andre@gmail.com** otherwise.
 
-PGP is welcome but not required; the maintainer's key is
-`DFE7 C278 469B E9D9 DA95  33DF 9D75 E2B4 064C 5643` (on
-keyserver.ubuntu.com, and the key that signs the PPA uploads). Include
-a short summary in the body and attach details as needed.
+PGP is welcome but not required; encrypt to the release key,
+`1A99 2128 420B F440 F9A5  EDDA C634 7426 CDE6 5FE1` (see
+[Verifying releases](#verifying-releases)). Include a short summary in
+the body and attach details as needed.
 
 ### What to include
 
@@ -49,6 +49,39 @@ We aim to acknowledge reports within **3 business days** and to land
 a fix or a documented mitigation within **90 days** of acknowledgement,
 sooner for high-severity issues. Reporters are credited in the advisory
 and the changelog unless they ask to remain anonymous.
+
+---
+
+## Verifying releases
+
+The release tags from `v0.10.0` on, the orig tarballs attached to the
+GitHub releases and the source packages uploaded to
+`ppa:norohim/intp` are signed with the release key:
+
+```
+pub   rsa4096/C6347426CDE65FE1 2026-12-12 [SC] [expires: 2028-12-14]
+      1A992128420BF440F9A5EDDAC6347426CDE65FE1
+uid   André Sacilotto Santos
+```
+
+The key is on keyserver.ubuntu.com and in this repository as
+`packaging/debian/upstream/signing-key.asc`. Compare the fingerprint
+above with both before trusting it. Then:
+
+```bash
+gpg --import packaging/debian/upstream/signing-key.asc
+# or: gpg --keyserver hkps://keyserver.ubuntu.com --recv-keys 1A992128420BF440F9A5EDDAC6347426CDE65FE1
+git tag -v v0.10.1
+gpg --verify intp_0.10.1.orig.tar.gz.asc intp_0.10.1.orig.tar.gz
+```
+
+Packages installed from the PPA are verified by apt itself, against
+the archive key Launchpad generated for the PPA, which is a different
+key. Older tags: `v0.10.0-beta2` is signed with an earlier key,
+`9D75E2B4064C5643`, that signs no release; `v0.10.0-beta1`, the
+placeholder tags and the `v0.9.0` tags are not signed. When the
+release key's expiry is extended, `signing-key.asc` is refreshed in
+the same change.
 
 ---
 

@@ -228,9 +228,11 @@ suffixes because `~` is illegal in git refnames (`debian/watch`
 mangles the suffix back to `~rc1` for Debian ordering). The tags
 `v0.1.0-placeholder2` and `v0.2.0-placeholder` mark PPA states;
 `v0.9.0-rc1` and `v0.9.0` mark gated commits that were never
-published. Sign release tags (`git tag -s`) with the same key that
-signs the PPA uploads, so `debian/watch` (which tracks tags) can later
-verify them with `pgpmode=gittag`.
+published. Sign release tags (`git tag -s`) with the release key
+(SECURITY.md, "Verifying releases"), which also signs the PPA uploads
+and the orig tarballs. `debian/watch` tracks the tags and verifies the
+newest against `debian/upstream/signing-key.asc` (`pgpmode=gittag`), so
+a tag signed with another key, or not signed, fails `uscan`.
 
 **GitHub release.** `release.yml` fires on any `v*` tag and creates a
 *draft* release: tags with a `-` suffix are marked as pre-releases,
