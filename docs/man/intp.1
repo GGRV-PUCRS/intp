@@ -202,7 +202,7 @@ Opt in to experimental features (see
 .TP
 .B \-\-portable\-metrics
 (Experimental; requires \fB\-\-experimental\fR.) Additionally collect
-the eight VM-portable metrics in the
+the eight portable metrics in the
 .B system.portable.*
 namespace:
 .B schedlat
@@ -211,7 +211,8 @@ namespace:
 (PSI memory-capacity pressure; it does not register memory-bandwidth
 saturation, so never read it as a bandwidth signal),
 .B membw_est
-(DRAM-bandwidth estimate, bytes/s; on network-heavy targets it also
+(DRAM-bandwidth estimate, bytes/s, from hardware counters, so a guest
+needs a virtual PMU; on network-heavy targets it also
 counts the cache misses of intp's own eBPF network hooks, so treat it as
 uncorroborated when
 .B mbw

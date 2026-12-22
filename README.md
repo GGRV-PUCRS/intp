@@ -72,8 +72,10 @@ CPU and memory reference loads.
 
 **Seven canonical metrics, plus an experimental portable set.** Behind
 `--experimental --portable-metrics`, intp also publishes eight
-`system.portable.*` signals — six that stay observable inside a KVM
-guest and two scheduling-regime rates — pending final validation
+`system.portable.*` signals, most of them about operating system
+mechanisms. Seven need no hardware counters, so they stay observable
+inside a KVM guest; `membw_est` needs a virtual PMU there. They are
+pending final validation
 verdicts ([PLUGINS.md](docs/PLUGINS.md)).
 The technical deep-dive lives in
 [METRICS-DEEP-DIVE](https://github.com/GGRV-PUCRS/across-intp/blob/main/docs/METRICS-DEEP-DIVE.md).
