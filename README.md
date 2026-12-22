@@ -258,6 +258,11 @@ Original work:
 > doi:[10.1109/SBAC-PAD55451.2022.00034](https://doi.org/10.1109/SBAC-PAD55451.2022.00034) ·
 > [PDF](https://repositorio.pucrs.br/dspace/bitstream/10923/24018/2/IntP_Quantifying_crossapplication_interference_via_systemlevel_instrumentation.pdf)
 
+## Credits
+
+The SVG logo and graphics are by Davi Kniest da Silva
+([@Davi-K-Silva](https://github.com/Davi-K-Silva)).
+
 ## License
 
 [MIT](LICENSE).
