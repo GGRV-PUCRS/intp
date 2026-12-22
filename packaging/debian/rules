@@ -7,11 +7,22 @@
 
 export DEB_BUILD_MAINT_OPTIONS = hardening=+all
 
-# Default to enabling eBPF in distro packages; users on older kernels
-# get graceful runtime degradation per ADR-0003.
+include /usr/share/dpkg/architecture.mk
+
+# The architectures where linux-bpf-dev holds the kernel types; keep in
+# step with Build-Depends. The others ship the pure-C engine (ADR-0003).
+# The path is explicit so that a missing header fails the build.
+EBPF_ARCHES = amd64 arm64 ppc64el riscv64 s390x
+
+ifneq (,$(filter $(DEB_HOST_ARCH),$(EBPF_ARCHES)))
+EBPF_OPTIONS = -Dwith_ebpf=enabled \
+    -Dvmlinux_h=/usr/include/$(DEB_HOST_MULTIARCH)/linux/bpf/vmlinux.h
+else
+EBPF_OPTIONS = -Dwith_ebpf=disabled
+endif
+
 INTP_MESON_OPTIONS = \
-    -Dwith_ebpf=enabled \
-    -Dwith_bpftrace=true \
+    $(EBPF_OPTIONS) \
     -Dwith_prometheus=true \
     -Dwith_tests=true \
     -Dwith_examples=false \

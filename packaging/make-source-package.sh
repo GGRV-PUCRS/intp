@@ -24,8 +24,8 @@
 # jammy (22.04) variant: jammy ships libbpf 0.5 (Build-Depends needs
 # >= 0.8) and no standalone bpftool, and Launchpad resolves only the
 # first alternative of a Build-Depends entry. The jammy copy drops
-# clang, bpftool and libbpf-dev and configures -Dwith_ebpf=disabled:
-# the pure-C engine only, same output schema (ADR-0003).
+# clang, bpftool, libbpf-dev and linux-bpf-dev and empties EBPF_ARCHES in
+# debian/rules: the pure-C engine only, same output schema (ADR-0003).
 #
 # noble (24.04) variant: noble has no real bpftool package. The name is
 # only a virtual package provided by linux-tools-common and
@@ -105,7 +105,7 @@ fi
 echo "==> source packages for intp ${VERSION} (upstream ${UPSTREAM})"
 
 # 1. orig tarball from HEAD (tracked files only — the debian symlink
-#    is untracked and the checked-in vmlinux.h fallbacks ARE tracked).
+#    is untracked and the checked-in vmlinux.h copies ARE tracked).
 #    Cut once per upstream version: Launchpad rejects a changed tarball
 #    under the same name, and git archive output is not guaranteed
 #    byte-identical across git versions. For a later series or a
@@ -131,10 +131,10 @@ trap restore_symlink EXIT
 apply_jammy_variant() {
 	local d="$1"
 
-	sed -i -E '/^ (clang|bpftool|libbpf-dev)[ ,(\[]/d' "$d/control"
-	sed -i 's/-Dwith_ebpf=enabled/-Dwith_ebpf=disabled/' "$d/rules"
-	if grep -q -E '^ (clang|bpftool|libbpf-dev)[ ,(\[]' "$d/control" ||
-		! grep -q -- '-Dwith_ebpf=disabled' "$d/rules"; then
+	sed -i -E '/^ (clang|bpftool|libbpf-dev|linux-bpf-dev)[ ,(\[]/d' "$d/control"
+	sed -i 's/^EBPF_ARCHES = .*/EBPF_ARCHES =/' "$d/rules"
+	if grep -q -E '^ (clang|bpftool|libbpf-dev|linux-bpf-dev)[ ,(\[]' "$d/control" ||
+		! grep -q '^EBPF_ARCHES =$' "$d/rules"; then
 		echo "ERROR: jammy variant did not apply cleanly" >&2
 		exit 1
 	fi

@@ -10,6 +10,7 @@ Build-Depends:
  clang (>= 14),
  bpftool [linux-any] | linux-tools-generic [linux-any],
  libbpf-dev (>= 0.8),
+ linux-bpf-dev [amd64 arm64 ppc64el riscv64 s390x],
  libelf-dev,
  zlib1g-dev,
  libmicrohttpd-dev,
@@ -70,31 +71,11 @@ Pre-Depends: ${misc:Pre-Depends}
 Depends:
  ${shlibs:Depends},
  ${misc:Depends},
-Breaks:
- libintp1 (<< 0.10.0~),
-Replaces:
- libintp1 (<< 0.10.0~),
 Description: Linux interference profiler — shared library
  intp measures cross-workload performance interference on Linux hosts.
  .
  This package contains the libintp.so shared library used by the
  intp(1) tool and by programs linking against the libintp public C API.
-
-Package: libintp1
-Section: oldlibs
-Architecture: any
-Multi-Arch: same
-Depends:
- libintp0 (= ${binary:Version}),
- ${misc:Depends},
-Description: Linux interference profiler — transitional package
- The 0.2.0 placeholder published the shared library as libintp1. The
- library has been in libintp0, the name that matches its SONAME, since
- 0.10.0.
- .
- This is an empty transitional package. It lets "apt upgrade" move an
- install of the placeholder to libintp0 without removing a package, and
- it can be removed once that upgrade is done.
 
 Package: libintp-dev
 Section: libdevel
@@ -118,22 +99,3 @@ Description: Linux interference profiler — documentation
  Documentation for intp, the Linux interference profiler. Includes
  the architecture overview, metric definitions, plugin author guide,
  integration cookbook, and packaging notes.
-
-Package: intp-plugin-bpftrace
-Architecture: any
-Depends:
- ${shlibs:Depends},
- ${misc:Depends},
- intp (= ${binary:Version}),
- libintp0 (= ${binary:Version}),
- bpftrace,
-Description: Linux interference profiler — bpftrace research plugin
- Loads user-supplied bpftrace (.bt) scripts and publishes their output
- as intp plugin-defined metrics. Useful for prototyping new probes
- before promoting them to native eBPF or pure-C in-tree backends, and
- as a lighter-weight alternative on hosts where the libbpf+clang
- toolchain is unavailable.
- .
- This is a research/experimental plugin; not part of the default
- install. See /usr/share/doc/intp/PLUGINS.md.gz (package intp-doc) for
- usage.
