@@ -2,3 +2,28 @@ Bug-Database: https://github.com/GGRV-PUCRS/intp/issues
 Bug-Submit: https://github.com/GGRV-PUCRS/intp/issues/new
 Repository: https://github.com/GGRV-PUCRS/intp.git
 Repository-Browse: https://github.com/GGRV-PUCRS/intp
+Reference:
+ - Author: >
+     André Sacilotto and Miguel G. Xavier and Sören Becker and
+     Cesar A. F. De Rose and Odej Kao
+   Title: >
+     Cross-Application Interference Profiling in Consolidated Cloud Servers:
+     Improving Portability, Overhead and Fidelity in IntP
+   Booktitle: >
+     38th IEEE/SBC International Symposium on Computer Architecture and High
+     Performance Computing (SBAC-PAD)
+   Year: 2026
+   Pages: 55-65
+   DOI: 10.1109/SBAC-PAD70266.2026.00014
+ - Author: >
+     Miguel G. Xavier and Carlos H. C. Cano and Vinícius Meyer and
+     Cesar A. F. De Rose
+   Title: >
+     IntP: Quantifying Cross-Application Interference via System-Level
+     Instrumentation
+   Booktitle: >
+     34th IEEE International Symposium on Computer Architecture and High
+     Performance Computing (SBAC-PAD)
+   Year: 2022
+   Pages: 231-240
+   DOI: 10.1109/SBAC-PAD55451.2022.00034
