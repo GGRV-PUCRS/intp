@@ -44,6 +44,7 @@ add_project_arguments(
 # ---------------------------------------------------------------------------
 
 opt_ebpf       = get_option('with_ebpf')
+opt_vmlinux_h  = get_option('vmlinux_h')
 opt_bpftrace   = get_option('with_bpftrace')
 opt_gpu_nvml   = get_option('with_gpu_nvml')
 opt_gpu_rocm   = get_option('with_gpu_rocm')
@@ -96,6 +97,38 @@ if opt_ebpf == 'auto' and not ebpf_enabled
         else
                 message('intp: libbpf not found; eBPF backends disabled (pure-C path).')
                 message('intp: -- to enable, install libbpf-dev (@0@) (see docs/BUILDING.md).'.format(libbpf_min))
+        endif
+endif
+
+# The BPF objects also need kernel types (vmlinux.h). The choice is made
+# here, and reported in the summary, because without a header for the
+# target architecture "auto" falls back to the pure-C engine.
+vmlinux_h = 'none'
+if ebpf_enabled
+        bpf_clang = find_program('clang')
+        vmlinux_search = run_command(
+                find_program('scripts/find-vmlinux.sh'),
+                opt_vmlinux_h,
+                meson.current_source_dir() / 'src/backends/ebpf/vmlinux'
+                        / host_machine.cpu_family() / 'vmlinux.h',
+                meson.is_cross_build().to_string(),
+                bpf_clang,
+                meson.get_compiler('c').cmd_array(),
+                check: false,
+        )
+        if vmlinux_search.returncode() == 0
+                vmlinux_h = vmlinux_search.stdout().strip()
+                # Reading the file here makes it a configure dependency:
+                # when a kernel update moves it, ninja searches again.
+                if vmlinux_h != 'host'
+                        run_command('test', '-r', vmlinux_h, check: true)
+                endif
+        elif opt_ebpf == 'enabled' or opt_vmlinux_h != 'auto'
+                error(vmlinux_search.stderr().strip())
+        else
+                message('intp: ' + vmlinux_search.stderr().strip())
+                message('intp: eBPF backends disabled; pure-C path will be used at runtime.')
+                ebpf_enabled = false
         endif
 endif
 
@@ -190,6 +223,7 @@ pkg.generate(
 
 summary({
         'eBPF backends'       : ebpf_enabled,
+        'eBPF kernel types'   : vmlinux_h,
         'bpftrace plugin'     : opt_bpftrace,
         'GPU NVML plugin'     : opt_gpu_nvml,
         'GPU ROCm plugin'     : opt_gpu_rocm,

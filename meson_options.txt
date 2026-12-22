@@ -7,14 +7,21 @@ option(
     type: 'combo',
     choices: ['auto', 'enabled', 'disabled'],
     value: 'auto',
-    description: 'Build eBPF backends. "auto" enables them when libbpf is found.',
+    description: 'Build eBPF backends. "auto" enables them when libbpf and a usable vmlinux.h are found.',
+)
+
+option(
+    'vmlinux_h',
+    type: 'string',
+    value: 'auto',
+    description: 'Kernel types for the eBPF backends: "auto" (the distribution\'s vmlinux.h, else the checked-in copy), "host" (BTF of the running kernel) or the path of a vmlinux.h, absolute or from the source root.',
 )
 
 option(
     'with_bpftrace',
     type: 'boolean',
     value: false,
-    description: 'Build the bpftrace research plugin (intp-plugin-bpftrace).',
+    description: 'Build the bpftrace plugin. It is a stub and is not packaged.',
 )
 
 option(
