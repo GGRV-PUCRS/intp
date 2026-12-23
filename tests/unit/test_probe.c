@@ -15,9 +15,12 @@
 #include "intp_test.h"
 
 #if INTP_HAVE_EBPF
+#include <sys/syscall.h>
 #include <sys/utsname.h>
 
+#include <errno.h>
 #include <stdio.h>
+#include <unistd.h>
 
 /* 1 when the running kernel is at least major.minor. */
 static int kernel_at_least(int major, int minor)
@@ -29,6 +32,14 @@ static int kernel_at_least(int major, int minor)
 		return 0;
 	return a > major || (a == major && b >= minor);
 }
+
+/* 0 where bpf(2) does not exist, whatever the kernel version says: under
+ * qemu-user, for example, when the package is built for another
+ * architecture. KERNEL_TOO_OLD is the right answer there. */
+static int has_bpf_syscall(void)
+{
+	return syscall(SYS_bpf, -1, NULL, 0) != -1 || errno != ENOSYS;
+}
 #endif
 
 int main(void)
@@ -39,7 +50,7 @@ int main(void)
 
 #if INTP_HAVE_EBPF
 	INTP_EXPECT(r != INTP_PROBE_UNSUPPORTED);
-	if (kernel_at_least(5, 8))
+	if (kernel_at_least(5, 8) && has_bpf_syscall())
 		INTP_EXPECT(r != INTP_PROBE_KERNEL_TOO_OLD);
 #else
 	INTP_EXPECT_EQ(r, INTP_PROBE_UNSUPPORTED);
