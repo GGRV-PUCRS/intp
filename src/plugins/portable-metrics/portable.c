@@ -1102,40 +1102,28 @@ static struct portable_metric steal_m = {
 
 #define CACHELINE_BYTES 64.0
 
-typedef struct {
-	int *fd_miss;
-	uint64_t *prev_miss;
-	int n;
+static struct {
+	struct perfev_set misses;
 	int valid;
 	const char *bid;
-} mbest_state_t;
+} mb;
 
-static mbest_state_t mb;
-
-static int mb_alloc(int n)
+static void mb_cleanup(void)
 {
-	mb.fd_miss = calloc((size_t)n, sizeof(int));
-	mb.prev_miss = calloc((size_t)n, sizeof(uint64_t));
-	if (!mb.fd_miss || !mb.prev_miss) {
-		free(mb.fd_miss);
-		free(mb.prev_miss);
-		mb.fd_miss = NULL;
-		mb.prev_miss = NULL;
+	perfev_set_free(&mb.misses);
+	memset(&mb, 0, sizeof(mb));
+}
+
+/* Take the baseline of the counters that were opened with the result rc. */
+static int mb_start(const char *bid, int rc)
+{
+	if (rc < 0 || perfev_set_start(&mb.misses) != 0) {
+		mb_cleanup();
 		return -1;
 	}
-	for (int i = 0; i < n; i++)
-		mb.fd_miss[i] = -1;
-	mb.n = n;
+	mb.bid = bid;
+	mb.valid = 1;
 	return 0;
-}
-static void mb_free(void)
-{
-	if (mb.fd_miss)
-		for (int i = 0; i < mb.n; i++)
-			perfev_close(mb.fd_miss[i]);
-	free(mb.fd_miss);
-	free(mb.prev_miss);
-	memset(&mb, 0, sizeof(mb));
 }
 
 /* membw_est does NOT reject ENV_VM: perfev_open_llc_cache* fall back to the
@@ -1179,40 +1167,11 @@ static int mb_cg_init(void)
 	if (cgfd < 0)
 		return -1;
 
-	int *cpus, opened = 0;
-	int n = perfev_online_cpus(&cpus);
+	int rc = perfev_open_cpus(cgfd, perfev_open_llc_cache_cgroup, NULL,
+				  &mb.misses);
 
-	if (n <= 0 || mb_alloc(n) != 0)
-		goto fail;
-	mb.bid = "membw_cgroup";
-	for (int i = 0; i < n; i++) {
-		int loads = -1, miss = -1;
-
-		if (perfev_open_llc_cache_cgroup(cgfd, cpus[i], &loads, &miss) <
-		    0) {
-			/* As in mb_hw_init(): only a CPU that went offline
-			 * may be left out. */
-			if (errno == ENODEV)
-				continue;
-			goto fail;
-		}
-		perfev_close(loads); /* membw_est needs misses only */
-		mb.fd_miss[i] = miss;
-		perfev_read(miss, &mb.prev_miss[i]);
-		opened++;
-	}
-	if (opened == 0)
-		goto fail;
-	free(cpus);
 	close(cgfd);
-	mb.valid = 1;
-	return 0;
-
-fail:
-	free(cpus);
-	close(cgfd);
-	mb_free();
-	return -1;
+	return mb_start("membw_cgroup", rc);
 }
 
 /* hwcache: one miss counter per thread of the target's processes or,
@@ -1227,90 +1186,26 @@ static int mb_hw_probe(void)
 static int mb_hw_init(void)
 {
 	const struct intp_core_target *t = intp_core_target_get();
-	int *cpus = NULL, opened = 0;
-	pid_t *tids = NULL;
-	int n = t->cgroup_path
-			? procutil_read_all_cgroup_threads(t->cgroup_path,
-							   &tids)
-		: t->n_pids > 0
-			? perfev_target_threads(t->pids, t->n_pids, &tids)
-			: perfev_online_cpus(&cpus);
 
-	if (n <= 0 || mb_alloc(n) != 0)
-		goto fail;
-	mb.bid = "perf_hwcache";
-	for (int i = 0; i < n; i++) {
-		pid_t pid = cpus ? -1 : tids[i];
-		int cpu = cpus ? cpus[i] : -1;
-		int loads = -1, miss = -1;
-
-		if (perfev_open_llc_cache(pid, cpu, &loads, &miss) < 0) {
-			/* A CPU that went offline, or a thread that ended,
-			 * since the list was read stays empty; any other
-			 * failure rejects the backend rather than count a
-			 * subset of the target. */
-			if (errno == (cpus ? ENODEV : ESRCH)) {
-				mb.fd_miss[i] = -1;
-				continue;
-			}
-			goto fail;
-		}
-		perfev_close(loads);
-		mb.fd_miss[i] = miss;
-		perfev_read(miss, &mb.prev_miss[i]);
-		opened++;
-	}
-	if (opened == 0)
-		goto fail;
-	free(cpus);
-	free(tids);
-	mb.valid = 1;
-	return 0;
-
-fail:
-	free(cpus);
-	free(tids);
-	mb_free();
-	return -1;
+	return mb_start("perf_hwcache",
+			perfev_open_target(t->pids, t->n_pids, t->cgroup_path,
+					   perfev_open_llc_cache, NULL,
+					   &mb.misses));
 }
 
 static int mb_read(struct intp_core_sample *out, double iv)
 {
-	if (!mb.valid)
+	double misses;
+
+	if (!mb.valid || iv <= 0.0 || perfev_set_read(&mb.misses, &misses) != 0)
 		return -1;
-	uint64_t miss_d = 0;
-
-	for (int i = 0; i < mb.n; i++) {
-		if (mb.fd_miss[i] < 0)
-			continue;
-		uint64_t m = 0;
-
-		/* Only accumulate on a successful read, and clamp cur<prev
-		 * (a failed read or counter reset on an offlined CPU would
-		 * otherwise underflow the uint64 subtraction into a spurious
-		 * ~2^64 spike). Mirrors v3.3's counters_diff cur>=prev
-		 * clamp. */
-		if (perfev_read(mb.fd_miss[i], &m) == 0) {
-			if (m >= mb.prev_miss[i])
-				miss_d += m - mb.prev_miss[i];
-			mb.prev_miss[i] = m;
-		}
-	}
-	double mbps =
-		(iv > 0.0) ? (((double)miss_d * CACHELINE_BYTES) / iv) / 1.0e6
-			   : 0.0;
-
-	if (mbps < 0.0)
-		mbps = 0.0;
-	out->value = mbps; /* MB/s, NOT a percentage */
+	perfev_set_advance(&mb.misses);
+	/* MB/s, NOT a percentage */
+	out->value = misses * CACHELINE_BYTES / iv / 1.0e6;
 	out->status = INTP_CORE_OK;
 	out->backend_id = mb.bid;
 	out->note = NULL;
 	return 0;
-}
-static void mb_cleanup(void)
-{
-	mb_free();
 }
 
 static struct portable_backend membw_est_cg = {

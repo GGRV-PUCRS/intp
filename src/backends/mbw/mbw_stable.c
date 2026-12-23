@@ -158,9 +158,7 @@ typedef int (*open_pmu_fn)(int **fds_out);
 
 static struct {
 	int valid;
-	int *fds;
-	int n_fds;
-	uint64_t prev_total;
+	struct perfev_set set;
 	long max_bps;
 	const char *backend_id;
 	double beat_bytes;
@@ -172,18 +170,22 @@ static struct {
 
 static int pu_adopt(int *fds, int n, const char *id, double beat_bytes)
 {
-	pu.fds = fds;
-	pu.n_fds = n;
+	int rc = perfev_set_alloc(&pu.set, n);
+
+	for (int i = 0; i < n; i++) {
+		if (rc == 0)
+			pu.set.v[i].fd = fds[i];
+		else
+			perfev_close(fds[i]);
+	}
+	free(fds);
+	if (rc != 0 || perfev_set_start(&pu.set) != 0) {
+		perfev_set_free(&pu.set);
+		return -1;
+	}
 	pu.beat_bytes = beat_bytes;
 	pu.backend_id = id;
 	pu.max_bps = resolve_mem_bw_bps();
-	pu.prev_total = 0;
-	for (int i = 0; i < n; i++) {
-		uint64_t v = 0;
-
-		perfev_read(fds[i], &v);
-		pu.prev_total += v;
-	}
 	pu.encoding_note = NULL;
 	pu.encoding = NULL;
 	pu.valid = 1;
@@ -202,25 +204,14 @@ static int pu_init_with(open_pmu_fn fn, const char *id, double beat_bytes)
 
 static int pu_read(struct intp_core_sample *out, double interval_sec)
 {
-	if (!pu.valid || interval_sec <= 0)
+	double count;
+
+	if (!pu.valid || interval_sec <= 0 ||
+	    perfev_set_read(&pu.set, &count) != 0)
 		return -1;
+	perfev_set_advance(&pu.set);
 
-	uint64_t total = 0;
-
-	for (int i = 0; i < pu.n_fds; i++) {
-		uint64_t v = 0;
-
-		if (perfev_read(pu.fds[i], &v) != 0)
-			return -1; /* a partial sum would wrap */
-		total += v;
-	}
-
-	uint64_t delta = total - pu.prev_total;
-
-	pu.prev_total = total;
-
-	double bytes_per_sec =
-		(double)delta * (double)pu.beat_bytes / interval_sec;
+	double bytes_per_sec = count * pu.beat_bytes / interval_sec;
 	double v = bytes_per_sec / (double)pu.max_bps * 100.0;
 
 	if (v < 0.0)
@@ -240,11 +231,7 @@ static void pu_cleanup(void)
 {
 	if (!pu.valid)
 		return;
-	for (int i = 0; i < pu.n_fds; i++)
-		perfev_close(pu.fds[i]);
-	free(pu.fds);
-	pu.fds = NULL;
-	pu.n_fds = 0;
+	perfev_set_free(&pu.set);
 	pu.encoding_note = NULL;
 	pu.encoding = NULL;
 	pu.valid = 0;

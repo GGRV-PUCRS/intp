@@ -125,49 +125,90 @@ static int perfev_open_uncore(uint32_t type, uint64_t config, int cpu)
 	return perfev_open_uncore_cfg(type, cfg, cpu);
 }
 
-int perfev_read(int fd, uint64_t *value)
+int perfev_set_alloc(struct perfev_set *s, int n)
 {
-	if (fd < 0 || !value)
-		return -1;
+	s->v = n > 0 ? calloc((size_t)n, sizeof(*s->v)) : NULL;
+	s->n = s->v ? n : 0;
+	for (int i = 0; i < s->n; i++)
+		s->v[i].fd = -1;
+	return s->v ? 0 : -1;
+}
 
-	struct {
-		uint64_t val;
-		uint64_t enabled;
-		uint64_t running;
-	} r;
-	ssize_t n = read(fd, &r, sizeof(r));
+void perfev_set_free(struct perfev_set *s)
+{
+	int saved = errno;
 
-	if (n != (ssize_t)sizeof(r))
-		return -1;
-	*value = r.val;
+	for (int i = 0; i < s->n; i++)
+		perfev_close(s->v[i].fd);
+	free(s->v);
+	memset(s, 0, sizeof(*s));
+	errno = saved;
+}
+
+/* The three words are those of the read_format that every event here has. */
+static int read_counters(struct perfev_set *s)
+{
+	for (int i = 0; i < s->n; i++) {
+		struct perfev_counter *c = &s->v[i];
+
+		if (c->fd >= 0 && read(c->fd, &c->now, sizeof(c->now)) !=
+					  (ssize_t)sizeof(c->now))
+			return -1;
+	}
 	return 0;
 }
 
-int perfev_read_scaled(int fd, uint64_t *value, uint64_t *enabled,
-		       uint64_t *running)
+int perfev_set_start(struct perfev_set *s)
 {
-	if (fd < 0 || !value)
+	if (read_counters(s) != 0)
 		return -1;
+	perfev_set_advance(s);
+	return 0;
+}
 
-	struct {
-		uint64_t val;
-		uint64_t enabled;
-		uint64_t running;
-	} r;
-	ssize_t n = read(fd, &r, sizeof(r));
+void perfev_set_advance(struct perfev_set *s)
+{
+	for (int i = 0; i < s->n; i++)
+		s->v[i].base = s->v[i].now;
+}
 
-	if (n != (ssize_t)sizeof(r))
+static double since(uint64_t now, uint64_t base)
+{
+	return now > base ? (double)(now - base) : 0.0;
+}
+
+int perfev_set_read(struct perfev_set *s, double *events)
+{
+	double sum = 0.0, untimed = 0.0;
+	double enabled = 0.0, running = 0.0, counted = 0.0;
+
+	if (read_counters(s) != 0)
 		return -1;
-	if (r.running > 0 && r.running < r.enabled) {
-		*value = (uint64_t)((double)r.val * (double)r.enabled /
-				    (double)r.running);
-	} else {
-		*value = r.val;
+	for (int i = 0; i < s->n; i++) {
+		const struct perfev_counter *c = &s->v[i];
+		double n = since(c->now.value, c->base.value);
+		double on = since(c->now.enabled, c->base.enabled);
+		double ran = since(c->now.running, c->base.running);
+
+		/* Since Linux 6.12, the counter of a cgroup on a CPU that is
+		 * busy with it counts at once, but its times stand still until
+		 * the next task switch there. */
+		if (on <= 0.0) {
+			untimed += n;
+			continue;
+		}
+		enabled += on;
+		running += ran;
+		if (ran <= 0.0)
+			continue;
+		counted += on;
+		sum += n * (ran < on ? on / ran : 1.0);
 	}
-	if (enabled)
-		*enabled = r.enabled;
-	if (running)
-		*running = r.running;
+	if (counted <= 0.0 && enabled > 0.0)
+		return -1;
+	if (counted > 0.0)
+		sum *= enabled / counted;
+	*events = sum + untimed * (running < enabled ? enabled / running : 1.0);
 	return 0;
 }
 
@@ -456,6 +497,83 @@ int perfev_target_threads(const pid_t *pids, int n_pids, pid_t **tids_out)
 	}
 	*tids_out = tids;
 	return (int)kept;
+}
+
+/* A pair in each of the n places: the threads of tids or, without them, pid on
+ * each of cpus. */
+static int open_pairs(const pid_t *tids, pid_t pid, const int *cpus, int n,
+		      perfev_open_fn open_pair, struct perfev_set *loads,
+		      struct perfev_set *misses)
+{
+	int opened = 0, family = PERFEV_LLC_LL;
+	int bad = perfev_set_alloc(misses, n);
+
+	if (loads)
+		bad |= perfev_set_alloc(loads, n);
+	if (bad)
+		goto fail;
+	for (int i = 0; i < n; i++) {
+		int fd_loads, fd_misses;
+		int rc = open_pair(tids ? tids[i] : pid, tids ? -1 : cpus[i],
+				   &fd_loads, &fd_misses);
+
+		if (rc < 0) {
+			if (errno == (tids ? ESRCH : ENODEV))
+				continue;
+			goto fail;
+		}
+		if (loads)
+			loads->v[i].fd = fd_loads;
+		else
+			perfev_close(fd_loads);
+		misses->v[i].fd = fd_misses;
+		if (rc == PERFEV_LLC_ARCH)
+			family = PERFEV_LLC_ARCH;
+		opened++;
+	}
+	if (opened > 0)
+		return family;
+fail:
+	if (loads)
+		perfev_set_free(loads);
+	perfev_set_free(misses);
+	return -1;
+}
+
+int perfev_open_cpus(pid_t pid, perfev_open_fn open_pair,
+		     struct perfev_set *loads, struct perfev_set *misses)
+{
+	int *cpus;
+	int n = perfev_online_cpus(&cpus);
+
+	if (n <= 0)
+		return -1;
+
+	int rc = open_pairs(NULL, pid, cpus, n, open_pair, loads, misses);
+
+	free(cpus);
+	return rc;
+}
+
+int perfev_open_target(const pid_t *pids, int n_pids, const char *cgroup_path,
+		       perfev_open_fn open_pair, struct perfev_set *loads,
+		       struct perfev_set *misses)
+{
+	if (!cgroup_path && n_pids <= 0)
+		return perfev_open_cpus(-1, open_pair, loads, misses);
+
+	pid_t *tids;
+	int n = cgroup_path
+			? procutil_read_all_cgroup_threads(cgroup_path, &tids)
+			: perfev_target_threads(pids, n_pids, &tids);
+	int rc = -1;
+
+	if (n > 0)
+		rc = open_pairs(tids, 0, NULL, n, open_pair, loads, misses);
+	else if (n == 0)
+		errno = ESRCH;
+	free(tids);
+	return rc;
 }
 
 /* Read /sys/devices/<pmu>/type as an integer (perf event type for that PMU). */

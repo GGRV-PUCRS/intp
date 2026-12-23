@@ -27,22 +27,16 @@
 #include <fcntl.h>
 #include <math.h>
 #include <stdint.h>
-#include <stdio.h>
-#include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
 
 #include "../../core/core.h"
 #include "../../core/detect.h"
 #include "../common/perfev.h"
-#include "../common/procutil.h"
 
 typedef struct {
-	int *fd_loads;
-	int *fd_misses;
-	int n;
-	uint64_t *prev_loads;
-	uint64_t *prev_misses;
+	struct perfev_set loads;
+	struct perfev_set misses;
 	int valid;
 	int arch_fallback; /* PERFEV_LLC_ARCH on any counter (guest vPMU) */
 	const char *backend_id;
@@ -52,37 +46,40 @@ static llcmr_state_t st;
 
 static void set_valid(void);
 
-static int alloc_state(int n)
-{
-	st.fd_loads = calloc((size_t)n, sizeof(int));
-	st.fd_misses = calloc((size_t)n, sizeof(int));
-	st.prev_loads = calloc((size_t)n, sizeof(uint64_t));
-	st.prev_misses = calloc((size_t)n, sizeof(uint64_t));
-	if (!st.fd_loads || !st.fd_misses || !st.prev_loads || !st.prev_misses)
-		return -1;
-	for (int i = 0; i < n; i++) {
-		st.fd_loads[i] = -1;
-		st.fd_misses[i] = -1;
-	}
-	st.n = n;
-	return 0;
-}
-
 static void free_state(void)
 {
 	if (st.valid)
 		intp_core_set_llcmr_family(NULL);
-	if (st.fd_loads)
-		for (int i = 0; i < st.n; i++)
-			perfev_close(st.fd_loads[i]);
-	if (st.fd_misses)
-		for (int i = 0; i < st.n; i++)
-			perfev_close(st.fd_misses[i]);
-	free(st.fd_loads);
-	free(st.fd_misses);
-	free(st.prev_loads);
-	free(st.prev_misses);
+	perfev_set_free(&st.loads);
+	perfev_set_free(&st.misses);
 	memset(&st, 0, sizeof(st));
+}
+
+/* Take the baseline of the counters that perfev_open_target() or
+ * perfev_open_cpus() opened with the result `family`. */
+static int start(const char *backend_id, int family)
+{
+	if (family < 0 || perfev_set_start(&st.loads) != 0 ||
+	    perfev_set_start(&st.misses) != 0) {
+		free_state();
+		return -1;
+	}
+	st.arch_fallback = family == PERFEV_LLC_ARCH;
+	st.backend_id = backend_id;
+	set_valid();
+	return 0;
+}
+
+/* A pair for each thread of the target. The origin opened one on CPU 0 for
+ * the whole system, so llcmr, and the llcocc proxy built on it, saw CPU 0
+ * alone; now it is one per online CPU. */
+static int start_target(const char *backend_id, perfev_open_fn open_pair)
+{
+	const struct intp_core_target *t = intp_core_target_get();
+
+	return start(backend_id,
+		     perfev_open_target(t->pids, t->n_pids, t->cgroup_path,
+					open_pair, &st.loads, &st.misses));
 }
 
 /* ---- backend 1: PERF_TYPE_HW_CACHE generic ----------------------------- */
@@ -111,72 +108,9 @@ static int hwcache_probe(void)
 	return 0;
 }
 
-/* The perf slots that cover the target: one per thread of its processes,
- * on any CPU (*tids set), or, system-wide, one per online CPU (*cpus set,
- * pid -1 in every slot). A system-wide perf event counts a single CPU: the
- * origin opened one on CPU 0, so llcmr, and the llcocc proxy built on it,
- * saw CPU 0 alone. Returns the slot count, or -1. */
-static int target_slots(const struct intp_core_target *t, int **cpus,
-			pid_t **tids)
-{
-	*cpus = NULL;
-	*tids = NULL;
-	if (t->cgroup_path)
-		return procutil_read_all_cgroup_threads(t->cgroup_path, tids);
-	if (t->n_pids > 0)
-		return perfev_target_threads(t->pids, t->n_pids, tids);
-	return perfev_online_cpus(cpus);
-}
-
-/* A slot whose CPU went offline, or whose thread ended, after the list was
- * read is left empty (-1 fds, read as 0); any other open failure rejects
- * the backend rather than report a subset of the target. */
-static int slot_skippable(const int *cpus)
-{
-	return errno == (cpus ? ENODEV : ESRCH);
-}
-
 static int hwcache_init(void)
 {
-	const struct intp_core_target *t = intp_core_target_get();
-	int *cpus, opened = 0;
-	pid_t *tids;
-	int n = target_slots(t, &cpus, &tids);
-
-	if (n <= 0 || alloc_state(n) != 0)
-		goto fail;
-	st.backend_id = "perf_hwcache";
-
-	for (int i = 0; i < n; i++) {
-		pid_t pid = cpus ? -1 : tids[i];
-		int cpu = cpus ? cpus[i] : -1;
-
-		int rc = perfev_open_llc_cache(pid, cpu, &st.fd_loads[i],
-					       &st.fd_misses[i]);
-
-		if (rc < 0) {
-			if (slot_skippable(cpus))
-				continue;
-			goto fail;
-		}
-		if (rc == PERFEV_LLC_ARCH)
-			st.arch_fallback = 1;
-		perfev_read(st.fd_loads[i], &st.prev_loads[i]);
-		perfev_read(st.fd_misses[i], &st.prev_misses[i]);
-		opened++;
-	}
-	if (opened == 0)
-		goto fail;
-	free(cpus);
-	free(tids);
-	set_valid();
-	return 0;
-
-fail:
-	free(cpus);
-	free(tids);
-	free_state();
-	return -1;
+	return start_target("perf_hwcache", perfev_open_llc_cache);
 }
 
 static int generic_read(struct intp_core_sample *out, double interval_sec)
@@ -185,29 +119,19 @@ static int generic_read(struct intp_core_sample *out, double interval_sec)
 	if (!st.valid)
 		return -1;
 
-	uint64_t loads_d = 0, miss_d = 0;
+	double loads, misses, v;
 
-	for (int i = 0; i < st.n; i++) {
-		uint64_t l = 0, m = 0;
+	if (perfev_set_read(&st.loads, &loads) != 0 ||
+	    perfev_set_read(&st.misses, &misses) != 0)
+		return -1;
+	perfev_set_advance(&st.loads);
+	perfev_set_advance(&st.misses);
 
-		/* Skip an empty slot, and a failed read: subtracting its 0
-		 * would wrap. */
-		if (perfev_read(st.fd_loads[i], &l) != 0 ||
-		    perfev_read(st.fd_misses[i], &m) != 0)
-			continue;
-		loads_d += (l - st.prev_loads[i]);
-		miss_d += (m - st.prev_misses[i]);
-		st.prev_loads[i] = l;
-		st.prev_misses[i] = m;
-	}
-
-	double v;
-
-	if (loads_d == 0) {
+	if (loads <= 0.0) {
 		v = 0.0;
 		out->note = "no_cache_activity";
 	} else {
-		v = ((double)miss_d / (double)loads_d) * 100.0;
+		v = misses / loads * 100.0;
 		out->note = NULL;
 	}
 	if (v < 0.0)
@@ -278,63 +202,39 @@ static int raw_probe(void)
 	return 0;
 }
 
+static const raw_codes_t *raw_codes;
+
+static int raw_open(pid_t pid, int cpu, int *fd_loads, int *fd_misses)
+{
+	*fd_misses = -1;
+	*fd_loads =
+		perfev_open(PERF_TYPE_RAW, raw_codes->loads_config, pid, cpu);
+	if (*fd_loads < 0)
+		return -1;
+	*fd_misses =
+		perfev_open(PERF_TYPE_RAW, raw_codes->misses_config, pid, cpu);
+	if (*fd_misses < 0) {
+		int saved = errno;
+
+		perfev_close(*fd_loads);
+		*fd_loads = -1;
+		errno = saved;
+		return -1;
+	}
+	return PERFEV_LLC_LL;
+}
+
 static int raw_init(void)
 {
 	const system_capabilities_t *c = detect_cached();
-	const raw_codes_t *codes = NULL;
 
-	for (size_t i = 0; i < sizeof(raw_table) / sizeof(raw_table[0]); i++) {
-		if (raw_table[i].vendor == c->vendor) {
-			codes = &raw_table[i];
-			break;
-		}
-	}
-	if (!codes)
+	raw_codes = NULL;
+	for (size_t i = 0; i < sizeof(raw_table) / sizeof(raw_table[0]); i++)
+		if (raw_table[i].vendor == c->vendor)
+			raw_codes = &raw_table[i];
+	if (!raw_codes)
 		return -1;
-
-	const struct intp_core_target *t = intp_core_target_get();
-	int *cpus, opened = 0;
-	pid_t *tids;
-	int n = target_slots(t, &cpus, &tids);
-
-	if (n <= 0 || alloc_state(n) != 0)
-		goto fail;
-	st.backend_id = "perf_raw";
-
-	for (int i = 0; i < n; i++) {
-		pid_t pid = cpus ? -1 : tids[i];
-		int cpu = cpus ? cpus[i] : -1;
-
-		st.fd_loads[i] = perfev_open(PERF_TYPE_RAW, codes->loads_config,
-					     pid, cpu);
-		if (st.fd_loads[i] >= 0)
-			st.fd_misses[i] =
-				perfev_open(PERF_TYPE_RAW, codes->misses_config,
-					    pid, cpu);
-		if (st.fd_loads[i] < 0 || st.fd_misses[i] < 0) {
-			if (slot_skippable(cpus)) {
-				perfev_close(st.fd_loads[i]);
-				st.fd_loads[i] = -1;
-				continue;
-			}
-			goto fail;
-		}
-		perfev_read(st.fd_loads[i], &st.prev_loads[i]);
-		perfev_read(st.fd_misses[i], &st.prev_misses[i]);
-		opened++;
-	}
-	if (opened == 0)
-		goto fail;
-	free(cpus);
-	free(tids);
-	set_valid();
-	return 0;
-
-fail:
-	free(cpus);
-	free(tids);
-	free_state();
-	return -1;
+	return start_target("perf_raw", raw_open);
 }
 
 static void raw_cleanup(void)
@@ -383,43 +283,11 @@ static int cgroup_init(void)
 	if (cgfd < 0)
 		return -1;
 
-	/* The origin opened CPUs 0 to n-1, which misses the last ones when a
-	 * CPU in the middle is offline, and skipped any that failed. */
-	int *cpus, opened = 0;
-	int n = perfev_online_cpus(&cpus);
+	int family = perfev_open_cpus(cgfd, perfev_open_llc_cache_cgroup,
+				      &st.loads, &st.misses);
 
-	if (n <= 0 || alloc_state(n) != 0)
-		goto fail;
-	st.backend_id = "cgroup";
-
-	for (int i = 0; i < n; i++) {
-		int rc = perfev_open_llc_cache_cgroup(cgfd, cpus[i],
-						      &st.fd_loads[i],
-						      &st.fd_misses[i]);
-
-		if (rc < 0) {
-			if (slot_skippable(cpus))
-				continue;
-			goto fail;
-		}
-		if (rc == PERFEV_LLC_ARCH)
-			st.arch_fallback = 1;
-		perfev_read(st.fd_loads[i], &st.prev_loads[i]);
-		perfev_read(st.fd_misses[i], &st.prev_misses[i]);
-		opened++;
-	}
-	if (opened == 0)
-		goto fail;
-	free(cpus);
 	close(cgfd);
-	set_valid();
-	return 0;
-
-fail:
-	free(cpus);
-	close(cgfd);
-	free_state();
-	return -1;
+	return start("cgroup", family);
 }
 
 static void cgroup_cleanup(void)

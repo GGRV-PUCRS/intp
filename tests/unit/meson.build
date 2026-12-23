@@ -302,3 +302,18 @@ test('backends/perfev-cpus',
      test_unit_perfev_cpus,
      suite: 'unit',
 )
+
+# The counters of a target: which are opened, and what they read when the
+# PMU is shared (pipes stand for the counters).
+test_unit_perfev_set = executable(
+        'test-unit-perfev-set',
+        'test_perfev_set.c',
+        include_directories: [test_common_inc],
+        dependencies: [intp_internal_dep],
+        install: false,
+)
+
+test('backends/perfev-set',
+     test_unit_perfev_set,
+     suite: 'unit',
+)

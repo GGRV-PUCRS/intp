@@ -18,13 +18,44 @@
  * set. The returned fd is enabled+reset. */
 int perfev_open(uint32_t type, uint64_t config, pid_t pid, int cpu);
 
-/* Read raw counter value. */
-int perfev_read(int fd, uint64_t *value);
+/* One reading of a counter: its events, and for how long (ns) there was
+ * something to count and it did count. The kernel makes the counters take
+ * turns when more of them are open than the PMU has. */
+struct perfev_count {
+	uint64_t value;
+	uint64_t enabled;
+	uint64_t running;
+};
 
-/* Read with enabled/running times for multiplexing-aware scaling.
- *   scaled = value * enabled / running   (when running > 0). */
-int perfev_read_scaled(int fd, uint64_t *value, uint64_t *enabled,
-		       uint64_t *running);
+/* Counters that are read together and added up: one per thread, per CPU or
+ * per memory channel. A free place has the fd -1. */
+struct perfev_set {
+	struct perfev_counter {
+		int fd;
+		struct perfev_count base, now;
+	} *v;
+	int n;
+};
+
+/* Make n free places. Returns 0 or -1. */
+int perfev_set_alloc(struct perfev_set *s, int n);
+
+/* Close the counters. */
+void perfev_set_free(struct perfev_set *s);
+
+/* Read the counters as the baseline. Returns 0, or -1 when one of them
+ * cannot be read. */
+int perfev_set_start(struct perfev_set *s);
+
+/* The events since the baseline, which stays the same. Those of the time in
+ * which a counter was not on the PMU are estimated from the rest of its time,
+ * or from the other counters when it had none or the kernel did not measure
+ * it. Returns 0, or -1 when a counter cannot be read or when none of them
+ * counted what there was. */
+int perfev_set_read(struct perfev_set *s, double *events);
+
+/* Make the last reading the baseline. */
+void perfev_set_advance(struct perfev_set *s);
 
 /* Return values of the two LL-cache openers below. PERFEV_LLC_ARCH
  * means the model-specific LL-read events were refused (KVM vPMU) and
@@ -73,6 +104,26 @@ int perfev_target_threads(const pid_t *pids, int n_pids, pid_t **tids_out);
  * -1. */
 int perfev_open_llc_cache_cgroup(int cgroup_fd, int cpu, int *fd_loads,
 				 int *fd_misses);
+
+/* One of the two above, or another one that opens such a pair. */
+typedef int (*perfev_open_fn)(pid_t pid, int cpu, int *fd_loads,
+			      int *fd_misses);
+
+/* Open a pair for each thread of a target, on any CPU: the threads in the
+ * cgroup, or those of the processes. For the whole system (neither of them),
+ * open one for each online CPU: a system-wide event counts a single CPU. A
+ * thread that ended, or a CPU that went offline, after the list was read has
+ * a free place. Any other failure closes them all, rather than count a part
+ * of the target. loads may be NULL when only the misses are wanted. Returns
+ * PERFEV_LLC_LL, PERFEV_LLC_ARCH when any pair is of that family, or -1 with
+ * errno set. */
+int perfev_open_target(const pid_t *pids, int n_pids, const char *cgroup_path,
+		       perfev_open_fn open_pair, struct perfev_set *loads,
+		       struct perfev_set *misses);
+
+/* The same for each online CPU, with the given pid (or cgroup fd). */
+int perfev_open_cpus(pid_t pid, perfev_open_fn open_pair,
+		     struct perfev_set *loads, struct perfev_set *misses);
 
 /* A kernel PMU event alias (/sys/devices/<pmu>/events/<name>, e.g.
  * "event=0x05,umask=0xcf") resolved through the PMU's format/ directory
