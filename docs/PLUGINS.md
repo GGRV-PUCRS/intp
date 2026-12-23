@@ -52,8 +52,8 @@ The descriptor includes:
   system before letting the plugin register.
 - **Vtable**: function pointers the registry calls.
 
-The full struct lives in [`include/intp/plugin.h`](../include/intp/plugin.h)
-once Step 5 of the scaffolding lands.
+The full struct lives in
+[`include/intp/plugin.h`](../include/intp/plugin.h).
 
 ---
 
@@ -63,14 +63,16 @@ In order:
 
 1. Paths passed via `--plugin-dir <path>` on the command line (most
    specific).
-2. `$XDG_DATA_HOME/intp/plugins/` (defaulting to
-   `~/.local/share/intp/plugins/`).
-3. `/usr/local/lib/intp/plugins/` — for `make install` builds.
+2. The colon-separated paths in `$INTP_PLUGIN_DIR`.
+3. `/usr/local/lib/intp/plugins/` — for local builds.
 4. `/usr/lib/intp/plugins/` — for distro-packaged plugins.
+5. `$XDG_DATA_HOME/intp/plugins/` (defaulting to
+   `~/.local/share/intp/plugins/`).
 
-Disable a plugin without uninstalling it: `--disable-plugin=<name>`.
-Enable only specific plugins: `--enable-plugin=<name>,<name>`. The
-discovered list is visible in `intp --print-schema`.
+Only files named `intp-plugin-<name>.so` are loaded. Disable a plugin
+without uninstalling it: `--disable-plugin=<name>`. Enable only specific
+plugins: `--enable-plugin=<name>,<name>`. `intp -v` says why a plugin
+was not loaded.
 
 Distro packagers ship each plugin as its own `.deb` / `.rpm` /
 `PKGBUILD` (e.g. `intp-plugin-gpu-nvml`, `intp-plugin-db-postgres`),
@@ -97,16 +99,27 @@ bumps the major version and adds an ADR.
 
 ## Skeleton for a metric_provider plugin
 
-The example landing in `examples/plugin-hello-world/` (Step 5 of the
-scaffolding plan) is the minimal end-to-end example. Until that
-exists in the tree, here is the shape:
+`examples/plugin-hello-world/` is the minimal end-to-end example. Its
+shape:
 
 ```c
 #include <intp/plugin.h>
 
+#include <errno.h>
+#include <stdlib.h>
+
+struct hello_state {
+        uint64_t tick;
+};
+
 static int hello_init(struct intp_plugin_ctx *ctx)
 {
         /* Open file handles, set up state. Return 0 on success. */
+        struct hello_state *s = calloc(1, sizeof(*s));
+
+        if (!s)
+                return -ENOMEM;
+        intp_plugin_ctx_set_private(ctx, s);
         return 0;
 }
 
@@ -114,14 +127,16 @@ static int hello_sample(struct intp_plugin_ctx *ctx,
                         struct intp_sample_buffer *out)
 {
         /* Append your metric values to `out`. */
-        intp_sample_append(out, "app.hello.tick", INTP_UNIT_COUNT,
-                           ctx->iter++);
-        return 0;
+        struct hello_state *s = intp_plugin_ctx_get_private(ctx);
+
+        return intp_sample_append_u64(out, "app.hello.tick",
+                                      INTP_UNIT_COUNT, s->tick++);
 }
 
 static void hello_shutdown(struct intp_plugin_ctx *ctx)
 {
         /* Free anything you allocated in init. */
+        free(intp_plugin_ctx_get_private(ctx));
 }
 
 static const struct intp_metric_schema hello_metrics[] = {
@@ -139,8 +154,6 @@ INTP_PLUGIN_DEFINE(
         .license   = "MIT",
         .version   = "0.1.0",
         .kind      = INTP_PLUGIN_KIND_METRIC_PROVIDER,
-        .abi_min   = INTP_PLUGIN_ABI_VERSION,
-        .abi_max   = INTP_PLUGIN_ABI_VERSION,
         .metrics   = hello_metrics,
         .vt.metric_provider = {
                 .init     = hello_init,
@@ -150,9 +163,15 @@ INTP_PLUGIN_DEFINE(
 );
 ```
 
-Build it as a `.so` against `pkg-config --cflags --libs intp` and
-drop it in one of the plugin directories above. `intp --print-schema`
-shows it; `intp --format jsonl` includes its metric in the stream.
+Build it as a shared object named `intp-plugin-<name>.so` and drop it in
+one of the plugin directories above:
+
+```bash
+gcc -shared -fPIC -o intp-plugin-hello-world.so hello_world.c \
+    $(pkg-config --cflags --libs intp)
+```
+
+`intp --format jsonl` includes its metric in the stream.
 
 ---
 

@@ -236,6 +236,26 @@ and
 output;
 .B tsv\-legacy\-v1
 keeps emitting exactly the seven frozen columns.
+.SS Plugins
+.TP
+.B \-\-plugin\-dir \fIDIR\fR
+Also load the plugins in \fIDIR\fR. Repeatable.
+.TP
+.B \-\-enable\-plugin \fINAME\fR
+Load only the named plugins (comma-separated).
+.TP
+.B \-\-disable\-plugin \fINAME\fR
+Do not load the named plugins (comma-separated).
+.SS Miscellaneous
+.TP
+.BR \-v ", " \-\-verbose
+Print diagnostics to standard error. Repeat it for more detail.
+.TP
+.BR \-V ", " \-\-version
+Print the version and the build options, then exit.
+.TP
+.BR \-h ", " \-\-help
+Print a summary of the options, then exit.
 .SH EXPERIMENTAL FEATURES
 Capabilities whose validation verdicts are not yet final ship behind a
 deliberate fence (ADR-0008): they refuse to start without
@@ -381,5 +401,7 @@ Quantifying cross-application interference via system-level
 instrumentation", SBAC-PAD 2022, pp. 231\(en240,
 doi:10.1109/SBAC\-PAD55451.2022.00034.
 .SH AUTHORS
-Based on IntP (Xavier et al., SBAC-PAD 2022) and its
-modernization in the across-intp research repository (PUCRS).
+Andr\('e Sacilotto Santos.
+.PP
+The seven core metrics are those of IntP (Xavier et al., SBAC-PAD 2022);
+intp contains none of its code.

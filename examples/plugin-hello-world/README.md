@@ -79,8 +79,6 @@ plugin into a libintp test harness and asserts:
    library's `INTP_PLUGIN_ABI_VERSION`.
 3. The capability declarations parse cleanly.
 4. `intp_plugin_self_test()` returns 0.
-5. The plugin's metric appears in `intp --print-schema` output after
-   `--plugin-dir` is set.
 
 Any change that breaks one of those assertions is, by definition,
 breaking the plugin ABI. CI's `abidiff` gate catches the binary side;
