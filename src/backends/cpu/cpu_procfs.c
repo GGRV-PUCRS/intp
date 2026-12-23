@@ -62,42 +62,13 @@ static struct {
 	double ncpus; /* normalization basis, may be fractional */
 } cg_state;
 
-static int usage_from(const char *cgpath, const char *file, const char *format,
-		      unsigned long long *out)
-{
-	char path[512], line[128];
-	int rc = -1;
-
-	snprintf(path, sizeof(path), "%s/%s", cgpath, file);
-
-	FILE *f = fopen(path, "r");
-
-	if (!f)
-		return -1;
-	while (rc != 0 && fgets(line, sizeof(line), f))
-		if (sscanf(line, format, out) == 1)
-			rc = 0;
-	fclose(f);
-	return rc;
-}
-
-static int cpu_cgroup_usage(const char *cgpath, unsigned long long *out)
-{
-	if (usage_from(cgpath, "cpu.stat", "usage_usec %llu", out) == 0)
-		return 0;
-	if (usage_from(cgpath, "cpuacct.usage", "%llu", out) != 0)
-		return -1;
-	*out /= 1000; /* ns */
-	return 0;
-}
-
 static int cpu_cgroup_probe(void)
 {
 	const struct intp_core_target *t = intp_core_target_get();
 
 	unsigned long long used;
 
-	return t && t->cgroup_path ? cpu_cgroup_usage(t->cgroup_path, &used)
+	return t && t->cgroup_path ? procutil_cgroup_cpu_usec(t->cgroup_path, &used)
 				   : -1;
 }
 
@@ -106,7 +77,7 @@ static int cpu_cgroup_init(void)
 	const struct intp_core_target *t = intp_core_target_get();
 	long online = sysconf(_SC_NPROCESSORS_ONLN);
 
-	if (cpu_cgroup_usage(t->cgroup_path, &cg_state.usage_usec) != 0)
+	if (procutil_cgroup_cpu_usec(t->cgroup_path, &cg_state.usage_usec) != 0)
 		return -1;
 	if (t->cpu_norm_cgroup &&
 	    procutil_cgroup_cpu_capacity(t->cgroup_path) <= 0.0) {
@@ -133,7 +104,7 @@ static int cpu_cgroup_read(struct intp_core_sample *out, double interval_sec)
 	 * again gets them a moment after its directory. */
 	if (t->cpu_norm_cgroup)
 		ncpus = procutil_cgroup_cpu_capacity(t->cgroup_path);
-	if (ncpus <= 0.0 || cpu_cgroup_usage(t->cgroup_path, &now) != 0)
+	if (ncpus <= 0.0 || procutil_cgroup_cpu_usec(t->cgroup_path, &now) != 0)
 		return -1;
 	if (intp_core_count(&cg_state.usage_usec, now, &used) != 0)
 		return INTP_CORE_REBASED;

@@ -152,12 +152,13 @@ struct intp_ctx;
  * available for each metric. The result is recorded and visible via
  * intp_print_schema().
  *
- * The cache counters take file descriptors until intp_close(): two for
+ * The cache counters take file descriptors until intp_close(): three for
  * each thread of a process target, or of a cgroup read without root, and
  * up to four for each CPU otherwise. When the process runs out of them,
- * llcmr is unavailable. The library does not change RLIMIT_NOFILE. intp(1)
- * raises the soft limit first, and a program that profiles processes with
- * hundreds of threads, or runs on hundreds of CPUs, should too.
+ * llcmr is unavailable; it can do without the third one. The library does
+ * not change RLIMIT_NOFILE. intp(1) raises the soft limit first, and a
+ * program that profiles processes with hundreds of threads, or runs on
+ * hundreds of CPUs, should too.
  *
  * Returns 0 on success; a negative errno-style code on failure, among
  * them -ESRCH, -ENOENT and -ENODEV when the process, the cgroup or the

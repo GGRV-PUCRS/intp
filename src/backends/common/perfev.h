@@ -40,8 +40,23 @@ struct perfev_set {
 		int clock_fd; /* measures `enabled` for it, or -1 */
 		pid_t tid;    /* the thread that it was opened for, or 0 */
 		struct perfev_count base, now;
+		double base_at, now_at; /* when (s) each had been read */
+		double stood; /* for how long, at least, `enabled` stood still
+				 since the baseline */
 	} *v;
 	int n;
+	bool other_clocks; /* another set closes them */
+
+	/* What perfev_set_outdated() goes by. */
+	bool per_cpu;
+	bool steady;	    /* their times never stand still */
+	char *online;	    /* the CPUs that were there, or NULL if unknown */
+	double slept;	    /* how long (s) the machine had been suspended */
+	const char *cgroup; /* the one whose threads they count, or NULL */
+	struct perfev_cpu {
+		double used;   /* CPU time (s) of the cgroup, or -1 */
+		double missed; /* as much of it the counters did not see */
+	} cpu_base, cpu_now;
 };
 
 /* Make n free places. Returns 0 or -1. */
@@ -64,12 +79,21 @@ int perfev_set_read(struct perfev_set *s, double *events);
 /* Make the last reading the baseline. */
 void perfev_set_advance(struct perfev_set *s);
 
-/* Whether every thread that the counters were opened for has ended, while the
- * cgroup has others. The counters follow what a thread starts, and nothing
- * else: a service manager may start a helper in the cgroup first, and then
- * the main process. */
-bool perfev_set_left_behind(const struct perfev_set *s,
-			    const char *cgroup_path);
+/* The counters are there for each CPU, or for a PMU of the whole machine: note
+ * which CPUs are online. steady: nothing but their end stops their times, as
+ * the absence of a cgroup does. */
+void perfev_set_watch_cpus(struct perfev_set *s, bool steady);
+
+/* Whether, as of the last reading, the counters are no longer those that the
+ * target needs, so that they have to be opened again:
+ *   - A CPU went offline or came online, or the machine was suspended. The
+ *     kernel removes the counters of a CPU that goes offline and does not put
+ *     them back.
+ *   - Every thread of the cgroup that they were opened for has ended, and the
+ *     cgroup used CPU time that they did not see. They follow what a thread
+ *     starts and nothing else: a service manager may start a helper in the
+ *     cgroup first, and then the main process. */
+bool perfev_set_outdated(const struct perfev_set *s);
 
 /* Return values of the two LL-cache openers below. PERFEV_LLC_ARCH
  * means the model-specific LL-read events were refused (KVM vPMU) and

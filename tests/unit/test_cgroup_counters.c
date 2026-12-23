@@ -379,14 +379,22 @@ static void test_version1(void)
 	unlink(p);
 }
 
-/* A backend that follows threads says when all of them have ended. */
-static int inits, ended;
+/* A backend that follows threads says when all of them have ended, and one
+ * that follows CPUs when these change, also without a cgroup. */
+static int inits, cleanups, ended, broken;
 
 static int thread_init(void)
 {
 	inits++;
-	ended = 0;
-	return 0;
+	ended = broken;
+	return broken ? -1 : 0;
+}
+
+/* What it shares with others stays open. */
+static void thread_cleanup(void)
+{
+	cleanups++;
+	INTP_EXPECT(intp_core_reopening());
 }
 
 static int thread_read(struct intp_core_sample *out, double sec)
@@ -416,20 +424,36 @@ static void test_no_cpu_time(void)
 static void test_open_again(void)
 {
 	static const struct intp_core_ops ops = {thread_init, thread_read,
-						 NULL};
+						 thread_cleanup};
 	struct intp_core_base b;
 	struct intp_core_sample s;
 
-	intp_core_start_base(&b, true);
-	INTP_EXPECT_EQ(intp_core_read_backend(&ops, &b, &s), 0);
-	INTP_EXPECT_EQ(inits, 0);
-	pass_ms(20);
-	ended = 1;
-	INTP_EXPECT_EQ(intp_core_read_backend(&ops, &b, &s), INTP_CORE_REBASED);
-	INTP_EXPECT_EQ(inits, 1);
-	INTP_EXPECT_EQ(intp_core_read_backend(&ops, &b, &s), 0);
-	INTP_EXPECT_EQ(inits, 1);
-	INTP_EXPECT(s.value < 0.02);
+	for (int of_cgroup = 0; of_cgroup < 2; of_cgroup++) {
+		inits = cleanups = 0;
+		intp_core_start_base(&b, of_cgroup != 0);
+		INTP_EXPECT_EQ(intp_core_read_backend(&ops, &b, &s), 0);
+		INTP_EXPECT_EQ(inits, 0);
+		pass_ms(20);
+		ended = 1;
+		INTP_EXPECT_EQ(intp_core_read_backend(&ops, &b, &s),
+			       INTP_CORE_REBASED);
+		INTP_EXPECT_EQ(inits, 1);
+		INTP_EXPECT_EQ(intp_core_read_backend(&ops, &b, &s), 0);
+		INTP_EXPECT_EQ(inits, 1);
+		INTP_EXPECT(s.value < 0.02);
+
+		/* What cannot be opened is tried again at each sample. */
+		ended = broken = 1;
+		INTP_EXPECT_EQ(intp_core_read_backend(&ops, &b, &s), -1);
+		INTP_EXPECT_EQ(intp_core_read_backend(&ops, &b, &s), -1);
+		INTP_EXPECT_EQ(inits, 3);
+		INTP_EXPECT_EQ(cleanups, 3);
+		broken = 0;
+		INTP_EXPECT_EQ(intp_core_read_backend(&ops, &b, &s),
+			       INTP_CORE_REBASED);
+		INTP_EXPECT_EQ(intp_core_read_backend(&ops, &b, &s), 0);
+		INTP_EXPECT_EQ(inits, 4);
+	}
 }
 
 int main(void)

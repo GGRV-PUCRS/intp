@@ -146,10 +146,6 @@ int intp_core_count(unsigned long long *prev, unsigned long long now,
 	return 0;
 }
 
-/* The cgroup of a backend that could not be opened again: none is it, so
- * the next sample tries once more. */
-#define NOT_OPEN ((ino_t) - 1)
-
 static unsigned int g_tick;
 
 unsigned int intp_core_tick(void)
@@ -189,6 +185,7 @@ void intp_core_start_base(struct intp_core_base *base, bool of_cgroup)
 {
 	base->at = intp_core_now();
 	base->cgroup = of_cgroup ? intp_core_target_cgroup() : 0;
+	base->closed = false;
 }
 
 int intp_core_read_backend(const struct intp_core_ops *b,
@@ -198,21 +195,19 @@ int intp_core_read_backend(const struct intp_core_ops *b,
 	ino_t cgroup = base->cgroup ? intp_core_target_cgroup() : 0;
 	bool reopened = false;
 
-	if (cgroup != base->cgroup) {
-		if (!cgroup)
-			return -1;
+	if (base->cgroup && !cgroup)
+		return -1;
+	if (cgroup != base->cgroup || base->closed) {
 		g_reopening = true;
 		if (b->cleanup)
 			b->cleanup();
 		reopened = !b->init || b->init() == 0;
 		g_reopening = false;
-		base->cgroup = reopened ? cgroup : NOT_OPEN;
+		base->cgroup = cgroup;
+		base->closed = !reopened;
 		g_reopened = g_tick;
-		if (!reopened) {
-			if (b->cleanup)
-				b->cleanup();
-			return -1;
-		}
+		if (!reopened)
+			return -1; /* the next try begins with cleanup() */
 	}
 
 	/* Right after init() the value is not used. The reading gives all the
@@ -221,7 +216,7 @@ int intp_core_read_backend(const struct intp_core_ops *b,
 	int rc = b->read(out, now - base->at);
 
 	if (rc == INTP_CORE_REOPEN) {
-		base->cgroup = NOT_OPEN;
+		base->closed = true;
 		return reopened ? -1 : intp_core_read_backend(b, base, out);
 	}
 	if (rc >= 0 || reopened)

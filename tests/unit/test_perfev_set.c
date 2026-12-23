@@ -7,15 +7,21 @@
  * counter, and a function of the test opens the pairs.
  */
 
+#include <sys/resource.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
+
+#include <linux/perf_event.h>
 
 #include <errno.h>
 #include <fcntl.h>
 #include <math.h>
+#include <signal.h>
+#include <stdbool.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 #include <unistd.h>
 
 #include "../../src/backends/common/perfev.h"
@@ -155,6 +161,12 @@ static struct {
 	int births; /* so many of the first calls see a thread start */
 } opened;
 
+/* IDs above the limit of the kernel, so that no thread of the host has them. */
+#define A    "2147480010"
+#define B    "2147480011"
+#define C    "2147480012"
+#define A_ID 2147480010
+
 static void put_threads(const char *list);
 
 static int open_pair(pid_t pid, int cpu, int *fd_loads, int *fd_misses)
@@ -164,7 +176,8 @@ static int open_pair(pid_t pid, int cpu, int *fd_loads, int *fd_misses)
 	if (opened.calls < opened.births) {
 		char list[32];
 
-		snprintf(list, sizeof(list), "10\n%d\n", 20 + opened.calls);
+		snprintf(list, sizeof(list), A "\n%d\n",
+			 A_ID + 10 + opened.calls);
 		put_threads(list);
 	}
 	opened.calls++;
@@ -204,7 +217,7 @@ static void test_open_threads(void)
 {
 	struct perfev_set loads = {0}, misses = {0};
 
-	put_threads("10\n11\n12\n");
+	put_threads(A "\n" B "\n" C "\n");
 
 	/* One pair per thread, on any CPU. */
 	memset(&opened, 0, sizeof(opened));
@@ -212,7 +225,7 @@ static void test_open_threads(void)
 					  &misses),
 		       PERFEV_LLC_LL);
 	INTP_EXPECT_EQ(opened.calls, 3);
-	INTP_EXPECT_EQ(opened.pid[2], 12);
+	INTP_EXPECT_EQ(opened.pid[2], A_ID + 2);
 	INTP_EXPECT_EQ(opened.cpu, -1);
 	INTP_EXPECT_EQ(loads.n, 3);
 	INTP_EXPECT_EQ(misses.n, 3);
@@ -226,9 +239,9 @@ static void test_open_threads(void)
 
 	/* A thread that ended leaves a free place. One of the pairs is of the
 	 * other family, and the loads are not wanted. */
-	opened.fail_pid = 11;
+	opened.fail_pid = A_ID + 1;
 	opened.fail_errno = ESRCH;
-	opened.arch_pid = 12;
+	opened.arch_pid = A_ID + 2;
 	INTP_EXPECT_EQ(perfev_open_target(NULL, 0, root, open_pair, NULL,
 					  &misses),
 		       PERFEV_LLC_ARCH);
@@ -240,7 +253,7 @@ static void test_open_threads(void)
 	perfev_set_free(&misses);
 
 	/* Any other failure leaves nothing open, and says why. */
-	opened.fail_pid = 12;
+	opened.fail_pid = A_ID + 2;
 	opened.fail_errno = EMFILE;
 	INTP_EXPECT_EQ(perfev_open_target(NULL, 0, root, open_pair, &loads,
 					  &misses),
@@ -250,7 +263,7 @@ static void test_open_threads(void)
 	INTP_EXPECT(!loads.v && !misses.v);
 
 	/* No thread is left. */
-	put_threads("12\n");
+	put_threads(C "\n");
 	opened.fail_errno = ESRCH;
 	INTP_EXPECT_EQ(perfev_open_target(NULL, 0, root, open_pair, &loads,
 					  &misses),
@@ -262,6 +275,54 @@ static void test_open_threads(void)
 					  &misses),
 		       -1);
 	INTP_EXPECT_EQ(errno, ESRCH);
+}
+
+/* Where the descriptors are few for the number of threads, the counters do
+ * without clocks. */
+static void test_open_clocks(void)
+{
+	struct perfev_set loads = {0}, misses = {0};
+	struct rlimit before, few;
+	char list[512];
+	size_t len = 0;
+
+	/* The kernel may not let the test have any. */
+	int clock = perfev_open(PERF_TYPE_SOFTWARE, PERF_COUNT_SW_DUMMY,
+				getpid(), -1);
+	bool allowed = clock >= 0;
+
+	perfev_close(clock);
+	for (int i = 0; i < 20; i++)
+		len += (size_t)snprintf(list + len, sizeof(list) - len, "%d\n",
+					i ? A_ID + i : getpid());
+	put_threads(list);
+	INTP_EXPECT_EQ(getrlimit(RLIMIT_NOFILE, &before), 0);
+	for (int scarce = 0; scarce < 2; scarce++) {
+		few = before;
+		few.rlim_cur = 20 * 8 - (rlim_t)scarce;
+		INTP_EXPECT_EQ(setrlimit(RLIMIT_NOFILE, &few), 0);
+		memset(&opened, 0, sizeof(opened));
+		INTP_EXPECT_EQ(perfev_open_target(NULL, 0, root, open_pair,
+						  &loads, &misses),
+			       PERFEV_LLC_LL);
+		INTP_EXPECT_EQ(misses.n, 20);
+		for (int i = 0; i < misses.n; i++) {
+			bool has = misses.v[i].tid == getpid() && allowed &&
+				   !scarce;
+
+			INTP_EXPECT(is_open(misses.v[i].fd));
+			INTP_EXPECT((misses.v[i].clock_fd >= 0) == has);
+			INTP_EXPECT_EQ(misses.v[i].clock_fd,
+				       loads.v[i].clock_fd);
+			INTP_EXPECT(!has || is_open(misses.v[i].clock_fd));
+		}
+		clock = loads.v[0].clock_fd;
+		perfev_set_free(&misses);
+		INTP_EXPECT(clock < 0 || is_open(clock));
+		perfev_set_free(&loads);
+		INTP_EXPECT(clock < 0 || !is_open(clock));
+	}
+	INTP_EXPECT_EQ(setrlimit(RLIMIT_NOFILE, &before), 0);
 }
 
 /* The lowest number that is free: a file that stays open takes it. */
@@ -280,14 +341,14 @@ static void test_open_again(void)
 	struct perfev_set loads = {0}, misses = {0};
 	int first = free_fd();
 
-	put_threads("10\n");
+	put_threads(A "\n");
 	memset(&opened, 0, sizeof(opened));
 	opened.births = 1;
 	INTP_EXPECT_EQ(perfev_open_target(NULL, 0, root, open_pair, &loads,
 					  &misses),
 		       PERFEV_LLC_LL);
 	INTP_EXPECT_EQ(opened.calls, 1 + 2);
-	INTP_EXPECT_EQ(opened.pid[2], 20);
+	INTP_EXPECT_EQ(opened.pid[2], A_ID + 10);
 	INTP_EXPECT_EQ(loads.n, 2);
 	INTP_EXPECT_EQ(misses.n, 2);
 	INTP_EXPECT(is_open(loads.v[1].fd) && is_open(misses.v[1].fd));
@@ -296,7 +357,7 @@ static void test_open_again(void)
 	INTP_EXPECT_EQ(free_fd(), first);
 
 	/* One that always starts another: what is open in the end is kept. */
-	put_threads("10\n");
+	put_threads(A "\n");
 	memset(&opened, 0, sizeof(opened));
 	opened.births = 1000;
 	INTP_EXPECT_EQ(perfev_open_target(NULL, 0, root, open_pair, NULL,
@@ -307,71 +368,6 @@ static void test_open_again(void)
 	INTP_EXPECT(is_open(misses.v[0].fd) && is_open(misses.v[1].fd));
 	perfev_set_free(&misses);
 	INTP_EXPECT_EQ(free_fd(), first);
-}
-
-/* The threads of the target have ended, and others have come. */
-static void test_left_behind(void)
-{
-	struct perfev_set misses = {0};
-	pid_t gone = fork();
-	char list[32];
-
-	if (gone == 0)
-		_exit(0);
-	INTP_EXPECT(gone > 0 && waitpid(gone, NULL, 0) == gone);
-	snprintf(list, sizeof(list), "%d\n", (int)gone);
-	put_threads(list);
-	memset(&opened, 0, sizeof(opened));
-	INTP_EXPECT_EQ(perfev_open_target(NULL, 0, root, open_pair, NULL,
-					  &misses),
-		       PERFEV_LLC_LL);
-	put_threads("");
-	INTP_EXPECT(!perfev_set_left_behind(&misses, root));
-	snprintf(list, sizeof(list), "%d\n", (int)getpid());
-	put_threads(list);
-	INTP_EXPECT(perfev_set_left_behind(&misses, root));
-	INTP_EXPECT(!perfev_set_left_behind(&misses, NULL));
-	perfev_set_free(&misses);
-
-	/* One of them is still there. */
-	INTP_EXPECT_EQ(perfev_open_target(NULL, 0, root, open_pair, NULL,
-					  &misses),
-		       PERFEV_LLC_LL);
-	INTP_EXPECT(!perfev_set_left_behind(&misses, root));
-	perfev_set_free(&misses);
-
-	/* The counter of a CPU has no thread. */
-	INTP_EXPECT_EQ(perfev_open_target(NULL, 0, NULL, open_pair, NULL,
-					  &misses),
-		       PERFEV_LLC_LL);
-	INTP_EXPECT(!perfev_set_left_behind(&misses, root));
-	perfev_set_free(&misses);
-}
-
-static void test_open_system(void)
-{
-	struct perfev_set loads = {0}, misses = {0};
-	int *cpus, n = perfev_online_cpus(&cpus);
-
-	memset(&opened, 0, sizeof(opened));
-	INTP_EXPECT_EQ(perfev_open_target(NULL, 0, NULL, open_pair, &loads,
-					  &misses),
-		       PERFEV_LLC_LL);
-	INTP_EXPECT_EQ(opened.calls, n);
-	INTP_EXPECT_EQ(opened.pid[0], -1);
-	INTP_EXPECT_EQ(opened.cpu, cpus[n - 1]);
-	INTP_EXPECT_EQ(misses.n, n);
-	perfev_set_free(&loads);
-	perfev_set_free(&misses);
-	free(cpus);
-
-	/* No CPU may be counted. */
-	opened.fail_pid = -1;
-	opened.fail_errno = EACCES;
-	INTP_EXPECT_EQ(perfev_open_target(NULL, 0, NULL, open_pair, &loads,
-					  &misses),
-		       -1);
-	INTP_EXPECT_EQ(errno, EACCES);
 }
 
 /* A pipe in the place of the only counter of the set: the test says what it
@@ -387,6 +383,145 @@ static void replace_counter(struct perfev_set *s)
 	s->v[0].fd = p[0];
 	s->v[0].clock_fd = -1;
 	wr[0] = p[1];
+}
+
+/* The CPU time of the cgroup; without the file it is unknown. */
+static void put_cpu_time(double sec)
+{
+	char p[64];
+
+	snprintf(p, sizeof(p), "%s/cpu.stat", root);
+	if (sec < 0) {
+		(void)unlink(p);
+		return;
+	}
+
+	FILE *f = fopen(p, "w");
+
+	INTP_EXPECT(f != NULL);
+	if (f) {
+		fprintf(f, "usage_usec %.0f\nuser_usec 0\n", sec * 1e6);
+		fclose(f);
+	}
+}
+
+/* The thread `tid` of the target has a counter that has seen `seen` seconds of
+ * the time that the cgroup used. */
+static void open_one(struct perfev_set *s, pid_t tid, double seen, double used)
+{
+	char list[32];
+
+	snprintf(list, sizeof(list), "%d\n", (int)tid);
+	put_threads(list);
+	put_cpu_time(used);
+	memset(&opened, 0, sizeof(opened));
+	INTP_EXPECT_EQ(perfev_open_target(NULL, 0, root, open_pair, NULL, s),
+		       PERFEV_LLC_LL);
+	replace_counter(s);
+	count(0, 0, (uint64_t)(seen * 1e9), (uint64_t)(seen * 1e9));
+	INTP_EXPECT_EQ(perfev_set_start(s), 0);
+}
+
+static bool outdated(struct perfev_set *s, double seen, double used)
+{
+	put_cpu_time(used);
+	count(0, 0, (uint64_t)(seen * 1e9), (uint64_t)(seen * 1e9));
+	(void)events(s);
+	return perfev_set_outdated(s);
+}
+
+static void close_one(struct perfev_set *s)
+{
+	close(wr[0]);
+	perfev_set_free(s);
+}
+
+/* The threads of the target have ended, and others have come. */
+static void test_threads_ended(void)
+{
+	struct perfev_set s = {0};
+	pid_t gone = fork();
+	char list[32];
+
+	/* Nobody collects its exit status before the end. */
+	if (gone == 0)
+		_exit(0);
+	INTP_EXPECT(gone > 0);
+	INTP_EXPECT_EQ(waitid(P_PID, (id_t)gone, &(siginfo_t){0},
+			      WEXITED | WNOWAIT),
+		       0);
+
+	/* No other has come, whatever used the CPU. */
+	open_one(&s, gone, 1, 100);
+	put_threads("");
+	INTP_EXPECT(!outdated(&s, 1, 101));
+	/* One has, and the counter does not see it. */
+	snprintf(list, sizeof(list), "%d\n", (int)getpid());
+	put_threads(list);
+	INTP_EXPECT(outdated(&s, 1, 102));
+	close_one(&s);
+
+	/* The first one started it, so that the counter does. */
+	open_one(&s, gone, 1, 100);
+	put_threads(list);
+	INTP_EXPECT(!outdated(&s, 2, 101));
+	INTP_EXPECT(!outdated(&s, 2.95, 102));
+	/* Another one comes after half the time. */
+	INTP_EXPECT(outdated(&s, 3.45, 103));
+	close_one(&s);
+
+	/* The interval is so short that the kernel has not brought the time
+	 * up to date in each of them. */
+	open_one(&s, gone, 1, 100);
+	put_threads(list);
+	INTP_EXPECT(!outdated(&s, 1.002, 100));
+	INTP_EXPECT(!outdated(&s, 1.004, 100.004));
+	INTP_EXPECT(!outdated(&s, 1.004, 100.014));
+	INTP_EXPECT(outdated(&s, 1.004, 100.034));
+	close_one(&s);
+
+	/* The time is unknown. */
+	open_one(&s, gone, 1, -1);
+	put_threads(list);
+	INTP_EXPECT(outdated(&s, 2, -1));
+	close_one(&s);
+
+	INTP_EXPECT(waitpid(gone, NULL, 0) == gone);
+	open_one(&s, gone, 1, 100);
+	put_threads(list);
+	INTP_EXPECT(outdated(&s, 1, 101));
+	close_one(&s);
+
+	/* The first one is still there. */
+	open_one(&s, getpid(), 1, 100);
+	INTP_EXPECT(!outdated(&s, 1, 101));
+	close_one(&s);
+	put_cpu_time(-1);
+}
+
+/* For how long the time of a counter stood still, at least. */
+static void test_stood(void)
+{
+	const uint64_t hour = 3600000000000;
+	struct perfev_set s;
+
+	INTP_EXPECT_EQ(perfev_set_alloc(&s, 1), 0);
+	replace_counter(&s);
+	count(0, 0, 0, 0);
+	INTP_EXPECT_EQ(perfev_set_start(&s), 0);
+	INTP_EXPECT(s.v[0].stood == 0);
+	count(0, 0, hour, hour);
+	(void)events(&s);
+	nanosleep(&(struct timespec){.tv_nsec = 30000000}, NULL);
+	count(0, 0, hour, hour);
+	INTP_EXPECT_EQ(perfev_set_read(&s, &(double){0}), 0);
+	INTP_EXPECT(s.v[0].stood >= 0.03 && s.v[0].stood < 3600);
+	perfev_set_advance(&s);
+	count(0, 0, 2 * hour, 2 * hour);
+	INTP_EXPECT_EQ(perfev_set_read(&s, &(double){0}), 0);
+	INTP_EXPECT(s.v[0].stood <= 0);
+	close(wr[0]);
+	perfev_set_free(&s);
 }
 
 /* A child ended while its counter waited for a turn on the PMU. The time that
@@ -419,6 +554,113 @@ static void test_clock(void)
 	perfev_set_free(&s);
 }
 
+static void put_online(const char *list)
+{
+	char p[96];
+
+	snprintf(p, sizeof(p), "%s/sys/devices/system/cpu/online", root);
+
+	FILE *f = fopen(p, "w");
+
+	INTP_EXPECT(f != NULL);
+	if (f) {
+		fputs(list, f);
+		fclose(f);
+	}
+}
+
+/* A counter for each CPU: the kernel removes that of a CPU that goes offline,
+ * and does not put it back. */
+static void test_cpus_changed(void)
+{
+	static const char *const dirs[] = {
+		"/sys",
+		"/sys/devices",
+		"/sys/devices/system",
+		"/sys/devices/system/cpu",
+	};
+	struct perfev_set s = {0};
+	char p[96];
+
+	for (int i = 0; i < 4; i++) {
+		snprintf(p, sizeof(p), "%s%s", root, dirs[i]);
+		INTP_EXPECT_EQ(mkdir(p, 0755), 0);
+	}
+	procutil_set_root(root);
+	put_online("1,3\n");
+
+	for (int whole = 0; whole < 2; whole++) {
+		memset(&opened, 0, sizeof(opened));
+		INTP_EXPECT_EQ(perfev_open_cpus(whole ? -1 : 7, open_pair, NULL,
+						&s),
+			       PERFEV_LLC_LL);
+		INTP_EXPECT_EQ(s.n, 2);
+		INTP_EXPECT_EQ(opened.cpu, 3);
+		INTP_EXPECT(!perfev_set_outdated(&s));
+		put_online("1\n");
+		INTP_EXPECT(perfev_set_outdated(&s));
+		put_online("1,3-4\n");
+		INTP_EXPECT(perfev_set_outdated(&s));
+		put_online("1,3\n");
+		INTP_EXPECT(!perfev_set_outdated(&s));
+
+		/* The machine was suspended. */
+		s.slept -= 2;
+		INTP_EXPECT(perfev_set_outdated(&s));
+		s.slept += 2;
+
+		/* It was offline for a part of an interval of 10 s. The time
+		 * of a cgroup also stands still where the cgroup does not
+		 * run. */
+		s.v[1].now_at = 10;
+		s.v[1].stood = 0.01;
+		INTP_EXPECT(!perfev_set_outdated(&s));
+		s.v[1].stood = 0.05;
+		INTP_EXPECT(perfev_set_outdated(&s) == (whole != 0));
+		perfev_set_free(&s);
+	}
+
+	/* Nobody knows which CPUs there are. */
+	snprintf(p, sizeof(p), "%s/sys/devices/system/cpu/online", root);
+	INTP_EXPECT_EQ(unlink(p), 0);
+	INTP_EXPECT_EQ(perfev_set_alloc(&s, 1), 0);
+	perfev_set_watch_cpus(&s, true);
+	INTP_EXPECT(!perfev_set_outdated(&s));
+	perfev_set_free(&s);
+
+	procutil_set_root("");
+	for (int i = 3; i >= 0; i--) {
+		snprintf(p, sizeof(p), "%s%s", root, dirs[i]);
+		INTP_EXPECT_EQ(rmdir(p), 0);
+	}
+}
+
+static void test_open_system(void)
+{
+	struct perfev_set loads = {0}, misses = {0};
+	int *cpus, n = perfev_online_cpus(&cpus);
+
+	memset(&opened, 0, sizeof(opened));
+	INTP_EXPECT_EQ(perfev_open_target(NULL, 0, NULL, open_pair, &loads,
+					  &misses),
+		       PERFEV_LLC_LL);
+	INTP_EXPECT_EQ(opened.calls, n);
+	INTP_EXPECT_EQ(opened.pid[0], -1);
+	INTP_EXPECT_EQ(opened.cpu, cpus[n - 1]);
+	INTP_EXPECT_EQ(misses.n, n);
+	perfev_set_free(&loads);
+	perfev_set_free(&misses);
+	free(cpus);
+
+	/* No CPU may be counted. */
+	opened.fail_pid = -1;
+	opened.fail_errno = EACCES;
+	INTP_EXPECT_EQ(perfev_open_target(NULL, 0, NULL, open_pair, &loads,
+					  &misses),
+		       -1);
+	INTP_EXPECT_EQ(errno, EACCES);
+}
+
 int main(void)
 {
 	INTP_TEST_BEGIN("backends/perfev-set");
@@ -429,9 +671,12 @@ int main(void)
 	}
 	test_read();
 	test_open_threads();
+	test_open_clocks();
 	test_open_again();
-	test_left_behind();
+	test_threads_ended();
 	test_clock();
+	test_stood();
+	test_cpus_changed();
 	test_open_system();
 
 	char p[64];

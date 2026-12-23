@@ -119,14 +119,15 @@ static int generic_read(struct intp_core_sample *out, double interval_sec)
 	(void)interval_sec;
 	if (!st.valid)
 		return -1;
-	if (perfev_set_left_behind(&st.misses,
-				   intp_core_target_get()->cgroup_path))
-		return INTP_CORE_REOPEN;
 
 	double loads, misses, v;
+	int rc = perfev_set_read(&st.loads, &loads);
 
-	if (perfev_set_read(&st.loads, &loads) != 0 ||
-	    perfev_set_read(&st.misses, &misses) != 0)
+	if (perfev_set_read(&st.misses, &misses) != 0)
+		rc = -1;
+	if (perfev_set_outdated(&st.misses))
+		return INTP_CORE_REOPEN;
+	if (rc != 0)
 		return -1;
 	perfev_set_advance(&st.loads);
 	perfev_set_advance(&st.misses);

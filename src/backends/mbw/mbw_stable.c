@@ -187,6 +187,7 @@ static int pu_adopt(int *fds, int n, const char *id, double beat_bytes)
 	pu.encoding_note = NULL;
 	pu.encoding = NULL;
 	pu.valid = 1;
+	perfev_set_watch_cpus(&pu.set, true);
 	return 0;
 }
 
@@ -204,8 +205,14 @@ static int pu_read(struct intp_core_sample *out, double interval_sec)
 {
 	double count;
 
-	if (!pu.valid || interval_sec <= 0 ||
-	    perfev_set_read(&pu.set, &count) != 0)
+	if (!pu.valid || interval_sec <= 0)
+		return -1;
+
+	int rc = perfev_set_read(&pu.set, &count);
+
+	if (perfev_set_outdated(&pu.set))
+		return INTP_CORE_REOPEN;
+	if (rc != 0)
 		return -1;
 	perfev_set_advance(&pu.set);
 

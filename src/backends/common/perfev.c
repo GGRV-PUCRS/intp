@@ -35,7 +35,6 @@
 #include <fcntl.h>
 #include <limits.h>
 #include <math.h>
-#include <signal.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -142,6 +141,7 @@ static int perfev_open_uncore_cfg(uint32_t type, const uint64_t config[3],
 
 int perfev_set_alloc(struct perfev_set *s, int n)
 {
+	memset(s, 0, sizeof(*s));
 	s->v = n > 0 ? calloc((size_t)n, sizeof(*s->v)) : NULL;
 	s->n = s->v ? n : 0;
 	for (int i = 0; i < s->n; i++)
@@ -155,17 +155,54 @@ void perfev_set_free(struct perfev_set *s)
 
 	for (int i = 0; i < s->n; i++) {
 		perfev_close(s->v[i].fd);
-		perfev_close(s->v[i].clock_fd);
+		if (!s->other_clocks)
+			perfev_close(s->v[i].clock_fd);
 	}
 	free(s->v);
+	free(s->online);
 	memset(s, 0, sizeof(*s));
 	errno = saved;
+}
+
+static double seconds(clockid_t clock)
+{
+	struct timespec t;
+
+	clock_gettime(clock, &t);
+	return (double)t.tv_sec + (double)t.tv_nsec / 1e9;
+}
+
+static double since(uint64_t now, uint64_t base)
+{
+	return now > base ? (double)(now - base) : 0.0;
 }
 
 /* The three words are those of the read_format that every event here has. */
 static bool read_count(int fd, struct perfev_count *c)
 {
 	return read(fd, c, sizeof(*c)) == (ssize_t)sizeof(*c);
+}
+
+/* The CPU time of the cgroup, and how much of it the counters did not see since
+ * they were opened. They never see the end of a process and the switch from
+ * one to the next: a tenth may be that. */
+static struct perfev_cpu cgroup_cpu(const struct perfev_set *s)
+{
+	struct perfev_cpu cpu = {.used = -1.0, .missed = INFINITY};
+	unsigned long long usec;
+	double seen = 0.0;
+
+	if (procutil_cgroup_cpu_usec(s->cgroup, &usec) != 0)
+		return cpu;
+	cpu.used = (double)usec / 1e6;
+	for (int i = 0; i < s->n; i++)
+		seen += since(s->v[i].now.enabled, s->v[i].base.enabled) / 1e9;
+	if (s->cpu_base.used >= 0.0)
+		cpu.missed = s->cpu_base.missed - seen +
+			     0.9 * (cpu.used - s->cpu_base.used);
+	if (cpu.missed < 0.0)
+		cpu.missed = 0.0;
+	return cpu;
 }
 
 static int read_counters(struct perfev_set *s)
@@ -176,12 +213,20 @@ static int read_counters(struct perfev_set *s)
 
 		if (c->fd < 0)
 			continue;
+
+		double at = seconds(CLOCK_MONOTONIC);
+
 		if (!read_count(c->fd, &c->now) ||
 		    (c->clock_fd >= 0 && !read_count(c->clock_fd, &clock)))
 			return -1;
 		if (clock.enabled > c->now.enabled)
 			c->now.enabled = clock.enabled;
+		c->now_at = seconds(CLOCK_MONOTONIC);
+		c->stood = at - c->base_at -
+			   since(c->now.enabled, c->base.enabled) / 1e9;
 	}
+	if (s->cgroup)
+		s->cpu_now = cgroup_cpu(s);
 	return 0;
 }
 
@@ -189,19 +234,20 @@ int perfev_set_start(struct perfev_set *s)
 {
 	if (read_counters(s) != 0)
 		return -1;
+	if (s->cpu_now.used >= 0.0)
+		s->cpu_now.missed = 0.0;
 	perfev_set_advance(s);
 	return 0;
 }
 
 void perfev_set_advance(struct perfev_set *s)
 {
-	for (int i = 0; i < s->n; i++)
+	for (int i = 0; i < s->n; i++) {
 		s->v[i].base = s->v[i].now;
-}
-
-static double since(uint64_t now, uint64_t base)
-{
-	return now > base ? (double)(now - base) : 0.0;
+		s->v[i].base_at = s->v[i].now_at;
+		s->v[i].stood = 0.0;
+	}
+	s->cpu_base = s->cpu_now;
 }
 
 int perfev_set_read(struct perfev_set *s, double *events)
@@ -219,7 +265,7 @@ int perfev_set_read(struct perfev_set *s, double *events)
 
 		/* Since Linux 6.12, the counter of a cgroup on a CPU that is
 		 * busy with it counts at once, but its times stand still until
-		 * the next task switch there. */
+		 * a task of another cgroup runs there. */
 		if (on <= 0.0) {
 			untimed += n;
 			continue;
@@ -239,20 +285,83 @@ int perfev_set_read(struct perfev_set *s, double *events)
 	return 0;
 }
 
-bool perfev_set_left_behind(const struct perfev_set *s, const char *cgroup_path)
+/* The CPUs that are online, as the kernel lists them, or NULL. The caller
+ * frees it. */
+static char *online_list(void)
 {
-	if (!cgroup_path || s->n == 0)
-		return false;
-	for (int i = 0; i < s->n; i++) {
+	char buf[4096], *list = NULL;
+	FILE *f = procutil_open("/sys/devices/system/cpu/online");
+
+	if (!f)
+		return NULL;
+	if (fgets(buf, sizeof(buf), f))
+		list = strdup(buf);
+	fclose(f);
+	return list;
+}
+
+/* How long the machine has been suspended since its boot, sec. */
+static double slept_sec(void)
+{
+	double awake = seconds(CLOCK_MONOTONIC);
+
+	return seconds(CLOCK_BOOTTIME) - awake;
+}
+
+static void watch_cpus(struct perfev_set *s, bool steady, const char *online)
+{
+	s->per_cpu = true;
+	s->steady = steady;
+	s->online = online ? strdup(online) : NULL;
+	s->slept = slept_sec();
+}
+
+void perfev_set_watch_cpus(struct perfev_set *s, bool steady)
+{
+	char *online = online_list();
+
+	watch_cpus(s, steady, online);
+	free(online);
+}
+
+static bool cpus_changed(const struct perfev_set *s)
+{
+	char *online = online_list();
+	bool other = online && s->online && strcmp(online, s->online) != 0;
+
+	free(online);
+	/* intp may be held up between the two clocks. */
+	if (other || slept_sec() - s->slept > 0.1)
+		return true;
+	/* A CPU can be back before the next sample. It takes some
+	 * milliseconds to go and to come, and the clocks of the kernel do not
+	 * run at quite the same rate. */
+	for (int i = 0; s->steady && i < s->n; i++) {
 		const struct perfev_counter *c = &s->v[i];
 
 		if (c->fd >= 0 &&
-		    (!c->tid || kill(c->tid, 0) == 0 || errno != ESRCH))
-			return false;
+		    c->stood > 0.002 + 0.002 * (c->now_at - c->base_at))
+			return true;
 	}
+	return false;
+}
 
+/* sec: the kernel brings the CPU time of a cgroup up to date at each tick. */
+#define MISSED_ENOUGH 0.02
+
+bool perfev_set_outdated(const struct perfev_set *s)
+{
 	pid_t *tids;
-	int n = procutil_read_all_cgroup_threads(cgroup_path, &tids);
+
+	if (s->per_cpu)
+		return cpus_changed(s);
+	if (!s->cgroup || s->n == 0 || s->cpu_now.missed <= MISSED_ENOUGH)
+		return false;
+	for (int i = 0; i < s->n; i++)
+		if (s->v[i].fd >= 0 && !procutil_has_ended(s->v[i].tid))
+			return false;
+
+	int n = procutil_read_all_cgroup_threads(s->cgroup, &tids);
 
 	free(tids);
 	return n > 0;
@@ -449,29 +558,17 @@ int perfev_parse_cpulist(const char *list, int *cpus, int max)
 	return n;
 }
 
-int perfev_online_cpus(int **cpus_out)
+/* The CPUs of a kernel list, or as many as there are when it is unknown. */
+static int listed_cpus(const char *online, int **cpus_out)
 {
-	if (!cpus_out)
-		return -1;
-	*cpus_out = NULL;
-
-	char buf[4096];
-	int n = -1;
-	FILE *f = fopen("/sys/devices/system/cpu/online", "r");
-
-	if (f) {
-		if (fgets(buf, sizeof(buf), f))
-			n = perfev_parse_cpulist(buf, NULL, 0);
-		fclose(f);
-	}
-
+	int n = online ? perfev_parse_cpulist(online, NULL, 0) : -1;
 	int *cpus;
 
 	if (n > 0) {
 		cpus = malloc(sizeof(int) * (size_t)n);
 		if (!cpus)
 			return -1;
-		(void)perfev_parse_cpulist(buf, cpus, n);
+		(void)perfev_parse_cpulist(online, cpus, n);
 	} else {
 		long c = sysconf(_SC_NPROCESSORS_ONLN);
 
@@ -483,6 +580,19 @@ int perfev_online_cpus(int **cpus_out)
 			cpus[i] = i;
 	}
 	*cpus_out = cpus;
+	return n;
+}
+
+int perfev_online_cpus(int **cpus_out)
+{
+	if (!cpus_out)
+		return -1;
+	*cpus_out = NULL;
+
+	char *online = online_list();
+	int n = listed_cpus(online, cpus_out);
+
+	free(online);
 	return n;
 }
 
@@ -546,19 +656,53 @@ int perfev_target_threads(const pid_t *pids, int n_pids, pid_t **tids_out)
 	return (int)kept;
 }
 
-/* When a child of the thread ends while its counter waits for a turn on the
- * PMU, the kernel leaves out how long it had been waiting, so that the counter
+/* When a child of a thread ends while its counter waits for a turn on the PMU,
+ * the kernel leaves out how long it had been waiting, so that the counter
  * seems to have had more turns than it did (perf_event_exit_event(), at least
  * from Linux 5.15 to 7.3). An event of the kernel's own never waits: this one
- * counts nothing, but has the right time. */
-static int open_clock(struct perfev_counter *c)
+ * counts nothing, but has the right time.
+ *
+ * The clocks are the first to go without when there are too many threads for
+ * the descriptors that intp may have. */
+static void open_clocks(struct perfev_set *loads, struct perfev_set *misses)
 {
-	c->clock_fd = perfev_open(PERF_TYPE_SOFTWARE, PERF_COUNT_SW_DUMMY,
-				  c->tid, -1);
-	return c->clock_fd < 0 && (errno == EMFILE || errno == ENFILE ||
-				   errno == ENOMEM)
-		       ? -1
-		       : 0;
+	struct perfev_set *own = loads ? loads : misses;
+	long max = sysconf(_SC_OPEN_MAX);
+	static bool told;
+	/* With them, llcmr and membw_est take five for each thread. */
+	int why = max > 0 && own->n > max / 8 ? EMFILE : 0;
+
+	for (int i = 0; i < own->n && !why; i++) {
+		struct perfev_counter *c = &own->v[i];
+
+		if (c->fd < 0)
+			continue;
+		c->clock_fd = perfev_open(PERF_TYPE_SOFTWARE,
+					  PERF_COUNT_SW_DUMMY, c->tid, -1);
+		if (c->clock_fd < 0 &&
+		    (errno == EMFILE || errno == ENFILE || errno == ENOMEM))
+			why = errno;
+	}
+	if (why) {
+		for (int i = 0; i < own->n; i++) {
+			perfev_close(own->v[i].clock_fd);
+			own->v[i].clock_fd = -1;
+		}
+		if (!told)
+			fprintf(stderr,
+				"intp: %s: llcmr and membw_est can be too low "
+				"when other profilers use the PMU while "
+				"processes of the target end\n",
+				why == ENOMEM ? strerror(why)
+					      : "too few file descriptors "
+						"(ulimit -n)");
+		told = true;
+	}
+	if (own == misses)
+		return;
+	misses->other_clocks = true;
+	for (int i = 0; i < own->n; i++)
+		misses->v[i].clock_fd = own->v[i].clock_fd;
 }
 
 /* A pair in each of the n places: the threads of tids or, without them, pid on
@@ -593,14 +737,13 @@ static int open_pairs(const pid_t *tids, pid_t pid, const int *cpus, int n,
 			misses->v[i].tid = tids[i];
 			if (loads)
 				loads->v[i].tid = tids[i];
-			if ((loads && open_clock(&loads->v[i]) != 0) ||
-			    open_clock(&misses->v[i]) != 0)
-				goto fail;
 		}
 		if (rc == PERFEV_LLC_ARCH)
 			family = PERFEV_LLC_ARCH;
 		opened++;
 	}
+	if (tids && opened > 0)
+		open_clocks(loads, misses);
 	if (opened > 0)
 		return family;
 fail:
@@ -613,15 +756,20 @@ fail:
 int perfev_open_cpus(pid_t pid, perfev_open_fn open_pair,
 		     struct perfev_set *loads, struct perfev_set *misses)
 {
-	int *cpus;
-	int n = perfev_online_cpus(&cpus);
+	char *online = online_list();
+	int *cpus = NULL;
+	int n = listed_cpus(online, &cpus);
+	int rc =
+		n > 0 ? open_pairs(NULL, pid, cpus, n, open_pair, loads, misses)
+		      : -1;
 
-	if (n <= 0)
-		return -1;
-
-	int rc = open_pairs(NULL, pid, cpus, n, open_pair, loads, misses);
-
+	if (rc >= 0) {
+		if (loads)
+			watch_cpus(loads, pid < 0, online);
+		watch_cpus(misses, pid < 0, online);
+	}
 	free(cpus);
+	free(online);
 	return rc;
 }
 
@@ -666,6 +814,9 @@ int perfev_open_target(const pid_t *pids, int n_pids, const char *cgroup_path,
 
 		free(later);
 		free(tids);
+		if (loads)
+			loads->cgroup = cgroup_path;
+		misses->cgroup = cgroup_path;
 		if (!born)
 			return rc;
 		if (tries == OPEN_TRIES) {

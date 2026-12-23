@@ -135,8 +135,8 @@ const char *intp_core_status_str(enum intp_core_status s);
  * sample, because the counter started over and what it had counted since
  * the last one is lost. */
 #define INTP_CORE_REBASED 1
-/* The same, because everything that the backend was opened for has ended,
- * while the cgroup of the target has something else to count. */
+/* The same, because the backend has to be opened again: what it was opened for
+ * has ended, while the target has something else to count. */
 #define INTP_CORE_REOPEN 2
 
 typedef int (*intp_core_read_fn)(struct intp_core_sample *out,
@@ -154,6 +154,7 @@ double intp_core_now(void);
 struct intp_core_base {
 	double at;    /* intp_core_now() */
 	ino_t cgroup; /* 0 for one that does not measure the target's */
+	bool closed;  /* it is to be opened (once more) at the next sample */
 };
 
 /* What a core backend and a system.portable.* one have in common. */

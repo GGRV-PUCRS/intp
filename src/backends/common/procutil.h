@@ -98,6 +98,10 @@ pid_t procutil_read_tgid(pid_t id);
  * No backend can read such a process. */
 int procutil_is_hidden(pid_t id);
 
+/* Whether the thread has ended, also when nobody has collected its exit
+ * status yet and /proc still lists it. */
+int procutil_has_ended(pid_t id);
+
 /* Read /proc/<pid>/stat utime + stime in jiffies. */
 int procutil_read_proc_stat(pid_t pid, unsigned long *utime,
 			    unsigned long *stime);
@@ -139,6 +143,10 @@ size_t procutil_ids_missing(pid_t *have, size_t n_have, const pid_t *want,
 /* Number of CPUs in a cpuset list such as "0-3,8,10-11"; -1 on a parse
  * error. */
 int procutil_count_cpulist(const char *list);
+
+/* The CPU time (us) of all tasks that are or were in a cgroup and below it.
+ * That of cgroup v1 is where the cpuacct controller is. Returns 0 or -1. */
+int procutil_cgroup_cpu_usec(const char *cgroup_path, unsigned long long *usec);
 
 /* CPUs available to a cgroup v2 path: the CPU count of its
  * cpuset.cpus.effective, or of the nearest ancestor's that has one (online

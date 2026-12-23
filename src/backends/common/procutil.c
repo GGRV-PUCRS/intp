@@ -635,6 +635,22 @@ int procutil_is_hidden(pid_t id)
 	       (kill(id, 0) == 0 || errno != ESRCH);
 }
 
+int procutil_has_ended(pid_t id)
+{
+	char path[64], buf[4096];
+
+	if (kill(id, 0) != 0 && errno == ESRCH)
+		return 1;
+	snprintf(path, sizeof(path), "/proc/%d/stat", (int)id);
+	if (procutil_read_file(path, buf, sizeof(buf)) <= 0)
+		return 0;
+
+	/* The state is after the name, which may have parentheses too. */
+	const char *p = strrchr(buf, ')');
+
+	return p && (strncmp(p, ") Z", 3) == 0 || strncmp(p, ") X", 3) == 0);
+}
+
 int procutil_read_proc_stat(pid_t pid, unsigned long *utime,
 			    unsigned long *stime)
 {
@@ -743,6 +759,35 @@ int procutil_read_proc_io(pid_t pid, unsigned long long *read_bytes,
 	return 0;
 }
 
+static int usage_from(const char *cgroup_path, const char *file,
+		      const char *format, unsigned long long *usec)
+{
+	char path[512], line[128];
+	int rc = -1;
+
+	snprintf(path, sizeof(path), "%s/%s", cgroup_path, file);
+
+	FILE *f = fopen(path, "r");
+
+	if (!f)
+		return -1;
+	while (rc != 0 && fgets(line, sizeof(line), f))
+		if (sscanf(line, format, usec) == 1)
+			rc = 0;
+	fclose(f);
+	return rc;
+}
+
+int procutil_cgroup_cpu_usec(const char *cgroup_path, unsigned long long *usec)
+{
+	if (usage_from(cgroup_path, "cpu.stat", "usage_usec %llu", usec) == 0)
+		return 0;
+	if (usage_from(cgroup_path, "cpuacct.usage", "%llu", usec) != 0)
+		return -1;
+	*usec /= 1000; /* ns */
+	return 0;
+}
+
 int procutil_count_cpulist(const char *list)
 {
 	if (!list)
@@ -798,8 +843,7 @@ double procutil_cgroup_cpu_capacity(const char *cgroup_path)
 	for (;;) {
 		/* A cgroup without this file has the CPUs of the one above. */
 		snprintf(path, sizeof(path), "%s/cpuset.cpus.effective", dir);
-		if (cpus <= 0 &&
-		    procutil_read_file(path, buf, sizeof(buf)) > 0)
+		if (cpus <= 0 && procutil_read_file(path, buf, sizeof(buf)) > 0)
 			cpus = procutil_count_cpulist(buf);
 
 		/* This bounds the CPU time of the cgroups below too:
