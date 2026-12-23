@@ -19,6 +19,10 @@
  * set. The returned fd is enabled+reset. */
 int perfev_open(uint32_t type, uint64_t config, pid_t pid, int cpu);
 
+/* Whether intp may count whatever kernel.perf_event_paranoid says: as root, or
+ * with CAP_PERFMON or CAP_SYS_ADMIN. */
+bool perfev_privileged(void);
+
 /* One reading of a counter: its events, and for how long (ns) there was
  * something to count and it did count. The kernel makes the counters take
  * turns when more of them are open than the PMU has. */

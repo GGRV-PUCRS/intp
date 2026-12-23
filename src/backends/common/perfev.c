@@ -26,6 +26,7 @@
 #include <sys/syscall.h>
 #include <sys/types.h>
 
+#include <linux/capability.h>
 #include <linux/perf_event.h>
 
 #include <ctype.h>
@@ -44,6 +45,25 @@
 #include <unistd.h>
 
 #include "procutil.h"
+
+#ifndef CAP_PERFMON
+#define CAP_PERFMON 38 /* Linux 5.8 */
+#endif
+
+bool perfev_privileged(void)
+{
+	struct __user_cap_header_struct h = {
+		.version = _LINUX_CAPABILITY_VERSION_3,
+	};
+	struct __user_cap_data_struct d[_LINUX_CAPABILITY_U32S_3] = {{0}};
+
+	if (syscall(__NR_capget, &h, d) != 0)
+		return geteuid() == 0;
+	return (d[CAP_TO_INDEX(CAP_SYS_ADMIN)].effective &
+		CAP_TO_MASK(CAP_SYS_ADMIN)) ||
+	       (d[CAP_TO_INDEX(CAP_PERFMON)].effective &
+		CAP_TO_MASK(CAP_PERFMON));
+}
 
 static long sys_perf_event_open(struct perf_event_attr *attr, pid_t pid,
 				int cpu, int group_fd, unsigned long flags)

@@ -266,7 +266,7 @@ static int imc_probe(void)
 		return -1;
 	if (!c->perf_uncore_imc)
 		return -1;
-	if (c->perf_paranoid > -1 && geteuid() != 0)
+	if (c->perf_paranoid > -1 && !perfev_privileged())
 		return -1;
 	return 0;
 }
@@ -331,7 +331,7 @@ static int amd_df_probe(void)
 		return -1;
 	if (!c->perf_amd_df)
 		return -1;
-	if (c->perf_paranoid > -1 && geteuid() != 0)
+	if (c->perf_paranoid > -1 && !perfev_privileged())
 		return -1;
 	return 0;
 }
@@ -353,7 +353,7 @@ static int arm_cmn_probe(void)
 		return -1;
 	if (!c->perf_arm_cmn)
 		return -1;
-	if (c->perf_paranoid > -1 && geteuid() != 0)
+	if (c->perf_paranoid > -1 && !perfev_privileged())
 		return -1;
 	return 0;
 }

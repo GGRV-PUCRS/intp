@@ -104,9 +104,7 @@ static int hwcache_probe(void)
 	const struct intp_core_target *t = intp_core_target_get();
 	int needs_sys = t->n_pids == 0 && !t->cgroup_path;
 
-	if (needs_sys && c->perf_paranoid > 0 && geteuid() != 0)
-		return -1;
-	if (!needs_sys && c->perf_paranoid > 1 && geteuid() != 0)
+	if (c->perf_paranoid > (needs_sys ? 0 : 1) && !perfev_privileged())
 		return -1;
 	return 0;
 }
@@ -272,7 +270,7 @@ static int cgroup_probe(void)
 		return -1;
 	/* cgroup-scope monitoring observes other tasks -> system-wide
 	 * privilege. */
-	if (c->perf_paranoid > 0 && geteuid() != 0)
+	if (c->perf_paranoid > 0 && !perfev_privileged())
 		return -1;
 
 	int fd = open(t->cgroup_path, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
@@ -311,7 +309,7 @@ static const struct intp_core_backend b_cgroup = {
 	.model = "miss_per_reference",
 	.scope = "cgroup",
 	.requires = "requires a cgroup target, PMU-backed perf, and "
-		    "perf_event_paranoid <= 0 (or root)",
+		    "perf_event_paranoid <= 0 (or root, or CAP_PERFMON)",
 	.priority = INTP_PRIORITY_MEDIUM,
 	.lineage = INTP_LINEAGE_STABLE | INTP_LINEAGE_EBPF,
 	.probe = cgroup_probe,
@@ -326,7 +324,7 @@ static const struct intp_core_backend b_hwcache = {
 	.description = "perf_event_open PERF_TYPE_HW_CACHE LL access/miss",
 	.model = "miss_per_reference",
 	.requires = "requires PMU-backed perf within perf_event_paranoid "
-		    "limits (or root)",
+		    "limits (or root, or CAP_PERFMON)",
 	.priority = INTP_PRIORITY_LOW,
 	.lineage = INTP_LINEAGE_STABLE | INTP_LINEAGE_EBPF,
 	.probe = hwcache_probe,

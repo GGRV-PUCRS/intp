@@ -1146,9 +1146,7 @@ static int mb_perf_ok(int need_sys)
 
 	if (!c->perf_usable)
 		return -1;
-	if (need_sys && c->perf_paranoid > 0 && geteuid() != 0)
-		return -1;
-	if (!need_sys && c->perf_paranoid > 1 && geteuid() != 0)
+	if (c->perf_paranoid > (need_sys ? 0 : 1) && !perfev_privileged())
 		return -1;
 	return 0;
 }
