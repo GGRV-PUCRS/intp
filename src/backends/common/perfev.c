@@ -493,6 +493,7 @@ int perfev_target_threads(const pid_t *pids, int n_pids, pid_t **tids_out)
 			tids[kept++] = tids[i];
 	if (kept == 0) {
 		free(tids);
+		errno = ESRCH;
 		return -1;
 	}
 	*tids_out = tids;

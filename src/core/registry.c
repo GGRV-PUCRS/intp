@@ -285,17 +285,25 @@ static bool probe_candidate(struct intp_core_selection *sel, int i)
 	return false;
 }
 
+const char *intp_core_init_error(int err, char *out)
+{
+	snprintf(out, INTP_CORE_INIT_ERROR_LEN, "init failed%s%s",
+		 err ? ": " : "", err ? strerror(err) : "");
+	return out;
+}
+
 /* Bind candidate i, whose probe passed. */
 static bool init_candidate(struct intp_core_selection *sel, int i)
 {
 	const struct intp_core_backend *b = sel->candidates[i];
 
+	errno = 0;
 	if (!b->init || b->init() == 0) {
 		sel->rejected[i] = NULL;
 		sel->active = b;
 		return true;
 	}
-	sel->rejected[i] = "init failed";
+	sel->rejected[i] = intp_core_init_error(errno, sel->init_error[i]);
 	if (b->cleanup)
 		b->cleanup();
 	return false;
@@ -422,8 +430,13 @@ static bool init_forced(struct intp_core_selection *sel)
 		return false;
 	while (sel->candidates[forced] != sel->forced)
 		forced++;
-	if (!init_candidate(sel, forced))
+	if (!init_candidate(sel, forced)) {
+		fprintf(stderr,
+			"intp: --force-backend %s:%s failed (%s); keeping the "
+			"selected backend\n",
+			sel->metric, sel->forced->id, sel->rejected[forced]);
 		return false;
+	}
 	for (int i = 0; i < sel->n_candidates; i++)
 		if (i != forced &&
 		    (!sel->rejected[i] || sel->rejected[i] == LOWER_PRIORITY))

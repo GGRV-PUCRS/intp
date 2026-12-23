@@ -292,6 +292,13 @@ static int sysfs_ifaces(const char *only, struct netp_ifaces *l)
 	return rc;
 }
 
+/* A backend cannot start with an empty list. */
+static int no_iface(const struct netp_ifaces *l)
+{
+	errno = ENODEV;
+	return l->n == 0;
+}
+
 static int sysfs_probe(void)
 {
 	DIR *d = vm_target() ? NULL : procutil_opendir("/sys/class/net/");
@@ -314,7 +321,8 @@ static int sysfs_init(void)
 	sf.nic_speed_bps = netp_resolve_speed(host_iface(t), &sf.assumed_speed);
 
 	netp_ifaces_free(&sf.prev);
-	if (sysfs_ifaces(sf.iface_override, &sf.prev) != 0 || sf.prev.n == 0)
+	if (sysfs_ifaces(sf.iface_override, &sf.prev) != 0 ||
+	    no_iface(&sf.prev))
 		return -1;
 	sf.valid = 1;
 	return 0;
@@ -392,7 +400,8 @@ static int procfs_init(void)
 	pf.nic_speed_bps = netp_resolve_speed(host_iface(t), &pf.assumed_speed);
 
 	netp_ifaces_free(&pf.prev);
-	if (procfs_ifaces(pf.iface_override, &pf.prev) != 0 || pf.prev.n == 0)
+	if (procfs_ifaces(pf.iface_override, &pf.prev) != 0 ||
+	    no_iface(&pf.prev))
 		return -1;
 	pf.valid = 1;
 	return 0;
@@ -545,11 +554,11 @@ static int cgroup_init(void)
 	if (!t || t->n_pids <= 0)
 		return -1;
 	cgroup_cleanup();
+	if (cgroup_ifaces(&cg.prev) != 0)
+		return -1;
 	/* Normalize by the HOST physical NIC (the shared resource), not the
 	 * container's veth -- a veth has no meaningful line rate. */
 	cg.nic_speed_bps = netp_resolve_speed(host_iface(t), &cg.assumed_speed);
-	if (cgroup_ifaces(&cg.prev) != 0)
-		return -1;
 	cg.valid = 1;
 	return 0;
 }
@@ -629,7 +638,7 @@ static int tap_init(void)
 	 * tap. */
 	tp.nic_speed_bps = netp_resolve_speed(host_iface(t), &tp.assumed_speed);
 	netp_ifaces_free(&tp.prev);
-	if (procfs_ifaces(tp.tap, &tp.prev) != 0 || tp.prev.n == 0)
+	if (procfs_ifaces(tp.tap, &tp.prev) != 0 || no_iface(&tp.prev))
 		return -1;
 	tp.valid = 1;
 	return 0;

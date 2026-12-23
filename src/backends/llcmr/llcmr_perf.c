@@ -232,8 +232,10 @@ static int raw_init(void)
 	for (size_t i = 0; i < sizeof(raw_table) / sizeof(raw_table[0]); i++)
 		if (raw_table[i].vendor == c->vendor)
 			raw_codes = &raw_table[i];
-	if (!raw_codes)
+	if (!raw_codes) {
+		errno = EOPNOTSUPP;
 		return -1;
+	}
 	return start_target("perf_raw", raw_open);
 }
 

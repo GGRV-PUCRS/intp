@@ -137,6 +137,19 @@ if [ "$counters" -ne 0 ]; then
     echo "FAIL: $counters cache counters open for a PID target, read by nobody"
     exit 1
 fi
+
+# A group of programs that cannot attach says why. Those of a cgroup need
+# CAP_NET_ADMIN.
+caps=-sys_admin,-net_admin
+schema="$(setpriv --bounding-set="$caps" --inh-caps="$caps" "$BIN" \
+    -c "/sys/fs/cgroup$(sed -n 's/^0:://p' /proc/self/cgroup)" \
+    --print-schema 2>/dev/null || true)"
+if ! echo "$schema" | grep -q 'init failed: Operation not permitted'; then
+    echo "FAIL: no reason for the programs that did not attach (schema follows)"
+    echo "$schema"
+    exit 1
+fi
+
 unread="no unread cache counters"
 [ "$listed" -gt 0 ] || unread="unread cache counters not checked (none listed for the whole host)"
 

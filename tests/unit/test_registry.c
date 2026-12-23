@@ -20,14 +20,18 @@
 
 static int fake_hi_probe_rc;
 static int fake_hi_init_rc;
+static int fake_hi_errno;
 
 static int fake_hi_probe(void)
 {
+	errno = EINVAL; /* what a probe leaves says nothing of the init */
 	return fake_hi_probe_rc;
 }
 
 static int fake_hi_init(void)
 {
+	if (fake_hi_errno)
+		errno = fake_hi_errno;
 	return fake_hi_init_rc;
 }
 
@@ -312,6 +316,14 @@ int main(void)
 	INTP_EXPECT_STREQ(reason(ctx, "netp", "fake_hi"), "init failed");
 	INTP_EXPECT_STREQ(reason(ctx, "netp", "fake_lo"), "");
 	intp_close(ctx);
+
+	/* --- and the reason has what the init left in errno --- */
+	fake_hi_errno = EACCES;
+	INTP_EXPECT_EQ(intp_open(&OPTS_EBPF_OFF, &ctx), 0);
+	INTP_EXPECT_STREQ(reason(ctx, "netp", "fake_hi"),
+			  "init failed: Permission denied");
+	intp_close(ctx);
+	fake_hi_errno = 0;
 	fake_hi_init_rc = 0;
 
 	/* --- operator disable skips a backend (bare id form) --- */

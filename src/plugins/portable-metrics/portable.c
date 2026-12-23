@@ -298,6 +298,8 @@ static int tidacc_scan(struct tidacc *a, tid_reader_fn rd,
 	int n = collect_target_tids(tid_buf, (int)PORTABLE_MAX_TIDS,
 				    &a->capped);
 
+	if (n == 0)
+		errno = ESRCH;
 	if (n <= 0)
 		return -1;
 	memset(a->cur, 0, TIDMAP_SLOTS * sizeof(struct tid_ent));
@@ -326,8 +328,10 @@ static int tidacc_scan(struct tidacc *a, tid_reader_fn rd,
 		else if (v >= p->val)
 			sum += v - p->val;
 	}
-	if (!any)
+	if (!any) {
+		errno = ESRCH;
 		return -1;
+	}
 
 	struct tid_ent *tmp = a->prev;
 
@@ -1552,6 +1556,7 @@ bool intp_portable_disabled(size_t i)
 static int portable_bind_forced(struct portable_metric *m)
 {
 	struct portable_backend *b = m->forced;
+	char why[INTP_CORE_INIT_ERROR_LEN];
 
 	if (!b->probe || b->probe() != 0 || !b->init) {
 		fprintf(stderr,
@@ -1560,13 +1565,15 @@ static int portable_bind_forced(struct portable_metric *m)
 			m->metric_name, b->backend_id);
 		return -1;
 	}
+	errno = 0;
 	if (b->init() != 0) {
+		fprintf(stderr,
+			"intp: --force-backend %s:%s failed (%s); keeping the "
+			"selected backend\n",
+			m->metric_name, b->backend_id,
+			intp_core_init_error(errno, why));
 		if (b->cleanup)
 			b->cleanup();
-		fprintf(stderr,
-			"intp: --force-backend %s:%s failed (init failed); "
-			"keeping the selected backend\n",
-			m->metric_name, b->backend_id);
 		return -1;
 	}
 	m->active = b;

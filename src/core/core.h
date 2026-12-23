@@ -44,8 +44,9 @@
 #include <stdint.h>
 #include <time.h>
 
-#define INTP_CORE_MAX_PIDS     4096
-#define INTP_CORE_MAX_BACKENDS 8 /* per metric, after sort */
+#define INTP_CORE_MAX_PIDS	 4096
+#define INTP_CORE_MAX_BACKENDS	 8 /* per metric, after sort */
+#define INTP_CORE_INIT_ERROR_LEN 80
 
 /* Size of the portable-metrics provider set (ADR-0009). Must equal
  * intp_portable_count(); checked with a static assert in portable.c. */
@@ -237,6 +238,8 @@ struct intp_core_backend {
 	 * ignore it. NULL = never defers. */
 	const char *(*defer)(void);
 	int (*probe)(void);
+	/* 0, or -1 with the reason in errno. The caller sets errno to 0
+	 * before: where nothing says why, it stays 0. */
 	int (*init)(void);
 	intp_core_read_fn read;
 	void (*cleanup)(void);
@@ -272,8 +275,9 @@ struct intp_core_selection {
 	const char *metric;    /* short name */
 	const char *full_name; /* system.interference.* */
 	const struct intp_core_backend *candidates[INTP_CORE_MAX_BACKENDS];
-	/* Why candidates[i] is not the one in use (static string), or NULL. */
+	/* Why candidates[i] is not the one in use, or NULL. */
 	const char *rejected[INTP_CORE_MAX_BACKENDS];
+	char init_error[INTP_CORE_MAX_BACKENDS][INTP_CORE_INIT_ERROR_LEN];
 	int n_candidates;
 	const struct intp_core_backend *active; /* NULL = unavailable */
 	const struct intp_core_backend *forced; /* by operator, or NULL */
@@ -419,6 +423,9 @@ int intp_core_disable_metric(struct intp_ctx *ctx, const char *metric);
 /* Whether `name`, "id" or "metric:id", stands for this backend. */
 bool intp_core_names_backend(const char *name, const char *metric,
 			     const char *id);
+/* Write "init failed", and what the init() of a backend left in errno, to
+ * `out`, which has INTP_CORE_INIT_ERROR_LEN bytes. Returns `out`. */
+const char *intp_core_init_error(int err, char *out);
 
 /* Frozen short-name order: netp nets blk mbw llcmr llcocc cpu. */
 extern const char *const intp_core_metric_short_names[INTP_CORE_METRICS_COUNT];

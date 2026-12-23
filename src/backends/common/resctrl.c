@@ -221,7 +221,7 @@ int resctrl_assign_pids(const char *name, const pid_t *pids, size_t n_pids)
 		}
 	}
 
-	int accepted = 0, refused = 0;
+	int accepted = 0, refused = 0; /* errno of a refusal */
 
 	for (size_t i = 0; i < all.n; i++) {
 		char taskdir[64];
@@ -234,7 +234,8 @@ int resctrl_assign_pids(const char *name, const pid_t *pids, size_t n_pids)
 
 		if (!td) {
 			/* Both mean that it ended. */
-			refused += errno != ENOENT && errno != ESRCH;
+			if (errno != ENOENT && errno != ESRCH)
+				refused = errno;
 			continue;
 		}
 		while ((e = readdir(td)) != NULL) {
@@ -242,12 +243,16 @@ int resctrl_assign_pids(const char *name, const pid_t *pids, size_t n_pids)
 			int rc = tid > 0 ? write_task(tasks, tid) : 0;
 
 			accepted += rc > 0;
-			refused += rc < 0;
+			if (rc < 0)
+				refused = errno;
 		}
 		closedir(td);
 	}
 	free(all.v);
-	return accepted > 0 && !refused ? 0 : -1;
+	if (accepted > 0 && !refused)
+		return 0;
+	errno = refused ? refused : ESRCH;
+	return -1;
 }
 
 /* Every domain, or none: the kernel writes "Unavailable" or "Error" in the
@@ -281,6 +286,8 @@ static long sum_counter(const char *name, const char *file)
 			sum += v;
 			n++;
 		} else {
+			if (f)
+				errno = ENODATA;
 			n = -1;
 		}
 		if (f)
@@ -453,9 +460,12 @@ int resctrl_rescan_cgroup(const char *name, const char *cgroup_path,
 		size_t n = procutil_ids_missing(have, h, want, w, diff, w);
 
 		/* 0 is a thread of another PID namespace. */
-		for (size_t i = 0; i < n; i++)
-			refused +=
-				diff[i] <= 0 || write_task(tasks, diff[i]) < 0;
+		for (size_t i = 0; i < n; i++) {
+			if (diff[i] <= 0)
+				refused = ESRCH;
+			else if (write_task(tasks, diff[i]) < 0)
+				refused = errno;
+		}
 		n = procutil_ids_missing(want, w, have, h, diff, h);
 		for (size_t i = 0; i < n; i++)
 			write_task(RESCTRL_ROOT "/tasks", diff[i]);
@@ -466,6 +476,8 @@ int resctrl_rescan_cgroup(const char *name, const char *cgroup_path,
 	free(diff);
 	free(want);
 	free(have);
+	if (refused)
+		errno = refused;
 	return rc;
 }
 
@@ -498,8 +510,10 @@ int resctrl_target_group_acquire(const pid_t *pids, size_t n_pids,
 		 * then respect the 75 % RMID budget (fall through to a
 		 * non-resctrl backend when over). */
 		resctrl_reap_stale(RDT_GROUP_PREFIX);
-		if (!resctrl_rmid_budget_ok())
+		if (!resctrl_rmid_budget_ok()) {
+			errno = ENOSPC;
 			return -1;
+		}
 		snprintf(g_tgt.name, sizeof(g_tgt.name), "%s_%d",
 			 RDT_GROUP_PREFIX, (int)getpid());
 		if (resctrl_create_mongroup(g_tgt.name) != 0)

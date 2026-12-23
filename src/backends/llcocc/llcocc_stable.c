@@ -19,6 +19,7 @@
  * receive a non-NaN value when at least perf is available.
  */
 
+#include <errno.h>
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -145,7 +146,10 @@ static int proxy_init(void)
 	 * order), so refuse here rather than let --print-schema claim a
 	 * proxy with no source; the metric then reads unavailable, which is
 	 * what the samples show anyway. */
-	return intp_llcmr_event_family() ? 0 : -1;
+	if (intp_llcmr_event_family())
+		return 0;
+	errno = ENODATA;
+	return -1;
 }
 
 /* Repeats the llcmr value read earlier in the same sample (llcmr comes

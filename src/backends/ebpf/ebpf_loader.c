@@ -40,6 +40,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <unistd.h>
 
 #include "../../core/core.h"
@@ -232,7 +233,7 @@ static int open_cache_counters(struct bpf_program *prog,
 		}
 	}
 
-	int rc = 0;
+	int err = 0;
 
 	for (int i = 0; i < n_cpus; i++) {
 		int cpu = cpus[i];
@@ -241,12 +242,12 @@ static int open_cache_counters(struct bpf_program *prog,
 		if (fd < 0) {
 			if (errno == ENODEV)
 				continue; /* offline since the list was read */
+			err = errno;
 			if (verbose)
 				fprintf(stderr,
 					"warn: perf_event_open on cpu %d "
 					"failed: %s\n",
-					cpu, strerror(errno));
-			rc = -1;
+					cpu, strerror(err));
 			break;
 		}
 
@@ -254,19 +255,22 @@ static int open_cache_counters(struct bpf_program *prog,
 			bpf_program__attach_perf_event(prog, fd);
 
 		if (!link) {
+			err = errno;
 			if (verbose)
 				fprintf(stderr,
 					"warn: attach perf_event on cpu %d "
 					"failed: %s\n",
-					cpu, strerror(errno));
+					cpu, strerror(err));
 			close(fd);
-			rc = -1;
 			break;
 		}
 		out->links[out->n++] = link;
 	}
 	free(cpus);
-	return rc == 0 && out->n > 0 ? 0 : -1;
+	if (!err && out->n > 0)
+		return 0;
+	errno = err ? err : ENODEV;
+	return -1;
 }
 
 static void close_cache_counters(perf_attach_t *p)
@@ -343,13 +347,15 @@ static void counters_diff(const struct intp_counters *cur,
 
 static struct {
 	int refcnt;
-	int failed; /* first acquire failed; fail fast afterwards */
+	int failed; /* errno of the first acquire, if it failed: fail fast
+		     * afterwards */
 
 	struct intp_agg_bpf *skel;
 	struct intp_config cfg;
 	int have_cgroup;
 	int vm_mode;
 	unsigned int attached; /* INTP_EBPF_* bitmask */
+	int why[8];	       /* errno of each group that is not attached */
 	int llc_tried;	       /* intp_ebpf_open_llc() ran */
 
 	int cgroup_fd;
@@ -443,6 +449,18 @@ static int attach_prog(struct bpf_program *prog)
 	return 0;
 }
 
+#define ATTACH(prog) (attach_prog(st.skel->progs.prog) == 0)
+
+/* Note that the programs of a group are attached, or that one of them just
+ * failed. */
+static void set_group(int bit, int ok)
+{
+	if (ok)
+		st.attached |= (unsigned int)bit;
+	else
+		st.why[ffs(bit) - 1] = errno;
+}
+
 static void teardown(void)
 {
 	close_cache_counters(&st.perf_refs);
@@ -503,8 +521,10 @@ int intp_ebpf_acquire(void)
 		st.refcnt++;
 		return 0;
 	}
-	if (st.failed)
-		return -1; /* cached first failure: fail fast */
+	if (st.failed) { /* cached first failure: fail fast */
+		errno = st.failed;
+		return -1;
+	}
 
 	/* With a skeleton, the cgroup of the target is another one with the
 	 * same path. The core opens every shim again, and the first of them
@@ -561,32 +581,24 @@ int intp_ebpf_acquire(void)
 	 * (ADR-0013) and get their own bits. blk needs insert, requeue
 	 * and merge besides issue/complete: they carry the submitter
 	 * stamp and keep rq_start from leaking (ADR-0015). */
-	if (attach_prog(st.skel->progs.tp_net_dev_xmit) == 0 &&
-	    attach_prog(st.skel->progs.tp_netif_receive_skb) == 0)
-		st.attached |= INTP_EBPF_NETP_DEV;
-	if (attach_prog(st.skel->progs.tp_softirq_entry) == 0 &&
-	    attach_prog(st.skel->progs.tp_softirq_exit) == 0)
-		st.attached |= INTP_EBPF_NETS;
-	if (attach_prog(st.skel->progs.tp_block_rq_issue) == 0 &&
-	    attach_prog(st.skel->progs.tp_block_rq_complete) == 0 &&
-	    attach_prog(st.skel->progs.tp_block_rq_insert) == 0 &&
-	    attach_prog(st.skel->progs.tp_block_rq_requeue) == 0 &&
-	    attach_prog(st.skel->progs.tp_block_rq_merge) == 0)
-		st.attached |= INTP_EBPF_BLK;
-	if (attach_prog(st.skel->progs.tp_cpu_runtime) == 0)
-		st.attached |= INTP_EBPF_CPU;
-	{
-		/* tp_schedlat counts psp and idle_preempt on its own;
-		 * schedlat also needs the wakeup stamps. */
-		int wk = attach_prog(st.skel->progs.tp_sched_wakeup) == 0;
-		int wkn = attach_prog(st.skel->progs.tp_sched_wakeup_new) == 0;
-		int sl = attach_prog(st.skel->progs.tp_schedlat) == 0;
+	set_group(INTP_EBPF_NETP_DEV,
+		  ATTACH(tp_net_dev_xmit) && ATTACH(tp_netif_receive_skb));
+	set_group(INTP_EBPF_NETS,
+		  ATTACH(tp_softirq_entry) && ATTACH(tp_softirq_exit));
+	set_group(INTP_EBPF_BLK, ATTACH(tp_block_rq_issue) &&
+					 ATTACH(tp_block_rq_complete) &&
+					 ATTACH(tp_block_rq_insert) &&
+					 ATTACH(tp_block_rq_requeue) &&
+					 ATTACH(tp_block_rq_merge));
+	set_group(INTP_EBPF_CPU, ATTACH(tp_cpu_runtime));
 
-		if (sl)
-			st.attached |= INTP_EBPF_REGIME;
-		if (sl && wk && wkn)
-			st.attached |= INTP_EBPF_SCHEDLAT;
-	}
+	/* tp_schedlat counts psp and idle_preempt on its own; schedlat also
+	 * needs the wakeup stamps. */
+	int regime = ATTACH(tp_schedlat);
+
+	set_group(INTP_EBPF_REGIME, regime);
+	set_group(INTP_EBPF_SCHEDLAT, regime && ATTACH(tp_sched_wakeup) &&
+					      ATTACH(tp_sched_wakeup_new));
 
 	/* ------- cgroup_skb ingress+egress on the target cgroup fd -------
 	 * Canonical per-cgroup netp (v3.3 C1). Only in container mode
@@ -595,14 +607,15 @@ int intp_ebpf_acquire(void)
 	 * System-wide: skipped — unattached, not fatal. */
 	if (st.have_cgroup) {
 		st.cgroup_fd = open(t->cgroup_path, O_RDONLY | O_DIRECTORY);
-		if (st.cgroup_fd >= 0 && !st.vm_mode) {
+		if (st.vm_mode)
+			errno = EOPNOTSUPP;
+		else if (st.cgroup_fd >= 0)
 			st.skb_egress_link = bpf_program__attach_cgroup(
 				st.skel->progs.cg_skb_egress, st.cgroup_fd);
+		if (st.skb_egress_link)
 			st.skb_ingress_link = bpf_program__attach_cgroup(
 				st.skel->progs.cg_skb_ingress, st.cgroup_fd);
-			if (st.skb_egress_link && st.skb_ingress_link)
-				st.attached |= INTP_EBPF_NETP_CG;
-		}
+		set_group(INTP_EBPF_NETP_CG, st.skb_ingress_link != NULL);
 	}
 
 	if (prime_baseline() != 0)
@@ -612,8 +625,9 @@ int intp_ebpf_acquire(void)
 	return 0;
 
 fail:
+	st.failed = errno ? errno : EIO;
 	teardown();
-	st.failed = 1;
+	errno = st.failed;
 	return -1;
 }
 
@@ -630,23 +644,23 @@ int intp_ebpf_open_llc(void)
 	int perf_cgroup_fd =
 		(st.have_cgroup && st.cgroup_fd >= 0) ? st.cgroup_fd : -1;
 	int verbose = intp_core_log_level() > 0;
-	int refs_ok = open_cache_counters(st.skel->progs.perf_llc_refs,
-					  PERF_COUNT_HW_CACHE_RESULT_ACCESS,
-					  &st.perf_refs, perf_cgroup_fd,
-					  verbose) == 0;
-	int miss_ok = open_cache_counters(st.skel->progs.perf_llc_misses,
-					  PERF_COUNT_HW_CACHE_RESULT_MISS,
-					  &st.perf_miss, perf_cgroup_fd,
-					  verbose) == 0;
 
-	if (!refs_ok || !miss_ok) {
-		/* miss ratio needs BOTH counters; a half-open pair would
-		 * read a fake 0 or 100. */
+	/* miss ratio needs BOTH counters; a half-open pair would read a fake 0
+	 * or 100. */
+	set_group(INTP_EBPF_LLC,
+		  open_cache_counters(st.skel->progs.perf_llc_refs,
+				      PERF_COUNT_HW_CACHE_RESULT_ACCESS,
+				      &st.perf_refs, perf_cgroup_fd,
+				      verbose) == 0 &&
+			  open_cache_counters(st.skel->progs.perf_llc_misses,
+					      PERF_COUNT_HW_CACHE_RESULT_MISS,
+					      &st.perf_miss, perf_cgroup_fd,
+					      verbose) == 0);
+	if (!(st.attached & INTP_EBPF_LLC)) {
 		close_cache_counters(&st.perf_refs);
 		close_cache_counters(&st.perf_miss);
-		return 0;
+		return intp_ebpf_program_ok(INTP_EBPF_LLC);
 	}
-	st.attached |= INTP_EBPF_LLC;
 	/* The references started counting before the misses. Start the
 	 * first interval after both, unless a sample was already taken. */
 	if (st.tick == intp_core_tick())
@@ -656,17 +670,24 @@ int intp_ebpf_open_llc(void)
 
 void intp_ebpf_release(void)
 {
+	int err = errno; /* why a shim that releases could not start */
+
 	if (st.refcnt <= 0)
 		return;
 	if (--st.refcnt > 0)
 		return;
 	teardown();
+	errno = err;
 }
 
 int intp_ebpf_program_ok(int bit)
 {
-	return st.refcnt > 0 &&
-	       (st.attached & (unsigned int)bit) == (unsigned int)bit;
+	int missing = bit & ~(int)st.attached;
+
+	if (st.refcnt > 0 && !missing)
+		return 1;
+	errno = missing ? st.why[ffs(missing) - 1] : 0;
+	return 0;
 }
 
 int intp_ebpf_have_cgroup(void)

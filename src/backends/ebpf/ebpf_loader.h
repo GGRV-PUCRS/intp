@@ -36,12 +36,12 @@ enum intp_ebpf_prog_bit {
 /* First acquire: open/load/attach the skeleton, resolve the cgroup
  * target, push struct intp_config, prime the snapshot baseline. The
  * cache counters are left out; see intp_ebpf_open_llc().
- * Subsequent acquires bump the refcount. Returns 0 on success. A
- * failed first acquire is cached: later acquires fail fast. */
+ * Subsequent acquires bump the refcount. Returns 0, or -1 with errno
+ * set. A failed first acquire is cached: later acquires fail fast. */
 int intp_ebpf_acquire(void);
 
 /* Open the perf_event cache counters, once, for a shim that reads them.
- * Returns 1 if both are open (INTP_EBPF_LLC). They take two PMU counters
+ * Returns as intp_ebpf_program_ok(INTP_EBPF_LLC). They take two PMU counters
  * on every CPU. When llcmr comes from another backend, as for a PID
  * target or in a guest, that backend and membw_est need them: with a PID
  * target on a CPU that counts four such events, membw_est read 34 % low
@@ -52,7 +52,8 @@ int intp_ebpf_open_llc(void);
  * after a successful acquire (shims guard with their own flag). */
 void intp_ebpf_release(void);
 
-/* 1 if every program in the group attached (bit = INTP_EBPF_*). */
+/* 1 if every program in the group attached (bit = INTP_EBPF_*), else 0
+ * with the reason in errno. */
 int intp_ebpf_program_ok(int bit);
 
 /* 1 when the loader resolved a cgroup target (shims pick the d_cg /
