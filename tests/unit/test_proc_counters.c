@@ -707,6 +707,150 @@ static void test_blk_cgroup(void)
 	put(io_stat, "8:0 rbytes=170 wbytes=0 rios=2 wios=1\n");
 	EXPECT_SAMPLE(b, 1, REBASED);
 	b->cleanup();
+
+	/* A volume on an encrypted one on a partition of a disk, and an array
+	 * of two disks: the kernel adds the bytes to every line. */
+	put("/sys/dev/block/253:1/slaves/dm-0/dev", "253:0\n");
+	put("/sys/dev/block/253:0/slaves/sda3/partition", "3\n");
+	put("/sys/dev/block/253:0/slaves/dev", "8:0\n");
+	put("/sys/dev/block/9:0/slaves/sdb/dev", "8:16\n");
+	put("/sys/dev/block/9:0/slaves/sdc/dev", "8:32\n");
+	put(io_stat, "8:0 rbytes=1000 wbytes=0\n9:0 rbytes=0 wbytes=70\n");
+	INTP_EXPECT_EQ(b->init(), 0);
+	put(io_stat, "8:0 rbytes=1100 wbytes=20\n9:0 rbytes=0 wbytes=70\n"
+		     "253:0 rbytes=100 wbytes=0\n253:1 rbytes=100 wbytes=0\n");
+	EXPECT_SAMPLE(b, 1, 12);
+	put(io_stat, "8:0 rbytes=1100 wbytes=20\n9:0 rbytes=0 wbytes=120\n"
+		     "253:0 rbytes=100 wbytes=0\n253:1 rbytes=100 wbytes=0\n"
+		     "8:16 rbytes=0 wbytes=50\n8:32 rbytes=0 wbytes=50\n");
+	EXPECT_SAMPLE(b, 1, 5);
+	b->cleanup();
+
+	/* The disk that holds the file of a loop device shows all or a part of
+	 * its bytes. Memory is not a disk. */
+	put("/sys/dev/block/251:0/mm_stat", "0\n");
+	put(io_stat, "8:0 rbytes=0 wbytes=0\n");
+	INTP_EXPECT_EQ(b->init(), 0);
+	put(io_stat, "7:0 rbytes=60 wbytes=0\n8:0 rbytes=70 wbytes=0\n");
+	EXPECT_SAMPLE(b, 1, 7);
+	put(io_stat, "7:0 rbytes=60 wbytes=50\n8:0 rbytes=70 wbytes=10\n"
+		     "251:0 rbytes=0 wbytes=900\n1:0 rbytes=900 wbytes=0\n");
+	EXPECT_SAMPLE(b, 1, 5);
+	put("/sys/dev/block/253:2/slaves/loop0/dev", "7:0\n");
+	put("/sys/dev/block/253:3/slaves/dm-2/dev", "253:2\n");
+	put(io_stat, "7:0 rbytes=160 wbytes=50\n8:0 rbytes=170 wbytes=10\n"
+		     "253:2 rbytes=100 wbytes=0\n253:3 rbytes=100 wbytes=0\n"
+		     "251:0 rbytes=0 wbytes=900\n1:0 rbytes=900 wbytes=0\n");
+	EXPECT_SAMPLE(b, 1, 10);
+	b->cleanup();
+	target.cgroup_path = NULL;
+	target.disk_bw_max_bps_override = 0;
+	intp_core_target_set(&target);
+}
+
+/* Partition 1 of a disk is below a volume. */
+static void put_part(const char *volume, const char *disk, const char *dev)
+{
+	char p[64], to[64];
+
+	snprintf(p, sizeof(p), "/sys/devices/%s/dev", disk);
+	put(p, "%s\n", dev);
+	snprintf(p, sizeof(p), "/sys/devices/%s/%s1/partition", disk, disk);
+	put(p, "1\n");
+	snprintf(p, sizeof(p), "/sys/dev/block/%s/slaves/.x", volume);
+	put(p, "%s", "");
+	snprintf(p, sizeof(p), "/sys/dev/block/%s/slaves/%s1", volume, disk);
+	snprintf(to, sizeof(to), "../../../../devices/%s/%s1", disk, disk);
+	INTP_EXPECT(symlink(to, in_root(p)) == 0);
+}
+
+/* The disks that an array has in use, and one that is not. */
+static void put_members(int n)
+{
+	char p[64];
+
+	for (int i = 0; i < 4; i++) {
+		snprintf(p, sizeof(p), "/sys/dev/block/9:1/md/dev-sd%c1/slot",
+			 'w' + i);
+		if (i < n)
+			put(p, "%d\n", i);
+		else if (i == n)
+			put(p, "none\n");
+	}
+}
+
+/* A cgroup reads and writes 120 bytes on a volume that has partitions of two
+ * disks, and 30 on another partition of the first one. */
+static void test_blk_cgroup_parts(void)
+{
+	const struct intp_core_backend *b = backend("blk", "cgroup");
+	static const char io_stat[] = "/sys/fs/cgroup/x/io.stat";
+	static const char both[] = "[writethrough] writeback none";
+	static const char one[] = "writethrough [writeback] none";
+	static const struct {
+		const char *level, *cache; /* of an array, or of bcache */
+		int members, raid_disks;
+		const char *degraded, *reshape;
+		int r[2], w[2]; /* what is in the lines of the disks */
+	} kinds[] = {
+		{"raid0", NULL, 2, 2, "0", "none", {60, 60}, {60, 60}},
+		{"linear", NULL, 2, 2, "0", "none", {120, 0}, {0, 120}},
+		{"raid1", NULL, 2, 2, "0", "none", {60, 60}, {120, 120}},
+		{"raid1", NULL, 1, 2, "1", "none", {120, 0}, {120, 0}},
+		{"raid5", NULL, 3, 3, "0", "none", {50, 70}, {0, 0}},
+		{"raid5", NULL, 2, 3, "1", "none", {0, 0}, {0, 0}},
+		{"raid6", NULL, 4, 4, "0", "512", {0, 0}, {0, 0}},
+		{"raid10", NULL, 3, 3, "0", "none", {60, 60}, {80, 160}},
+		{"raid10", NULL, 2, 3, "1", "none", {60, 60}, {80, 80}},
+		{NULL, NULL, 0, 0, NULL, NULL, {60, 60}, {10, 110}}, /* LVM */
+		{NULL, both, 0, 0, NULL, NULL, {20, 100}, {120, 120}},
+		{NULL, one, 0, 0, NULL, NULL, {20, 100}, {120, 0}},
+	};
+
+	target.cgroup_path = "/sys/fs/cgroup/x";
+	target.disk_bw_max_bps_override = 1000;
+	intp_core_target_set(&target);
+	put_part("9:1", "sdx", "8:16");
+	put_part("9:1", "sdy", "8:32");
+	for (size_t i = 0; i < sizeof(kinds) / sizeof(kinds[0]); i++) {
+		if (kinds[i].level) {
+			put("/sys/dev/block/9:1/md/level", "%s\n",
+			    kinds[i].level);
+			put("/sys/dev/block/9:1/md/layout", "258\n"); /* two */
+			put("/sys/dev/block/9:1/md/raid_disks", "%d\n",
+			    kinds[i].raid_disks);
+			put("/sys/dev/block/9:1/md/degraded", "%s\n",
+			    kinds[i].degraded);
+			put("/sys/dev/block/9:1/md/reshape_position", "%s\n",
+			    kinds[i].reshape);
+			put_members(kinds[i].members);
+		} else if (kinds[i].cache) {
+			put("/sys/dev/block/9:1/bcache/cache_mode", "%s\n",
+			    kinds[i].cache);
+		}
+		put(io_stat, "%s", "");
+		INTP_EXPECT_EQ(b->init(), 0);
+		put(io_stat,
+		    "8:16 rbytes=%d wbytes=%d\n8:32 rbytes=%d wbytes=%d\n"
+		    "9:1 rbytes=120 wbytes=120\n",
+		    kinds[i].r[0] + 30, kinds[i].w[0] + 30, kinds[i].r[1],
+		    kinds[i].w[1]);
+		EXPECT_SAMPLE(b, 1, 30);
+		b->cleanup();
+		remove_tree(in_root("/sys/dev/block/9:1/md"));
+		remove_tree(in_root("/sys/dev/block/9:1/bcache"));
+	}
+
+	/* A second volume has a part of the first disk only. */
+	put("/sys/dev/block/9:1/md/level", "raid1\n");
+	put_members(2);
+	put_part("253:9", "sdx", "8:16");
+	put(io_stat, "%s", "");
+	INTP_EXPECT_EQ(b->init(), 0);
+	put(io_stat, "253:9 rbytes=0 wbytes=50\n8:16 rbytes=0 wbytes=180\n"
+		     "8:32 rbytes=0 wbytes=100\n9:1 rbytes=0 wbytes=100\n");
+	EXPECT_SAMPLE(b, 1, 18);
+	b->cleanup();
 	target.cgroup_path = NULL;
 	target.disk_bw_max_bps_override = 0;
 	intp_core_target_set(&target);
@@ -962,6 +1106,7 @@ int main(void)
 	test_blk_waiting("sysfs");
 	test_blk_paths();
 	test_blk_cgroup();
+	test_blk_cgroup_parts();
 	test_steal();
 	test_threads();
 	test_portable_disabled();

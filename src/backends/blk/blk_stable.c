@@ -18,7 +18,7 @@
  *   sysfs		/sys/block/<dev>/stat (same fields, per-device).
  *
  * Unlike the origin, which took the difference of a sum, each device has a
- * baseline of its own.
+ * baseline of its own, and what a cgroup does on a volume counts once.
  */
 
 #include <errno.h>
@@ -43,7 +43,12 @@ struct dev {
 	char name[32];
 	unsigned long long count; /* bytes, or milliseconds busy */
 
-	/* The rest is of a disk. */
+	/* Of the bytes. */
+	unsigned long long moved; /* since the last sample */
+	unsigned long long above; /* by the devices that stand on this one */
+	bool part;		  /* a volume has partitions of it and others */
+
+	/* Of the time. */
 	unsigned long long done; /* requests */
 	bool waits;		 /* for a request that has not ended */
 	char path_to[32];	 /* the disk that it is a path to, or "" */
@@ -103,33 +108,6 @@ static void devs_keep(struct devs *prev, struct devs *cur)
 	memset(cur, 0, sizeof(*cur));
 }
 
-/* What the devices counted since prev was read; cur then takes its place.
- * All that a new device has counted is from this time. Returns
- * INTP_CORE_REBASED when part of it is not known, since a device went away
- * or its count started over. */
-static int devs_advance(struct devs *prev, struct devs *cur,
-			unsigned long long *count)
-{
-	int rc = 0, stayed = 0;
-
-	*count = 0;
-	for (int i = 0; i < cur->n; i++) {
-		const struct dev *c = &cur->v[i];
-		const struct dev *p = devs_find(prev, c->name, i);
-		unsigned long long before = p ? p->count : 0;
-
-		if (c->count < before)
-			rc = INTP_CORE_REBASED;
-		else
-			*count += c->count - before;
-		stayed += p != NULL;
-	}
-	if (stayed < prev->n)
-		rc = INTP_CORE_REBASED;
-	devs_keep(prev, cur);
-	return rc;
-}
-
 /* ---- cgroup backend: native per-cgroup block I/O via cgroup v2 io.stat ----
  *
  * v2.1's distinguishing feature for blk: attribute by cgroup, not
@@ -156,12 +134,12 @@ static struct {
 	int bw_ok; /* 1 => status ok; 0 => degraded (flat default) */
 	long bw_bps;
 	const char *bw_note; /* NULL for an explicit override */
-	struct devs prev;    /* rbytes + wbytes */
+	struct devs prev[2]; /* rbytes, wbytes */
 } cg;
 
-/* rbytes + wbytes of each device in <cgroup>/io.stat. Line format:
- * "<maj>:<min> rbytes=N wbytes=N rios=N wios=N dbytes=N dios=N" */
-static int blk_cgroup_bytes(const char *cgpath, struct devs *l)
+/* rbytes and wbytes of each device in <cgroup>/io.stat, in a list each. Line
+ * format: "<maj>:<min> rbytes=N wbytes=N rios=N wios=N dbytes=N dios=N" */
+static int blk_cgroup_bytes(const char *cgpath, struct devs l[2])
 {
 	char path[512];
 
@@ -197,12 +175,220 @@ static int blk_cgroup_bytes(const char *cgpath, struct devs *l)
 		if (sscanf(dev, "%u:%u", &maj, &min) != 2)
 			continue;
 		snprintf(name, sizeof(name), "%u:%u", maj, min);
-		rc = devs_add(l, name, r + w) ? 0 : -1;
+		rc = devs_add(&l[0], name, r) && devs_add(&l[1], name, w) ? 0
+									  : -1;
 	}
 	free(line);
 	fclose(f);
-	if (rc != 0)
-		devs_free(l);
+	if (rc != 0) {
+		devs_free(&l[0]);
+		devs_free(&l[1]);
+	}
+	return rc;
+}
+
+/* The disks that a device stands on, as an LVM or LUKS volume and an md array
+ * do. Returns whether these are several, not all of them whole. */
+static bool devs_below(const char *dev, struct devs *l)
+{
+	char dir[64], path[512], disk[32];
+	bool parts = false;
+
+	snprintf(dir, sizeof(dir), "/sys/dev/block/%s/slaves", dev);
+
+	DIR *slaves = procutil_opendir(dir);
+	struct dirent *e;
+
+	while (slaves && (e = readdir(slaves)) != NULL) {
+		if (e->d_name[0] == '.')
+			continue;
+		snprintf(path, sizeof(path), "%s/%s/partition", dir, e->d_name);
+
+		bool part = procutil_access(path, F_OK) == 0;
+
+		parts |= part;
+		snprintf(path, sizeof(path), "%s/%s/%s", dir, e->d_name,
+			 part ? "../dev" : "dev");
+
+		FILE *f = procutil_open(path);
+
+		if (f && fscanf(f, "%31s", disk) == 1)
+			(void)devs_add(l, disk, 0);
+		if (f)
+			fclose(f);
+	}
+	if (slaves)
+		closedir(slaves);
+	return parts && l->n > 1;
+}
+
+/* How many disks of an md array are in use: a spare one and one that failed
+ * have no slot. */
+static unsigned long long md_members(const char *dir)
+{
+	DIR *d = procutil_opendir(dir);
+	struct dirent *e;
+	unsigned long long n = 0;
+	char path[384], slot[16];
+
+	while (d && (e = readdir(d)) != NULL) {
+		if (strncmp(e->d_name, "dev-", 4) != 0)
+			continue;
+		snprintf(path, sizeof(path), "%s/%s/slot", dir, e->d_name);
+		if (procutil_read_file(path, slot, sizeof(slot)) <= 0 ||
+		    strcmp(slot, "none\n") != 0)
+			n++;
+	}
+	if (d)
+		closedir(d);
+	return n;
+}
+
+static long md_number(const char *dir, const char *file)
+{
+	char path[128];
+
+	snprintf(path, sizeof(path), "%s/%s", dir, file);
+	return procutil_read_long(path);
+}
+
+/* How much of what was read from a device, or written to it, is in the lines
+ * of its n disks, all together. What a thread of the kernel does for a device
+ * is in no line. */
+static unsigned long long bytes_below(const struct dev *c, int n, bool written)
+{
+	char path[128], dir[64], text[64];
+
+	/* bcache writes to both of its disks in this mode only. The mirrors
+	 * of LVM stand on volumes, not on parts. */
+	snprintf(path, sizeof(path), "/sys/dev/block/%s/bcache/cache_mode",
+		 c->name);
+	if (written && procutil_read_file(path, text, sizeof(text)) > 0 &&
+	    strstr(text, "[writethrough]"))
+		return c->moved * (unsigned long long)n;
+	snprintf(dir, sizeof(dir), "/sys/dev/block/%s/md", c->name);
+	snprintf(path, sizeof(path), "%s/level", dir);
+	if (procutil_read_file(path, text, sizeof(text)) <= 0)
+		return c->moved;
+	if (strcmp(text, "raid4\n") == 0 || strcmp(text, "raid5\n") == 0 ||
+	    strcmp(text, "raid6\n") == 0)
+		return written || md_number(dir, "degraded") > 0 ||
+				       md_number(dir, "reshape_position") >= 0
+			       ? 0
+			       : c->moved;
+	if (!written)
+		return c->moved;
+
+	unsigned long long disks = md_members(dir);
+
+	if (strcmp(text, "raid1\n") == 0)
+		return c->moved * disks;
+	if (strcmp(text, "raid10\n") == 0) {
+		long layout = md_number(dir, "layout"); /* near, far copies */
+		long all = md_number(dir, "raid_disks");
+		unsigned long long copies =
+			layout < 0 ? 2
+				   : (unsigned long long)((layout & 255) *
+							  (layout >> 8 & 255));
+
+		/* A missing disk leaves out its part of the copies. */
+		return all > 0 ? c->moved * copies * disks /
+					 (unsigned long long)all
+			       : c->moved * copies;
+	}
+	return c->moved;
+}
+
+/* A loop device, or one that stands on it. */
+static bool is_on_loop(const char *dev, int depth)
+{
+	struct devs below = {0};
+	bool found = strncmp(dev, "7:", 2) == 0;
+
+	if (!found && depth < 8)
+		(void)devs_below(dev, &below);
+	for (int i = 0; i < below.n && !found; i++)
+		found = is_on_loop(below.v[i].name, depth + 1);
+	devs_free(&below);
+	return found;
+}
+
+static bool is_memory(const char *dev)
+{
+	char path[64];
+
+	snprintf(path, sizeof(path), "/sys/dev/block/%s/mm_stat", dev);
+	return strncmp(dev, "1:", 2) == 0 || /* ram0, zram0 */
+	       procutil_access(path, F_OK) == 0;
+}
+
+/* The bytes read, or written, since prev was read; cur then takes its place.
+ * All that a new device has counted is from this time. Returns
+ * INTP_CORE_REBASED when part of it is not known, since a device went away or
+ * its count started over. */
+static int blk_cgroup_advance(struct devs *prev, struct devs *cur, bool written,
+			      unsigned long long *bytes)
+{
+	unsigned long long disks = 0, loops = 0, spread = 0;
+	int rc = 0, stayed = 0;
+
+	for (int i = 0; i < cur->n; i++) {
+		struct dev *c = &cur->v[i];
+		const struct dev *p = devs_find(prev, c->name, i);
+
+		stayed += p != NULL;
+		if (p && c->count < p->count)
+			rc = INTP_CORE_REBASED;
+		else
+			c->moved = c->count - (p ? p->count : 0);
+	}
+	if (stayed < prev->n)
+		rc = INTP_CORE_REBASED;
+	/* The bytes of a device are in the lines of those below it too. With
+	 * partitions of several disks nobody knows how many are in which line,
+	 * and these also have what is done on other partitions. */
+	for (int i = 0; i < cur->n && rc == 0; i++) {
+		const struct dev *c = &cur->v[i];
+		struct devs below = {0};
+		bool parts = c->moved > 0 && devs_below(c->name, &below);
+		unsigned long long there =
+			below.n > 0 ? bytes_below(c, below.n, written) : 0;
+
+		if (parts)
+			spread += there;
+		for (int k = 0; k < below.n && there > 0; k++)
+			for (int m = 0; m < cur->n; m++) {
+				if (strcmp(cur->v[m].name, below.v[k].name) !=
+				    0)
+					continue;
+				if (parts)
+					cur->v[m].part = true;
+				else
+					cur->v[m].above += c->moved;
+			}
+		devs_free(&below);
+	}
+	for (int i = 0; i < cur->n && rc == 0; i++) {
+		struct dev *c = &cur->v[i];
+
+		if (c->part && c->moved > c->above) {
+			unsigned long long rest = c->moved - c->above;
+
+			rest = rest < spread ? rest : spread;
+			c->above += rest;
+			spread -= rest;
+		}
+		if (c->moved <= c->above || is_memory(c->name))
+			continue;
+		if (is_on_loop(c->name, 0))
+			loops += c->moved - c->above;
+		else
+			disks += c->moved - c->above;
+	}
+	/* The disk that holds the file of a loop device has in its line all
+	 * that is read from it, but not always what is written. */
+	*bytes = loops > disks ? loops : disks;
+	devs_keep(prev, cur);
 	return rc;
 }
 
@@ -246,8 +432,9 @@ static int blk_cgroup_init(void)
 {
 	const struct intp_core_target *t = intp_core_target_get();
 
-	devs_free(&cg.prev);
-	if (blk_cgroup_bytes(t->cgroup_path, &cg.prev) != 0)
+	devs_free(&cg.prev[0]);
+	devs_free(&cg.prev[1]);
+	if (blk_cgroup_bytes(t->cgroup_path, cg.prev) != 0)
 		return -1;
 
 	const char *disk = (t->disk && t->disk[0]) ? t->disk : NULL;
@@ -263,15 +450,18 @@ static int blk_cgroup_read(struct intp_core_sample *out, double interval_sec)
 		return -1;
 
 	const struct intp_core_target *t = intp_core_target_get();
-	struct devs cur = {0};
-	unsigned long long bytes;
+	struct devs cur[2] = {0};
+	unsigned long long r, w;
 
-	if (blk_cgroup_bytes(t->cgroup_path, &cur) != 0)
+	if (blk_cgroup_bytes(t->cgroup_path, cur) != 0)
 		return -1;
-	if (devs_advance(&cg.prev, &cur, &bytes) != 0)
+
+	int rc = blk_cgroup_advance(&cg.prev[0], &cur[0], false, &r);
+
+	if (blk_cgroup_advance(&cg.prev[1], &cur[1], true, &w) != 0 || rc != 0)
 		return INTP_CORE_REBASED;
 
-	double bps = (double)bytes / interval_sec;
+	double bps = (double)(r + w) / interval_sec;
 	double v = (cg.bw_bps > 0) ? (bps / (double)cg.bw_bps) * 100.0 : 0.0;
 
 	if (v < 0.0)
@@ -287,7 +477,8 @@ static int blk_cgroup_read(struct intp_core_sample *out, double interval_sec)
 
 static void blk_cgroup_cleanup(void)
 {
-	devs_free(&cg.prev);
+	devs_free(&cg.prev[0]);
+	devs_free(&cg.prev[1]);
 	cg.valid = 0;
 }
 
