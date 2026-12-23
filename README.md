@@ -5,7 +5,7 @@
 **Interference profiling. Precise observability. For Linux.**
 
 <p align="center">
-  <img alt="status" src="https://img.shields.io/badge/release-0.10.2-blue?style=flat-square">
+  <img alt="status" src="https://img.shields.io/badge/release-0.11.0-blue?style=flat-square">
   <a href="https://launchpad.net/~norohim/+archive/ubuntu/intp"><img alt="PPA" src="https://img.shields.io/badge/PPA-norohim%2Fintp-E95420?style=flat-square&logo=ubuntu&logoColor=white"></a>
   <img alt="destination" src="https://img.shields.io/badge/destination-PPA%20%E2%86%92%20official%20package-success?style=flat-square">
   <img alt="kernel" src="https://img.shields.io/badge/Linux-validated%20on%206.8%2B-informational?style=flat-square">
