@@ -703,6 +703,47 @@ static int pmu_cpus(const char *pmu_dir, int *cpus, int max)
 	return n;
 }
 
+/* The counters of the memory controllers, all of them or none: without one the
+ * bandwidth would be too low. */
+struct uncore_fds {
+	int *v;
+	int n, cap;
+	int err; /* why one of them is missing */
+};
+
+static void uncore_add(struct uncore_fds *l, int fd)
+{
+	if (fd >= 0 && l->n == l->cap) {
+		int cap = l->cap ? 2 * l->cap : 16;
+		int *v = realloc(l->v, (size_t)cap * sizeof(*v));
+
+		if (v) {
+			l->v = v;
+			l->cap = cap;
+		}
+	}
+	if (fd >= 0 && l->n < l->cap) {
+		l->v[l->n++] = fd;
+		return;
+	}
+	l->err = errno ? errno : EIO;
+	perfev_close(fd);
+}
+
+/* Returns how many there are, or -1 with errno. */
+static int uncore_give(struct uncore_fds *l, int **fds_out)
+{
+	*fds_out = l->v;
+	if (l->err == 0 && l->n > 0)
+		return l->n;
+	for (int i = 0; i < l->n; i++)
+		close(l->v[i]);
+	free(l->v);
+	*fds_out = NULL;
+	errno = l->err ? l->err : ENOENT;
+	return -1;
+}
+
 /* For each PMU directory matching `prefix`, open one fd per (event,umask)
  * pair using the PMU's type. The encoding event|umask<<8 matches the kernel
  * default sysfs format described in
@@ -712,67 +753,30 @@ static int pmu_cpus(const char *pmu_dir, int *cpus, int max)
 static int open_pmus_by_prefix(const char *prefix, const uint64_t *configs,
 			       int n_configs, int **fds_out)
 {
+	struct uncore_fds l = {0};
 	DIR *d = opendir("/sys/devices");
+	struct dirent *e;
 
 	if (!d)
 		return -1;
-
-	int cap = 16;
-	int *fds = malloc(sizeof(int) * (size_t)cap);
-
-	if (!fds) {
-		closedir(d);
-		return -1;
-	}
-
-	int n = 0;
-	struct dirent *e;
-
-	while ((e = readdir(d)) != NULL) {
-		if (strncmp(e->d_name, prefix, strlen(prefix)) != 0)
-			continue;
-
-		if (strstr(e->d_name, "free_running"))
-			continue;
-
-		int t = pmu_type(e->d_name);
-
-		if (t < 0)
+	while (l.err == 0 && (e = readdir(d)) != NULL) {
+		if (strncmp(e->d_name, prefix, strlen(prefix)) != 0 ||
+		    strstr(e->d_name, "free_running"))
 			continue;
 
 		int cpus[64];
 		int n_cpus = pmu_cpus(e->d_name, cpus, 64);
+		int t = pmu_type(e->d_name);
 
-		for (int i = 0; i < n_configs * n_cpus; i++) {
-			int fd = perfev_open_uncore((uint32_t)t,
-						    configs[i % n_configs],
-						    cpus[i / n_configs]);
-
-			if (fd < 0)
-				continue;
-			if (n == cap) {
-				cap *= 2;
-
-				int *nfds =
-					realloc(fds, sizeof(int) * (size_t)cap);
-
-				if (!nfds) {
-					close(fd);
-					break;
-				}
-				fds = nfds;
-			}
-			fds[n++] = fd;
-		}
+		for (int i = 0; l.err == 0 && i < n_configs * n_cpus; i++)
+			uncore_add(&l, t < 0 ? -1
+					     : perfev_open_uncore(
+						       (uint32_t)t,
+						       configs[i % n_configs],
+						       cpus[i / n_configs]));
 	}
 	closedir(d);
-	if (n == 0) {
-		free(fds);
-		*fds_out = NULL;
-		return -1;
-	}
-	*fds_out = fds;
-	return n;
+	return uncore_give(&l, fds_out);
 }
 
 /* ---- sysfs event aliases ------------------------------------------------ */
@@ -1124,21 +1128,6 @@ int perfev_imc_events(const char *pmu_dir, struct perfev_imc_events *ev)
 	return 0;
 }
 
-static int fds_push(int **fds, int *n, int *cap, int fd)
-{
-	if (*n == *cap) {
-		int ncap = *cap ? *cap * 2 : 16;
-		int *nfds = realloc(*fds, sizeof(int) * (size_t)ncap);
-
-		if (!nfds)
-			return -1;
-		*fds = nfds;
-		*cap = ncap;
-	}
-	(*fds)[(*n)++] = fd;
-	return 0;
-}
-
 /* Every uncore_imc* PMU except the free-running pseudo PMUs, each event
  * on every CPU of the PMU's cpumask (one per socket or die), as
  * open_pmus_by_prefix() does; the events (2, or 4 with per-sub-channel
@@ -1146,6 +1135,7 @@ static int fds_push(int **fds, int *n, int *cap, int fd)
 int perfev_open_uncore_imc_intel(int **fds_out, struct perfev_imc_encoding *enc)
 {
 	struct perfev_imc_encoding local;
+	struct uncore_fds l = {0};
 
 	if (!enc)
 		enc = &local;
@@ -1154,22 +1144,13 @@ int perfev_open_uncore_imc_intel(int **fds_out, struct perfev_imc_encoding *enc)
 	*fds_out = NULL;
 
 	DIR *d = opendir("/sys/devices");
+	struct dirent *e;
 
 	if (!d)
 		return -1;
-
-	int *fds = NULL;
-	int n = 0, cap = 0, bad = 0;
-	struct dirent *e;
-
-	while (!bad && (e = readdir(d)) != NULL) {
+	while (l.err == 0 && (e = readdir(d)) != NULL) {
 		if (strncmp(e->d_name, "uncore_imc", 10) != 0 ||
 		    strstr(e->d_name, "free_running"))
-			continue;
-
-		int t = pmu_type(e->d_name);
-
-		if (t < 0)
 			continue;
 
 		char dir[300];
@@ -1182,7 +1163,7 @@ int perfev_open_uncore_imc_intel(int **fds_out, struct perfev_imc_encoding *enc)
 			     1e-9 * ev.bytes_per_count)) {
 			snprintf(enc->bad_pmu, sizeof(enc->bad_pmu), "%.63s",
 				 e->d_name);
-			bad = 1;
+			l.err = EINVAL;
 			break;
 		}
 		enc->bytes_per_count = ev.bytes_per_count;
@@ -1191,36 +1172,18 @@ int perfev_open_uncore_imc_intel(int **fds_out, struct perfev_imc_encoding *enc)
 
 		int cpus[64];
 		int n_cpus = pmu_cpus(e->d_name, cpus, 64);
+		int t = pmu_type(e->d_name);
 
-		for (int c = 0; c < n_cpus; c++) {
-			for (int k = 0; k < ev.n_events; k++) {
-				int fd = perfev_open_uncore_cfg((uint32_t)t,
-								ev.ev[k].config,
-								cpus[c]);
-
-				if (fd < 0)
-					continue;
-				if (fds_push(&fds, &n, &cap, fd) != 0) {
-					close(fd);
-					break;
-				}
-			}
-		}
+		for (int i = 0; l.err == 0 && i < n_cpus * ev.n_events; i++)
+			uncore_add(&l,
+				   t < 0 ? -1
+					 : perfev_open_uncore_cfg(
+						   (uint32_t)t,
+						   ev.ev[i % ev.n_events].config,
+						   cpus[i / ev.n_events]));
 	}
 	closedir(d);
-	if (bad) {
-		for (int i = 0; i < n; i++)
-			close(fds[i]);
-		free(fds);
-		errno = EINVAL;
-		return -1;
-	}
-	if (n == 0) {
-		free(fds);
-		return -1;
-	}
-	*fds_out = fds;
-	return n;
+	return uncore_give(&l, fds_out);
 }
 
 int perfev_open_amd_df(int **fds_out)

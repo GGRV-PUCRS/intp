@@ -206,9 +206,9 @@ struct perfev_imc_encoding {
  * on every uncore_imc_* PMU, encoded per perfev_imc_events(). Allocates
  * fds_out via malloc; caller frees both fds_out (after closing each fd).
  * Returns number of fds (== events per PMU (2 or 4) * channels * cpumask
- * CPUs) or -1 on failure; errno EINVAL means a PMU's aliases were
- * unusable (enc->bad_pmu names it) or PMUs disagree on bytes per count.
- * enc may be NULL. */
+ * CPUs) or -1 when one of them cannot be opened. If enc->bad_pmu is set
+ * then, the aliases of that PMU were unusable or it disagrees with another
+ * on bytes per count. enc may be NULL. */
 int perfev_open_uncore_imc_intel(int **fds_out,
 				 struct perfev_imc_encoding *enc);
 
