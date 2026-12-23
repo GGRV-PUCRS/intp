@@ -414,6 +414,7 @@ static void test_host(void)
 	put_resctrl(1);
 	target.cgroup_path = NULL;
 	intp_core_target_set(&target);
+	put_host_l3("mon_groups/other", 0, MBM, "Unavailable");
 	put_host_l3(".", 0, MBM, "Unavailable");
 	put_host_l3(".", 1, MBM, "Unavailable");
 	INTP_EXPECT(b->init() < 0);
@@ -448,6 +449,8 @@ static void test_host(void)
 	EXPECT_SAMPLE(b, 1, REBASED);
 	EXPECT_SAMPLE(occ, 1, 20);
 	put("/sys/fs/resctrl/mon_groups/new/tasks", "%s", "");
+	put_host_l3("mon_groups/other", 0, MBM, "600");
+	EXPECT_SAMPLE(b, 1, REBASED);
 	put_host_l3(".", 0, MBM, "9070");
 	EXPECT_SAMPLE(b, 1, 1);
 	INTP_EXPECT(rmdir(in_root("/sys/fs/resctrl/mon_groups/other")) == 0);
@@ -458,6 +461,35 @@ static void test_host(void)
 	b->cleanup();
 	occ->cleanup();
 	INTP_EXPECT(is_there("/sys/fs/resctrl/mon_groups/new"));
+	take_resctrl();
+}
+
+/* The count of a control group has those of its monitoring groups in it. The
+ * kernel leaves out one that has none, without a sign. */
+static void test_host_parts(void)
+{
+	const struct intp_core_backend *b = backend("mbw", "resctrl_mbm");
+
+	put_resctrl(1);
+	target.cgroup_path = NULL;
+	intp_core_target_set(&target);
+	put_host_l3("mon_groups/other", 0, MBM, "500");
+	put_host_l3(".", 0, MBM, "700");
+	INTP_EXPECT_EQ(b->init(), 0);
+	put_host_l3("mon_groups/other", 0, MBM, "510");
+	put_host_l3(".", 0, MBM, "730");
+	EXPECT_SAMPLE(b, 1, 3);
+
+	/* The rest has moved more than that one had counted. */
+	put_host_l3("mon_groups/other", 0, MBM, "Unavailable");
+	put_host_l3(".", 0, MBM, "740");
+	EXPECT_SAMPLE(b, 1, UNREAD);
+	put_host_l3("mon_groups/other", 0, MBM, "Unassigned");
+	put_host_l3(".", 0, MBM, "750");
+	EXPECT_SAMPLE(b, 1, UNREAD);
+	EXPECT_SAMPLE(b, 1, UNREAD);
+	b->cleanup();
+	INTP_EXPECT(b->init() < 0);
 	take_resctrl();
 }
 
@@ -800,6 +832,7 @@ int main(void)
 	test_llcocc_group();
 	test_newborn();
 	test_host();
+	test_host_parts();
 	test_control_groups();
 	test_births();
 	test_no_group();

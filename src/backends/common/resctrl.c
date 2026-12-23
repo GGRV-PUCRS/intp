@@ -31,7 +31,7 @@
 #include "procutil.h"
 
 #define RESCTRL_ROOT	 "/sys/fs/resctrl"
-#define RESCTRL_PATH_MAX 384
+#define RESCTRL_PATH_MAX 640
 #define RDT_GROUP_PREFIX "intp_v2_rdt"
 
 /* Control groups, by the names of their directories. "." is the default one,
@@ -48,8 +48,8 @@ struct pid_list {
 
 /* The kernel lets a thread into the monitoring groups of its own control group
  * only. intp has one, always of the same name, in each control group that has
- * a thread of the target. For the whole host it makes none and reads the
- * control groups themselves. */
+ * a thread of the target. For the whole host it makes none, and reads those
+ * that are there. */
 static struct {
 	struct ctrl_list ctrl;
 	char name[32];
@@ -68,20 +68,17 @@ static struct {
 	unsigned int gaps; /* so many times one was found out of them */
 } g_tgt;
 
-/* The path of a file of a control group. */
-static void in_ctrl(char *out, const char *ctrl, const char *file)
+/* The path of a file of a control group, or of the monitoring group in it that
+ * has this name. */
+static void in_group(char *out, const char *ctrl, const char *name,
+		     const char *file)
 {
-	snprintf(out, RESCTRL_PATH_MAX, "%s/%s/%s", RESCTRL_ROOT, ctrl, file);
-}
-
-/* The path of a file of what intp reads in a control group. */
-static void in_group(char *out, const char *ctrl, const char *file)
-{
-	if (g_tgt.host)
-		in_ctrl(out, ctrl, file);
-	else
+	if (name)
 		snprintf(out, RESCTRL_PATH_MAX, "%s/%s/mon_groups/%s/%s",
-			 RESCTRL_ROOT, ctrl, g_tgt.name, file);
+			 RESCTRL_ROOT, ctrl, name, file);
+	else
+		snprintf(out, RESCTRL_PATH_MAX, "%s/%s/%s", RESCTRL_ROOT, ctrl,
+			 file);
 }
 
 static int dir_exists(const char *p)
@@ -136,12 +133,43 @@ static int control_groups(struct ctrl_list *l)
 
 		if (strcmp(e->d_name, ".") == 0 || strcmp(e->d_name, "..") == 0)
 			continue;
-		in_ctrl(groups, e->d_name, "mon_groups");
+		in_group(groups, e->d_name, NULL, "mon_groups");
 		if (dir_exists(groups))
 			rc = ctrl_add(l, e->d_name);
 	}
 	closedir(d);
 	return rc != 0 ? rc : ctrl_add(l, ".");
+}
+
+typedef int (*group_fn)(const char *ctrl, const char *name, void *arg);
+
+/* Call f for each monitoring group and, after those of a control group, for
+ * this one, with no name, until it returns other than 0. Returns what it
+ * returned last, or -1. */
+static int each_group(group_fn f, void *arg)
+{
+	struct ctrl_list l = {0};
+	int rc = control_groups(&l);
+
+	for (int i = 0; rc == 0 && i < l.n; i++) {
+		char groups[RESCTRL_PATH_MAX];
+		struct dirent *e;
+
+		in_group(groups, l.v[i], NULL, "mon_groups");
+
+		DIR *d = procutil_opendir(groups);
+
+		while (rc == 0 && d && (e = readdir(d)) != NULL)
+			if (strcmp(e->d_name, ".") != 0 &&
+			    strcmp(e->d_name, "..") != 0)
+				rc = f(l.v[i], e->d_name, arg);
+		if (d)
+			closedir(d);
+		if (rc == 0)
+			rc = f(l.v[i], NULL, arg);
+	}
+	free(l.v);
+	return rc;
 }
 
 static int pid_list_append(struct pid_list *l, const pid_t *v, size_t n)
@@ -296,9 +324,13 @@ static int read_counter(const char *path, struct resctrl_counter *c)
 	return rc;
 }
 
+/* The counter with this ID, which nearly always has the same place as in the
+ * last reading. */
 static const struct resctrl_counter *
-find_counter(const struct resctrl_event *ev, ino_t id)
+find_counter(const struct resctrl_event *ev, ino_t id, int place)
 {
+	if (place < ev->n && ev->v[place].id == id)
+		return &ev->v[place];
 	for (int i = 0; i < ev->n; i++)
 		if (ev->v[i].id == id)
 			return &ev->v[i];
@@ -320,13 +352,17 @@ static int add_counter(struct resctrl_event *ev, struct resctrl_counter c)
 /* The counters of one group. Some CPUs (AMD) have no count for a cache where
  * the group has moved nothing yet ("Unavailable"), and that is no failure.
  * For a cache that had a count, it means that this one is lost. */
-static int read_counters(const char *base, const char *file,
+static int read_counters(const char *ctrl, const char *name, const char *file,
 			 const struct resctrl_event *last,
 			 struct resctrl_event *now)
 {
-	DIR *d = procutil_opendir(base);
+	char base[RESCTRL_PATH_MAX];
 	struct dirent *e;
 	int rc = 0;
+
+	in_group(base, ctrl, name, "mon_data");
+
+	DIR *d = procutil_opendir(base);
 
 	if (!d)
 		return -1;
@@ -344,7 +380,7 @@ static int read_counters(const char *base, const char *file,
 			rc = add_counter(now, c);
 		} else if (got < 0) {
 			rc = -1;
-		} else if (find_counter(last, c.id)) {
+		} else if (find_counter(last, c.id, now->n)) {
 			errno = ENODATA;
 			rc = -1;
 		}
@@ -353,50 +389,38 @@ static int read_counters(const char *base, const char *file,
 	return rc;
 }
 
-/* The whole host is every control group, and they come and go. The count of
- * one has those of its monitoring groups in it, so these are in the list too,
- * with a count of 0: what one of them had counted goes away with it. */
-static int list_host(struct resctrl_event *now)
+struct reading {
+	const char *file;
+	const struct resctrl_event *last;
+	struct resctrl_event *now;
+};
+
+/* The count of a control group has those of its monitoring groups in it, but
+ * the kernel leaves out one that has no count, and says nothing of it. So the
+ * counters of these are in the list too, with a count of 0: when one goes away
+ * or comes back, so does what it had counted. */
+static int read_host_group(const char *ctrl, const char *name, void *arg)
 {
-	struct ctrl_list l = {0};
-	int rc = control_groups(&l);
+	const struct reading *r = arg;
+	int first = r->now->n;
 
-	for (int i = 0; rc == 0 && i < l.n; i++) {
-		char groups[RESCTRL_PATH_MAX];
-		struct dirent *e;
-
-		in_ctrl(groups, l.v[i], "mon_groups");
-
-		DIR *d = procutil_opendir(groups);
-
-		while (rc == 0 && d && (e = readdir(d)) != NULL) {
-			struct resctrl_counter c = {.id = e->d_ino};
-
-			if (e->d_name[0] != '.')
-				rc = add_counter(now, c);
-		}
-		if (d)
-			closedir(d);
-	}
-	free(g_tgt.ctrl.v);
-	g_tgt.ctrl = l;
-	return rc;
+	if (read_counters(ctrl, name, r->file, r->last, r->now) != 0)
+		return -1;
+	for (int i = first; name && i < r->now->n; i++)
+		r->now->v[i].v = 0;
+	return 0;
 }
 
 int resctrl_read_event(const char *file, struct resctrl_event *ev,
 		       unsigned long long *held, unsigned long long *counted)
 {
 	struct resctrl_event now = {.gaps = g_tgt.gaps};
-	int rc = g_tgt.host ? list_host(&now) : 0;
-	int groups = now.n;
+	struct reading host = {file, ev, &now};
+	int rc = g_tgt.host ? each_group(read_host_group, &host) : 0;
 
-	for (int i = 0; rc == 0 && i < g_tgt.ctrl.n; i++) {
-		char base[RESCTRL_PATH_MAX];
-
-		in_group(base, g_tgt.ctrl.v[i], "mon_data");
-		rc = read_counters(base, file, ev, &now);
-	}
-	if (rc == 0 && now.n == groups) {
+	for (int i = 0; rc == 0 && i < g_tgt.ctrl.n; i++)
+		rc = read_counters(g_tgt.ctrl.v[i], g_tgt.name, file, ev, &now);
+	if (rc == 0 && now.n == 0) {
 		errno = ENODATA;
 		rc = -1;
 	}
@@ -410,14 +434,15 @@ int resctrl_read_event(const char *file, struct resctrl_event *ev,
 	*held = 0;
 	*counted = 0;
 	for (int i = 0; i < now.n; i++) {
-		const struct resctrl_counter *c = find_counter(ev, now.v[i].id);
+		const struct resctrl_counter *c =
+			find_counter(ev, now.v[i].id, i);
 		/* A group of intp starts at 0. What another one counted
 		 * before its first number is not of this time only. */
 		unsigned long long from = c ? c->v : 0, n;
 
 		if (c)
 			kept++;
-		else if (g_tgt.host && i >= groups)
+		else if (g_tgt.host)
 			rc = INTP_CORE_REBASED;
 		*held += now.v[i].v;
 		if (intp_core_count(&from, now.v[i].v, &n) != 0)
@@ -483,53 +508,29 @@ static int remove_group(const char *ctrl, const char *name)
 {
 	char dir[RESCTRL_PATH_MAX], buf[RESCTRL_PATH_MAX];
 
-	snprintf(dir, sizeof(dir), "%s/%s/mon_groups/%.32s", RESCTRL_ROOT, ctrl,
-		 name);
+	in_group(dir, ctrl, name, "");
 	return rmdir(procutil_path(dir, buf, sizeof(buf)));
 }
 
-/* Remove what crashed runs left in every control group. Returns how many RMIDs
- * are in use then, one for each control group and one for each monitoring
- * group, or -1. */
-static int resctrl_reap_stale(void)
+/* Remove a group that a crashed run left, and count the others: each takes an
+ * RMID, and so does each control group. */
+static int reap(const char *ctrl, const char *name, void *used)
 {
-	struct ctrl_list l = {0};
-	int used = control_groups(&l) == 0 ? l.n : -1;
-
-	for (int i = 0; used >= 0 && i < l.n; i++) {
-		char groups[RESCTRL_PATH_MAX];
-		struct dirent *e;
-
-		in_ctrl(groups, l.v[i], "mon_groups");
-
-		DIR *d = procutil_opendir(groups);
-
-		while (d && (e = readdir(d)) != NULL) {
-			if (strcmp(e->d_name, ".") == 0 ||
-			    strcmp(e->d_name, "..") == 0)
-				continue;
-			if (!is_stale(e->d_name) ||
-			    remove_group(l.v[i], e->d_name) != 0)
-				used++;
-		}
-		if (d)
-			closedir(d);
-	}
-	free(l.v);
-	return used;
+	if (!name || !is_stale(name) || remove_group(ctrl, name) != 0)
+		++*(int *)used;
+	return 0;
 }
 
 /* Whether one more group stays within 75 % of num_rmids. */
-static int resctrl_rmid_budget_ok(void)
+static bool resctrl_rmid_budget_ok(void)
 {
-	int max = resctrl_max_rmids();
-	int used = resctrl_reap_stale();
+	int max = resctrl_max_rmids(), used = 0;
 
 	/* Unknown budget (no info dir / no mon_groups dir): do not
 	 * block — the subsequent mkdir simply fails if the kernel is
 	 * actually out of RMIDs. */
-	if (max <= 0 || used < 0)
-		return 1;
+	if (each_group(reap, &used) != 0 || max <= 0)
+		return true;
 	return (used + 1) * 4 <= max * 3; /* used+1 ≤ 75 % of max */
 }
 
@@ -547,7 +548,7 @@ static int add_group(const char *ctrl)
 		errno = ENOSPC;
 		return -1;
 	}
-	in_group(dir, ctrl, "");
+	in_group(dir, ctrl, g_tgt.name, "");
 	if (mkdir(procutil_path(dir, buf, sizeof(buf)), 0755) != 0)
 		return -1;
 	if (ctrl_add(&g_tgt.ctrl, ctrl) != 0) {
@@ -559,7 +560,7 @@ static int add_group(const char *ctrl)
 
 static void remove_groups(void)
 {
-	for (int i = 0; !g_tgt.host && i < g_tgt.ctrl.n; i++)
+	for (int i = 0; i < g_tgt.ctrl.n; i++)
 		(void)remove_group(g_tgt.ctrl.v[i], g_tgt.name);
 	free(g_tgt.ctrl.v);
 	g_tgt.ctrl = (struct ctrl_list){0};
@@ -576,7 +577,7 @@ static int join(const char *ctrl, const pid_t *tids, size_t n)
 
 	if (add_group(ctrl) != 0)
 		return -1;
-	in_group(tasks, ctrl, "tasks");
+	in_group(tasks, ctrl, g_tgt.name, "tasks");
 	for (size_t i = 0; i < n; i++) {
 		int rc = write_task(tasks, tids[i]);
 
@@ -610,7 +611,7 @@ static int enrol(pid_t *tids, size_t n)
 			char tasks[RESCTRL_PATH_MAX];
 			pid_t *in;
 
-			in_ctrl(tasks, l.v[i], "tasks");
+			in_group(tasks, l.v[i], NULL, "tasks");
 
 			int n_in = procutil_read_all_ids(tasks, &in);
 
@@ -691,7 +692,7 @@ static int give_back(const char *ctrl, pid_t *have, size_t n, pid_t *want,
 		return -1;
 	n = procutil_ids_missing(now, (size_t)n_now, have, n, have, n);
 	free(now);
-	in_ctrl(tasks, ctrl, "tasks");
+	in_group(tasks, ctrl, NULL, "tasks");
 	for (size_t i = 0; i < n; i++) {
 		int rc = has_ended(have[i]) ? 0 : write_task(tasks, have[i]);
 
@@ -715,7 +716,7 @@ static int read_groups(struct pid_list *in, pid_t *want, size_t n_want)
 		char tasks[RESCTRL_PATH_MAX];
 		pid_t *have;
 
-		in_group(tasks, g_tgt.ctrl.v[i], "tasks");
+		in_group(tasks, g_tgt.ctrl.v[i], g_tgt.name, "tasks");
 
 		int n = procutil_read_all_ids(tasks, &have);
 
