@@ -5,9 +5,9 @@
  * BPF programs frozen; identical to the origin apart from this header,
  * comments that cite ADR-0015 or ADR-0017 where the origin cites its D25
  * or D27, the two perf_event programs of llcmr, which are gone (ADR-0021),
- * and in blk the count of the requests of loop and multipath devices, the
- * target that a request was stamped for, and the gate of its submitter
- * (ADR-0015 as built).
+ * how far cg_ptr_in_target() climbs, and in blk the count of the requests of
+ * loop and multipath devices, the target that a request was stamped for, and
+ * the gate of its submitter (ADR-0015 as built).
  * Per-cgroup blk charges a request to its owner cgroup (bio->bi_blkg,
  * read at block_rq_issue) when the target has its own io css, and
  * otherwise to its submitter (stamped at block_rq_insert), keyed by
@@ -207,19 +207,17 @@ target_cgroup_slot(struct intp_config *cfg)
  * its path does not tell: in a cgroup namespace, in the hybrid hierarchy or
  * below another mount it is not that of the directory.
  *
- * We read the leaf id and climb the ->self.parent chain a bounded number of
- * steps comparing the kernfs id. Bounded loop keeps the verifier happy.
- * CO-RE reads throughout. */
+ * We read the leaf id and climb the ->self.parent chain comparing the kernfs
+ * id, to the root at most. CO-RE reads throughout. */
 static __always_inline int cg_ptr_in_target(struct intp_config *cfg,
                                             struct cgroup *cg)
 {
     __u64 id = BPF_CORE_READ(cg, kn, id);
 
-    /* Climb up via cgroup_subsys_state.parent->cgroup. 16 levels covers any
-     * sane container nesting (LXD/systemd scopes are <= ~6 deep). */
+    /* Climb up via cgroup_subsys_state.parent->cgroup. The verifier wants a
+     * limit: a pod in a cluster whose nodes are containers is some 10 deep. */
     struct cgroup_subsys_state *css = BPF_CORE_READ(cg, self.parent);
-#pragma unroll
-    for (int i = 0; i < 16; i++) {
+    for (int i = 0; i < 64; i++) {
         if (id == cfg->target_cgid) return 1;
         if (!css) break;
         struct cgroup *pc = BPF_CORE_READ(css, cgroup);
