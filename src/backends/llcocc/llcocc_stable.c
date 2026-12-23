@@ -109,7 +109,7 @@ static int resctrl_read_(struct intp_core_sample *out, double interval_sec)
 	int held = resctrl_target_group_rescan(&st.occupancy);
 	unsigned long long b;
 
-	if (read_occupancy(&b) != 0 || held != 0)
+	if (read_occupancy(&b) != 0 || st.occupancy.counting == 0 || held != 0)
 		return -1;
 
 	double v = (double)b / (double)st.llc_size_bytes * 100.0;

@@ -296,11 +296,14 @@ static int write_task(const char *path, pid_t tid)
 }
 
 struct resctrl_counter {
-	ino_t id; /* of its file: no other group or cache gets the same */
+	ino_t id;  /* of its file: no other group or cache gets the same */
+	bool none; /* it has no count */
+	bool part; /* the count of another one in the list has it too */
 	unsigned long long v;
 };
 
-/* Returns 1, 0 for one that has no count, or -1 with errno. */
+/* Returns 1, 0 for one that has no count, or -1 with errno: ENOSPC when the
+ * kernel has no counter for the group, and nothing counts what it does. */
 static int read_counter(const char *path, struct resctrl_counter *c)
 {
 	FILE *f = procutil_open(path);
@@ -314,11 +317,13 @@ static int read_counter(const char *path, struct resctrl_counter *c)
 		c->id = sb.st_ino;
 		if (fscanf(f, "%llu", &c->v) == 1)
 			rc = 1;
-		else if (fscanf(f, "%15s", word) == 1 &&
-			 strcmp(word, "Unavailable") == 0)
+		else if (fscanf(f, "%15s", word) != 1)
+			errno = ENODATA;
+		else if (strcmp(word, "Unavailable") == 0)
 			rc = 0;
-		else
-			errno = ENODATA; /* "Error" */
+		else /* or "Error" */
+			errno = strcmp(word, "Unassigned") == 0 ? ENOSPC
+								: ENODATA;
 	}
 	fclose(f);
 	return rc;
@@ -349,12 +354,16 @@ static int add_counter(struct resctrl_event *ev, struct resctrl_counter c)
 	return 0;
 }
 
-/* The counters of one group. Some CPUs (AMD) have no count for a cache where
- * the group has moved nothing yet ("Unavailable"), and that is no failure.
- * For a cache that had a count, it means that this one is lost. */
-static int read_counters(const char *ctrl, const char *name, const char *file,
-			 const struct resctrl_event *last,
-			 struct resctrl_event *now)
+struct reading {
+	const char *file;
+	struct resctrl_event now;
+	bool began; /* one has begun to count since it was last asked */
+};
+
+/* The counters of one group. Some CPUs (AMD) keep no count for a cache where
+ * nothing of the group runs ("Unavailable"). They also say so the first time
+ * that they are asked after they have begun to count, or done so again. */
+static int read_counters(const char *ctrl, const char *name, struct reading *r)
 {
 	char base[RESCTRL_PATH_MAX];
 	struct dirent *e;
@@ -368,92 +377,88 @@ static int read_counters(const char *ctrl, const char *name, const char *file,
 		return -1;
 	while (rc == 0 && (e = readdir(d)) != NULL) {
 		char p[RESCTRL_PATH_MAX + 64];
-		struct resctrl_counter c;
+		struct resctrl_counter c = {0};
 
 		if (strncmp(e->d_name, "mon_L3_", 7) != 0)
 			continue;
-		snprintf(p, sizeof(p), "%s/%.32s/%s", base, e->d_name, file);
+		snprintf(p, sizeof(p), "%s/%.32s/%s", base, e->d_name, r->file);
 
 		int got = read_counter(p, &c);
 
-		if (got > 0) {
-			rc = add_counter(now, c);
-		} else if (got < 0) {
-			rc = -1;
-		} else if (find_counter(last, c.id, now->n)) {
-			errno = ENODATA;
-			rc = -1;
+		if (got == 0) {
+			got = read_counter(p, &c);
+			r->began |= got > 0;
 		}
+		c.none = got == 0;
+		r->now.counting += got > 0;
+		rc = got < 0 ? -1 : add_counter(&r->now, c);
 	}
 	closedir(d);
 	return rc;
 }
 
-struct reading {
-	const char *file;
-	const struct resctrl_event *last;
-	struct resctrl_event *now;
-};
-
 /* The count of a control group has those of its monitoring groups in it, but
- * the kernel leaves out one that has no count, and says nothing of it. So the
- * counters of these are in the list too, with a count of 0: when one goes away
- * or comes back, so does what it had counted. */
+ * the kernel leaves out what has no count, and says nothing of it. So these
+ * are in the list too: when one goes away, comes back or starts over, so does
+ * a part of the other count. */
 static int read_host_group(const char *ctrl, const char *name, void *arg)
 {
-	const struct reading *r = arg;
-	int first = r->now->n;
+	struct reading *r = arg;
+	int first = r->now.n;
 
-	if (read_counters(ctrl, name, r->file, r->last, r->now) != 0)
+	if (read_counters(ctrl, name, r) != 0)
 		return -1;
-	for (int i = first; name && i < r->now->n; i++)
-		r->now->v[i].v = 0;
+	for (int i = first; name && i < r->now.n; i++)
+		r->now.v[i].part = true;
 	return 0;
 }
 
 int resctrl_read_event(const char *file, struct resctrl_event *ev,
 		       unsigned long long *held, unsigned long long *counted)
 {
-	struct resctrl_event now = {.gaps = g_tgt.gaps};
-	struct reading host = {file, ev, &now};
-	int rc = g_tgt.host ? each_group(read_host_group, &host) : 0;
+	struct reading r = {.file = file, .now = {.gaps = g_tgt.gaps}};
+	int rc = g_tgt.host ? each_group(read_host_group, &r) : 0;
 
 	for (int i = 0; rc == 0 && i < g_tgt.ctrl.n; i++)
-		rc = read_counters(g_tgt.ctrl.v[i], g_tgt.name, file, ev, &now);
-	if (rc == 0 && now.n == 0) {
+		rc = read_counters(g_tgt.ctrl.v[i], g_tgt.name, &r);
+	if (rc == 0 && r.now.n == 0) {
 		errno = ENODATA;
 		rc = -1;
 	}
 	if (rc != 0) {
-		free(now.v);
+		int err = errno;
+
+		free(r.now.v);
+		if (err == ENOSPC)
+			resctrl_event_free(ev); /* what follows is not of it */
+		errno = err;
 		return -1;
 	}
 
-	int kept = 0;
+	int same = 0;
 
 	*held = 0;
 	*counted = 0;
-	for (int i = 0; i < now.n; i++) {
-		const struct resctrl_counter *c =
-			find_counter(ev, now.v[i].id, i);
-		/* A group of intp starts at 0. What another one counted
-		 * before its first number is not of this time only. */
+	for (int i = 0; i < r.now.n; i++) {
+		const struct resctrl_counter *now = &r.now.v[i];
+		const struct resctrl_counter *c = find_counter(ev, now->id, i);
 		unsigned long long from = c ? c->v : 0, n;
 
-		if (c)
-			kept++;
-		else if (g_tgt.host)
+		same += c && c->none == now->none;
+		if (intp_core_count(&from, now->v, &n) != 0)
 			rc = INTP_CORE_REBASED;
-		*held += now.v[i].v;
-		if (intp_core_count(&from, now.v[i].v, &n) != 0)
-			rc = INTP_CORE_REBASED;
-		else
+		else if (!now->part)
 			*counted += n;
+		if (!now->part)
+			*held += now->v;
 	}
-	if (kept < ev->n)
+
+	/* What they counted is all of this time, and of no other, only when
+	 * none of them has come, gone, or got or lost its count. */
+	if (r.began || same < ev->n || same < r.now.n || r.now.counting == 0)
 		rc = INTP_CORE_REBASED;
 	free(ev->v);
-	*ev = now;
+	*ev = r.now;
 	return rc;
 }
 

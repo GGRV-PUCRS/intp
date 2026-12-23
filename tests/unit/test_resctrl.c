@@ -6,7 +6,8 @@
  * mkdir(), rmdir() and fopen() are those of the test, and do what the kernel
  * does there: a monitoring group comes with its files, and goes with them, and
  * a thread that is written to the tasks of a group leaves the one that it was
- * in. Nothing takes it out of the list of its control group.
+ * in. Nothing takes it out of the list of its control group. A file "x.next"
+ * takes the place of "x" once that has been read.
  */
 
 #include <sys/stat.h>
@@ -148,6 +149,12 @@ FILE *fopen(const char *path, const char *mode)
 					     .close = close_tasks};
 	FILE *f = open_file(path, mode);
 
+	if (f && *mode == 'r') {
+		char next[512];
+
+		snprintf(next, sizeof(next), "%s.next", path);
+		(void)rename(next, path);
+	}
 	if (!f || *mode != 'a')
 		return f;
 	fclose(f);
@@ -229,6 +236,15 @@ static void take_resctrl(void)
 	intp_core_target_set(&target);
 }
 
+static void expect_init_fails(int err)
+{
+	const struct intp_core_backend *b = backend("mbw", "resctrl_mbm");
+
+	errno = 0;
+	INTP_EXPECT(b->init() < 0);
+	INTP_EXPECT_EQ(errno, err);
+}
+
 /* ---- one group ---------------------------------------------------------- */
 
 static void test_mbw_group(void)
@@ -243,8 +259,8 @@ static void test_mbw_group(void)
 		put_l3(".", i, MBM, "2");
 	EXPECT_SAMPLE(b, 1, 8);
 
-	/* The kernel has no count for one of them. */
-	put_l3(".", 39, MBM, "Unavailable");
+	/* A reading of one of them fails. */
+	put_l3(".", 39, MBM, "Error");
 	EXPECT_SAMPLE(b, 1, UNREAD);
 	put_l3(".", 39, MBM, "22");
 	EXPECT_SAMPLE(b, 2, 1);
@@ -277,6 +293,8 @@ static void test_mbw_group(void)
 
 	/* They are back, and it counts from 0 again. */
 	put_l3(".", 1, MBM, "20");
+	EXPECT_SAMPLE(b, 1, REBASED);
+	put_l3(".", 1, MBM, "40");
 	EXPECT_SAMPLE(b, 1, 2);
 	b->cleanup();
 	INTP_EXPECT(!is_there(in_group(".", "")));
@@ -284,31 +302,65 @@ static void test_mbw_group(void)
 	take_resctrl();
 }
 
-/* Some CPUs (AMD) have no count for a cache where the target has moved
- * nothing yet. */
+/* Some CPUs (AMD) have no count for a cache where the target does not run. */
 static void test_mbw_unused_cache(void)
 {
 	const struct intp_core_backend *b = backend("mbw", "resctrl_mbm");
 
+	/* It sleeps until after the start. */
 	put_resctrl(2);
 	fake.count[0] = "Unavailable";
 	fake.count[1] = "Unavailable";
-	INTP_EXPECT(b->init() < 0);
-	fake.count[0] = "1000";
 	INTP_EXPECT_EQ(b->init(), 0);
+	EXPECT_SAMPLE(b, 1, REBASED);
+	put_l3(".", 0, MBM, "1000");
+	EXPECT_SAMPLE(b, 1, REBASED);
 	put_l3(".", 0, MBM, "1050");
 	EXPECT_SAMPLE(b, 1, 5);
 
-	/* All of the first count is of this sample. */
-	put_l3(".", 1, MBM, "100");
-	put_l3(".", 0, MBM, "1070");
-	EXPECT_SAMPLE(b, 1, 12);
-	put_l3(".", 1, MBM, "Unavailable");
+	/* It moves to the other cache. The CPU has no count there the first
+	 * time that it is asked, though it counts already. */
+	put_l3(".", 0, MBM, "1060");
+	put_l3(".", 1, MBM ".next", "30");
+	EXPECT_SAMPLE(b, 1, REBASED);
+	put_l3(".", 1, MBM, "130");
+	EXPECT_SAMPLE(b, 1, 10);
+
+	/* The first one has none any more: what it had counted since the last
+	 * sample is lost, but not what the target does now. */
+	put_l3(".", 0, MBM, "Unavailable");
+	put_l3(".", 1, MBM, "150");
+	EXPECT_SAMPLE(b, 1, REBASED);
+	put_l3(".", 1, MBM, "180");
+	EXPECT_SAMPLE(b, 1, 3);
+
+	/* It comes back. The kernel takes that for an overflow, or it had
+	 * missed a part of the time. */
+	put_l3(".", 0, MBM, "17592178699059");
+	put_l3(".", 1, MBM, "190");
+	EXPECT_SAMPLE(b, 1, REBASED);
+	put_l3(".", 0, MBM, "17592178699069");
+	EXPECT_SAMPLE(b, 1, 1);
+
+	/* It went and came back between two samples. */
+	put_l3(".", 0, MBM, "Unavailable");
+	put_l3(".", 0, MBM ".next", "17592178699089");
+	EXPECT_SAMPLE(b, 1, REBASED);
+	EXPECT_SAMPLE(b, 1, 0);
+
+	/* More groups than counters: nobody counts what it does. */
+	put_l3(".", 0, MBM, "Unassigned");
 	EXPECT_SAMPLE(b, 1, UNREAD);
+	EXPECT_SAMPLE(b, 1, UNREAD);
+	put_l3(".", 0, MBM, "17592178699099");
+	EXPECT_SAMPLE(b, 1, REBASED);
+	EXPECT_SAMPLE(b, 1, 0);
 	b->cleanup();
 
 	fake.count[1] = "Error";
-	INTP_EXPECT(b->init() < 0);
+	expect_init_fails(ENODATA);
+	fake.count[1] = "Unassigned";
+	expect_init_fails(ENOSPC);
 	INTP_EXPECT(!is_there(in_group(".", "")));
 	take_resctrl();
 }
@@ -333,7 +385,18 @@ static void test_llcocc_group(void)
 	EXPECT_SAMPLE(mbw, 1, 5);
 	mbw->cleanup();
 	EXPECT_SAMPLE(b, 1, 25);
+
+	/* It has left that cache, and then each of them. */
 	put_l3(".", 1, OCCUPANCY, "Unavailable");
+	EXPECT_SAMPLE(b, 1, 10);
+	put_l3(".", 0, OCCUPANCY, "Unavailable");
+	EXPECT_SAMPLE(b, 1, UNREAD);
+	put_l3(".", 1, OCCUPANCY, "200");
+	EXPECT_SAMPLE(b, 1, 20);
+	b->cleanup();
+	fake.count[0] = "Unavailable";
+	fake.count[1] = "Unavailable";
+	INTP_EXPECT_EQ(b->init(), 0);
 	EXPECT_SAMPLE(b, 1, UNREAD);
 	b->cleanup();
 	INTP_EXPECT(!is_there(in_group(".", "")));
@@ -417,10 +480,10 @@ static void test_host(void)
 	put_host_l3("mon_groups/other", 0, MBM, "Unavailable");
 	put_host_l3(".", 0, MBM, "Unavailable");
 	put_host_l3(".", 1, MBM, "Unavailable");
-	INTP_EXPECT(b->init() < 0);
-	put_host_l3(".", 0, MBM, "1000");
 	INTP_EXPECT_EQ(b->init(), 0);
 	INTP_EXPECT(!is_there(in_group(".", "")));
+	put_host_l3(".", 0, MBM, "1000");
+	EXPECT_SAMPLE(b, 1, REBASED);
 	put_host_l3(".", 0, MBM, "1050");
 	EXPECT_SAMPLE(b, 1, 5);
 	put_host_l3(".", 1, MBM, "5000");
@@ -480,15 +543,36 @@ static void test_host_parts(void)
 	put_host_l3(".", 0, MBM, "730");
 	EXPECT_SAMPLE(b, 1, 3);
 
-	/* The rest has moved more than that one had counted. */
+	/* It runs no more, and the rest has moved more than it had counted. */
 	put_host_l3("mon_groups/other", 0, MBM, "Unavailable");
 	put_host_l3(".", 0, MBM, "740");
-	EXPECT_SAMPLE(b, 1, UNREAD);
-	put_host_l3("mon_groups/other", 0, MBM, "Unassigned");
+	EXPECT_SAMPLE(b, 1, REBASED);
 	put_host_l3(".", 0, MBM, "750");
+	EXPECT_SAMPLE(b, 1, 1);
+
+	/* It gets another counter, and the next, which count from 0. */
+	put_host_l3("mon_groups/other", 0, MBM, "20");
+	put_host_l3(".", 0, MBM, "770");
+	EXPECT_SAMPLE(b, 1, REBASED);
+	put_host_l3("mon_groups/other", 0, MBM, "10");
+	put_host_l3(".", 0, MBM, "790");
+	EXPECT_SAMPLE(b, 1, REBASED);
+	put_host_l3("mon_groups/other", 0, MBM, "20");
+	put_host_l3(".", 0, MBM, "750");
+	EXPECT_SAMPLE(b, 1, REBASED);
+	EXPECT_SAMPLE(b, 1, 0);
+
+	/* It runs, and nobody counts what it does. */
+	put_host_l3("mon_groups/other", 0, MBM, "Unassigned");
 	EXPECT_SAMPLE(b, 1, UNREAD);
 	EXPECT_SAMPLE(b, 1, UNREAD);
+	INTP_EXPECT(rmdir(in_root("/sys/fs/resctrl/mon_groups/other")) == 0);
+	put_host_l3(".", 0, MBM, "790");
+	EXPECT_SAMPLE(b, 1, REBASED);
+	put_host_l3(".", 0, MBM, "810");
+	EXPECT_SAMPLE(b, 1, 2);
 	b->cleanup();
+	put_host_l3("mon_groups/other", 0, MBM, "Unassigned");
 	INTP_EXPECT(b->init() < 0);
 	take_resctrl();
 }
@@ -556,6 +640,19 @@ static void test_control_groups(void)
 	INTP_EXPECT_STREQ(content(in_group(".", "tasks")), "100\n101\n102\n");
 	put_l3(".", 0, MBM, "570");
 	EXPECT_SAMPLE(b, 1, 4);
+
+	/* One goes away, and its thread has ended, before the CPU had a count
+	 * for the group in it. */
+	fake.count[0] = "Unavailable";
+	put_control_group("new", "9\n");
+	put(CGROUP_THREADS, "100\n102\n101\n8\n9\n");
+	EXPECT_SAMPLE(b, 1, REBASED);
+	EXPECT_SAMPLE(b, 1, 0);
+	put(CGROUP_THREADS, "100\n102\n101\n8\n");
+	remove_tree(in_root("/sys/fs/resctrl/new"));
+	EXPECT_SAMPLE(b, 1, REBASED);
+	EXPECT_SAMPLE(b, 1, 0);
+	fake.count[0] = "0";
 
 	b->cleanup();
 	occ->cleanup();
@@ -633,15 +730,6 @@ static void test_births(void)
 	INTP_EXPECT(!is_there(in_group(".", "")));
 	remove_tree(in_root("/proc"));
 	take_resctrl();
-}
-
-static void expect_init_fails(int err)
-{
-	const struct intp_core_backend *b = backend("mbw", "resctrl_mbm");
-
-	errno = 0;
-	INTP_EXPECT(b->init() < 0);
-	INTP_EXPECT_EQ(errno, err);
 }
 
 static void test_no_group(void)

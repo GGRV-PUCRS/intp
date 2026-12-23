@@ -57,15 +57,16 @@ struct resctrl_counter;
 struct resctrl_event {
 	struct resctrl_counter *v;
 	int n;
+	int counting;	   /* so many of them have a count */
 	unsigned int gaps; /* for rescan() */
 };
 
 /* Read an event ("llc_occupancy", "mbm_total_bytes") everywhere: what the
  * counters hold now, in bytes, and what they counted since the last reading.
- * Returns 0; or INTP_CORE_REBASED, with only *held, when what one of them had
- * counted is lost, since it started over or went away with its cache or
- * group; or -1 with errno, and the last reading stays, when a cache that gave
- * a count gives none, or when no cache gives one. */
+ * Returns 0; or INTP_CORE_REBASED, with only *held, when they are not the ones
+ * of the last reading, or one started over, or none has a count; or -1 with
+ * errno when one cannot be read, and the last reading stays, or when the
+ * kernel has no counter for a group. */
 int resctrl_read_event(const char *file, struct resctrl_event *ev,
 		       unsigned long long *held, unsigned long long *counted);
 void resctrl_event_free(struct resctrl_event *ev);
