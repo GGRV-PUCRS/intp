@@ -19,6 +19,9 @@
  *			CPU (the origin opened CPU 0 only).
  *   perf_raw		raw vendor codes (Skylake/EPYC fallback table),
  *			with the same per-thread or per-CPU slots.
+ *
+ * The first two serve the eBPF engine too: v3.3's BPF programs took one
+ * interrupt per 1000 events and the kernel limits those (ADR-0021).
  */
 
 #include <linux/perf_event.h>
@@ -307,6 +310,7 @@ static const struct intp_core_backend b_cgroup = {
 	.requires = "requires a cgroup target, PMU-backed perf, and "
 		    "perf_event_paranoid <= 0 (or root)",
 	.priority = INTP_PRIORITY_MEDIUM,
+	.lineage = INTP_LINEAGE_STABLE | INTP_LINEAGE_EBPF,
 	.probe = cgroup_probe,
 	.init = cgroup_init,
 	.read = generic_read,
@@ -321,6 +325,7 @@ static const struct intp_core_backend b_hwcache = {
 	.requires = "requires PMU-backed perf within perf_event_paranoid "
 		    "limits (or root)",
 	.priority = INTP_PRIORITY_LOW,
+	.lineage = INTP_LINEAGE_STABLE | INTP_LINEAGE_EBPF,
 	.probe = hwcache_probe,
 	.init = hwcache_init,
 	.read = generic_read,

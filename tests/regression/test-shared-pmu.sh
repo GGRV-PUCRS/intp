@@ -24,7 +24,7 @@ if [ "$(id -u)" -ne 0 ]; then
     echo "ERROR: must run as root (perf_event needs privileges)"
     exit 1
 fi
-if ! "$BIN" --engine=stable -f jsonl -i 200ms -d 200ms 2>/dev/null |
+if ! "$BIN" -f jsonl -i 200ms -d 200ms 2>/dev/null |
     grep -q 'system\.interference\.llcmr'; then
     echo "SKIP: no cache counters on this host (no PMU?)"
     exit 77
@@ -55,7 +55,7 @@ sleep 1
 measure() {
     pids=""
     for i in $(seq "$1"); do
-        "$BIN" --engine=stable --experimental --portable-metrics -p "$load" \
+        "$BIN" --experimental --portable-metrics -p "$load" \
             -i 1s -d 4s > "$dir/$i" 2>/dev/null &
         pids="$pids $!"
     done

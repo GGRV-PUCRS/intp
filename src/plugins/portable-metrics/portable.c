@@ -15,9 +15,9 @@
  * and the whole set is gated behind --experimental (ADR-0008).
  *
  * On top of the v2.1 chains, ADR-0013 adds eBPF backends that read the
- * counters v3.3 derives these metrics from (schedlat, psp, idle_preempt,
- * membw_est), so one binary serves both variants; --engine restricts the
- * chains to one lineage.
+ * counters v3.3 derives these metrics from (schedlat, psp, idle_preempt),
+ * so one binary serves both variants; --engine restricts the chains to one
+ * lineage. The perf backends of membw_est serve both (ADR-0021).
  *
  * Why these: inside a stock KVM guest the RDT metrics (mbw/llcocc) are
  * structurally absent (resctrl is host-only) and the LL-read PMU events
@@ -448,15 +448,13 @@ static long online_cpus(void)
  *
  * The loader already attaches v3.3's tp_sched_wakeup{,_new} and
  * tp_schedlat programs and sums their per-cgroup / host-wide counters
- * (schedlat_wait_ns_sum, psp_count, idle_preempt_count). It opens the perf
- * LLC miss counter (llc_misses) when membw_est or llcmr asks for it. These
- * backends read them exactly as v3.3's intp_agg.c main loop does under
+ * (schedlat_wait_ns_sum, psp_count, idle_preempt_count). These backends
+ * read them exactly as v3.3's intp_agg.c main loop does under
  * --portable-metrics:
  *
  *   schedlat     = wait_ns / (interval_ns x num_cores) x 100
  *   psp          = psp_count / interval           (events/s)
  *   idle_preempt = idle_preempt_count / interval  (events/s)
- *   membw_est    = llc_misses x 64 B / interval   (MB/s)
  *
  * with the cgroup slot when a cgroup is targeted and the global slot
  * otherwise. Under the AUTO engine they decline a per-PID target (the
@@ -486,8 +484,7 @@ static int pebpf_init(struct pebpf_state *ps, int prog_bit)
 {
 	if (intp_ebpf_acquire() != 0)
 		return -1;
-	if (prog_bit == INTP_EBPF_LLC ? !intp_ebpf_open_llc()
-				      : !intp_ebpf_program_ok(prog_bit)) {
+	if (!intp_ebpf_program_ok(prog_bit)) {
 		intp_ebpf_release();
 		return -1;
 	}
@@ -516,7 +513,7 @@ static const struct intp_counters *pebpf_delta(struct pebpf_state *ps,
 	return ps->cgroup_mode ? d_cg : d_g;
 }
 
-static struct pebpf_state pe_schedlat, pe_psp, pe_idle, pe_membw;
+static struct pebpf_state pe_schedlat, pe_psp, pe_idle;
 
 static int ebpf_schedlat_init(void)
 {
@@ -601,37 +598,6 @@ static void ebpf_idle_cleanup(void)
 	pebpf_cleanup(&pe_idle);
 }
 
-/* membw_est from the loader's LLC miss counter (v3.3). In the AUTO chain
- * it comes AFTER the stable-ABI perf backends: on network-heavy targets
- * the per-packet eBPF network hooks run in the target cgroup and their own
- * cache misses are charged to this counter (across-intp C31; JSA section
- * 6.2.3 measured a 6-7x rise over the C reading). */
-static int ebpf_membw_init(void)
-{
-	return pebpf_init(&pe_membw, INTP_EBPF_LLC);
-}
-static int ebpf_membw_read(struct intp_core_sample *out, double iv)
-{
-	struct intp_counters d_cg, d_g;
-	double sec;
-	const struct intp_counters *d =
-		pebpf_delta(&pe_membw, &sec, &d_cg, &d_g);
-
-	(void)iv;
-
-	if (!d)
-		return -1;
-	out->value = ((double)d->llc_misses * 64.0 / sec) / 1.0e6; /* MB/s */
-	out->status = INTP_CORE_OK;
-	out->backend_id = "ebpf_llc_misses";
-	out->note = NULL;
-	return 0;
-}
-static void ebpf_membw_cleanup(void)
-{
-	pebpf_cleanup(&pe_membw);
-}
-
 #define PEBPF_BACKEND(name, bid, desc, initf, readf, cleanupf) \
 	static struct portable_backend name = {                \
 		.backend_id = bid,                             \
@@ -653,10 +619,6 @@ PEBPF_BACKEND(psp_ebpf, "ebpf_psp",
 PEBPF_BACKEND(idle_preempt_ebpf, "ebpf_idle_preempt",
 	      "eBPF sched_switch, prev = idle task (v3.3), ev/s",
 	      ebpf_idle_init, ebpf_idle_read, ebpf_idle_cleanup);
-PEBPF_BACKEND(membw_est_ebpf, "ebpf_llc_misses",
-	      "eBPF perf LLC misses * 64B / interval (v3.3)", ebpf_membw_init,
-	      ebpf_membw_read, ebpf_membw_cleanup);
-
 #endif /* INTP_HAVE_EBPF */
 
 /* ==================================================================
@@ -1231,6 +1193,7 @@ static struct portable_backend membw_est_cg = {
 	.backend_id = "membw_cgroup",
 	.description = "per-cgroup LLC misses * 64B / interval (cgroup-mode "
 		       "perf)",
+	.lineage = INTP_LINEAGE_STABLE | INTP_LINEAGE_EBPF,
 	.of_cgroup = true,
 	.probe = mb_cg_probe,
 	.init = mb_cg_init,
@@ -1240,6 +1203,7 @@ static struct portable_backend membw_est_cg = {
 static struct portable_backend membw_est_hw = {
 	.backend_id = "perf_hwcache",
 	.description = "LLC misses * 64B / interval (per-PID / system perf)",
+	.lineage = INTP_LINEAGE_STABLE | INTP_LINEAGE_EBPF,
 	.of_cgroup = true, /* the threads of one */
 	.probe = mb_hw_probe,
 	.init = mb_hw_init,
@@ -1248,13 +1212,8 @@ static struct portable_backend membw_est_hw = {
 };
 static struct portable_metric membw_est_m = {
 	.metric_name = "membw_est",
-#if INTP_HAVE_EBPF
-	.backends = {&membw_est_cg, &membw_est_hw, &membw_est_ebpf},
-	.n_backends = 3,
-#else
 	.backends = {&membw_est_cg, &membw_est_hw},
 	.n_backends = 2,
-#endif
 };
 
 /* ---------------- psp (involuntary preemption rate of the target's threads)

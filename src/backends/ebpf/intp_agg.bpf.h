@@ -2,8 +2,9 @@
 /*
  * Ported from across-intp:
  *   variants/v3.3-ebpf-core-cgroup/src/intp_agg.bpf.h @ e4b0e4cce1b2 (tag v0.2.6)
- * Frozen; identical to the origin apart from this header and comments
- * that cite ADR-0015 or ADR-0017 where the origin cites its D25 or D27.
+ * Frozen; identical to the origin apart from this header, comments that
+ * cite ADR-0015 or ADR-0017 where the origin cites its D25 or D27, and the
+ * llc_refs and llc_misses fields, which are gone (ADR-0021).
  * struct intp_config carries target_has_io, taken from the former
  * padding, for the per-cgroup blk owner attribution: an intp divergence
  * through v0.2.2 (ADR-0015), adopted by across-intp v0.2.3 (ADR-0017).
@@ -119,8 +120,6 @@ struct intp_config {
  *   cpu_on_ns_sum : aggregate on-CPU ns of the cgroup's tasks, summed
  *      from sched_stat_runtime (the kernel's own runtime accounting, ADR-0017);
  *      userspace normalizes against (interval_ns * num_cores).
- *   llc_refs / llc_misses : already scaled by perf_event sample_period
- *      so the ratio stays correct regardless of the period chosen.
  */
 struct intp_counters {
     __u64 netp_tx_bytes;
@@ -135,8 +134,6 @@ struct intp_counters {
     __u64 blk_ops;
     __u64 blk_bytes;
     __u64 cpu_on_ns_sum;
-    __u64 llc_refs;
-    __u64 llc_misses;
     __u64 schedlat_wait_ns_sum;  /* run-queue wait ns charged to the incoming
                                   * task's cgroup (schedlat: run-queue wait, as
                                   * Volpert's PSL; normalized by interval x CPUs
@@ -151,11 +148,11 @@ struct intp_counters {
     __u64 idle_preempt_count;    /* idle-CPU takeover rate (prev = swapper,
                                   * next = target task), scheduling-regime;
                                   * emitted --portable-metrics. */
-    /* Cache-line pad. 17 fields * 8 = 136 bytes; +7*8 = 192 bytes (a 64-byte
+    /* Cache-line pad. 15 fields * 8 = 120 bytes; +1*8 = 128 bytes (a 64-byte
      * cache-line multiple on x86_64). Keep the struct a 64-byte multiple so two
      * adjacent per-CPU slots never share a line; recheck false-sharing if the
      * field count changes. */
-    __u64 _pad[7];
+    __u64 _pad[1];
 };
 
 #endif /* INTP_AGG_BPF_H */

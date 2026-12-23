@@ -150,11 +150,10 @@ static int proxy_probe(void)
 
 static int proxy_init(void)
 {
-	/* The proxy has nothing to repeat unless an llcmr backend, stable or
-	 * eBPF, opened perf counters. llcmr initialises first (metric
-	 * order), so refuse here rather than let --print-schema claim a
-	 * proxy with no source; the metric then reads unavailable, which is
-	 * what the samples show anyway. */
+	/* The proxy has nothing to repeat unless llcmr opened perf counters.
+	 * It initialises first (metric order), so refuse here rather than let
+	 * --print-schema claim a proxy with no source; the metric then reads
+	 * unavailable, which is what the samples show anyway. */
 	if (intp_llcmr_event_family())
 		return 0;
 	errno = ENODATA;

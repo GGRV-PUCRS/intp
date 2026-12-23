@@ -145,8 +145,7 @@ INTP_BACKEND_REGISTER(fake_ebpf);
  * test pins down, so every open disables them. An id that matches no
  * registered backend (a -Dwith_ebpf=disabled build) is a harmless
  * no-op; the eBPF backends carry their own coverage in the live suite. */
-#define EBPF_OFF_IDS \
-	"ebpf_bytes", "ebpf_softirq", "ebpf_svctm", "ebpf_sched", "ebpf_perf"
+#define EBPF_OFF_IDS "ebpf_bytes", "ebpf_softirq", "ebpf_svctm", "ebpf_sched"
 
 static const char *ebpf_off[] = {EBPF_OFF_IDS, NULL};
 static const struct intp_options OPTS_EBPF_OFF = {

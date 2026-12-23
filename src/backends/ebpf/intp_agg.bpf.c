@@ -2,9 +2,10 @@
 /*
  * Ported from across-intp:
  *   variants/v3.3-ebpf-core-cgroup/src/intp_agg.bpf.c @ e4b0e4cce1b2 (tag v0.2.6)
- * BPF programs frozen; identical to the origin apart from this header
- * and comments that cite ADR-0015 or ADR-0017 where the origin cites
- * its D25 or D27.
+ * BPF programs frozen; identical to the origin apart from this header,
+ * comments that cite ADR-0015 or ADR-0017 where the origin cites its D25
+ * or D27, and the two perf_event programs of llcmr, which are gone
+ * (ADR-0021).
  * Per-cgroup blk charges a request to its owner cgroup (bio->bi_blkg,
  * read at block_rq_issue) when the target has its own io css, and
  * otherwise to its submitter (stamped at block_rq_insert), keyed by
@@ -752,50 +753,3 @@ int tp_softirq_exit(struct trace_event_raw_softirq *ctx)
     return 0;
 }
 
-/* =====================================================================
- * llcmr -- LLC miss ratio via perf_event BPF programs
- *
- * Userspace opens two perf_event counters (HW_CACHE_L3 references and
- * misses) in cgroup mode (PERF_FLAG_PID_CGROUP) bound to the target cgroup
- * and attaches these programs to each. cgroup-mode counters only accrue
- * while a task of the target cgroup is on-CPU, so per-cgroup attribution is
- * finished by the open flag -- these probes just fold the period-scaled
- * overflow into both agg_global and the target's per-cgroup slot.
- *
- * NOTE on reading sample_period from ctx: BPF_CORE_READ() on
- * bpf_perf_event_data hits the wrong offset and returns 0 (verified on V3 /
- * Sapphire Rapids / kernel 6.8). Direct field access is the verifier-blessed
- * path.
- * ===================================================================== */
-
-SEC("perf_event")
-int perf_llc_refs(struct bpf_perf_event_data *ctx)
-{
-    struct intp_config *cfg = intp_cfg();
-
-    struct intp_counters *g = agg_global_slot();
-    if (!g) return 0;
-    __sync_fetch_and_add(&g->llc_refs, ctx->sample_period);
-
-    if (cfg && !cfg->system_wide) {
-        struct intp_counters *p = target_cgroup_slot(cfg);
-        if (p) __sync_fetch_and_add(&p->llc_refs, ctx->sample_period);
-    }
-    return 0;
-}
-
-SEC("perf_event")
-int perf_llc_misses(struct bpf_perf_event_data *ctx)
-{
-    struct intp_config *cfg = intp_cfg();
-
-    struct intp_counters *g = agg_global_slot();
-    if (!g) return 0;
-    __sync_fetch_and_add(&g->llc_misses, ctx->sample_period);
-
-    if (cfg && !cfg->system_wide) {
-        struct intp_counters *p = target_cgroup_slot(cfg);
-        if (p) __sync_fetch_and_add(&p->llc_misses, ctx->sample_period);
-    }
-    return 0;
-}
