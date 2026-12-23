@@ -1065,7 +1065,9 @@ static int sync_once(struct pid_list *procs, int *changed, bool *moved)
 					    left, news, left);
 
 	rc = left > 0 || g_tgt.ctrl.n == 0 ? enrol(want, left) : 0;
-	*moved |= rc > 0 && n_new < left;
+	/* More than the new ones have joined. One that is not new, and has not
+	 * joined, has ended. */
+	*moved |= rc > (int)n_new;
 	*changed += back + (rc > 0 ? rc : 0);
 	/* A thread can start others before it joins, and these are not in the
 	 * groups. One that went back may have been about to enter the cgroup:
@@ -1123,7 +1125,8 @@ static int sync_groups(void)
 	}
 	if (again != 0)
 		return -1;
-	if (moved && g_tgt.started && !told) {
+	/* One that could not join the last time was not in the groups either. */
+	if (moved && g_tgt.started && !g_tgt.left_out && !told) {
 		fprintf(stderr,
 			"intp: a thread of the target was taken out of its "
 			"resctrl monitoring group; it is back, and mbw and "

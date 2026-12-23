@@ -963,6 +963,38 @@ static void test_host_part_without_counter(void)
 	take_resctrl();
 }
 
+/* One that joins late, or while another one ends, was not taken out of the
+ * group. intp says that only once, and has not yet when this runs. */
+static void test_not_taken_out(void)
+{
+	const struct intp_core_backend *b = backend("mbw", "resctrl_mbm");
+
+	put_resctrl(1);
+	put(CGROUP_THREADS, "100\n102\n");
+	INTP_EXPECT_EQ(b->init(), 0);
+	put(CGROUP_THREADS, "100\n102\n103\n");
+
+	int lock = lock_dir("/sys/fs/resctrl");
+
+	listen_to_intp();
+	EXPECT_SAMPLE(b, 1, REBASED);
+	close(lock);
+	EXPECT_SAMPLE(b, 1, REBASED);
+	INTP_EXPECT(strstr(heard(), "taken out") == NULL);
+	INTP_EXPECT_STREQ(content(in_group(".", "tasks")), "100\n102\n103\n");
+	EXPECT_SAMPLE(b, 1, 0);
+
+	put(CGROUP_THREADS, "100\n102\n103\n104\n");
+	put(in_group(".", "tasks"), "100\n102\n");
+	fake.ended = "103\n";
+	listen_to_intp();
+	EXPECT_SAMPLE(b, 1, REBASED);
+	INTP_EXPECT_STREQ(heard(), "");
+	INTP_EXPECT_STREQ(content(in_group(".", "tasks")), "100\n102\n104\n");
+	b->cleanup();
+	take_resctrl();
+}
+
 /* ---- control groups ----------------------------------------------------- */
 
 static void test_control_groups(void)
@@ -1582,6 +1614,7 @@ int main(void)
 	test_host_group_removed();
 	test_host_parts();
 	test_host_part_without_counter();
+	test_not_taken_out();
 	test_control_groups();
 	test_no_group();
 	test_short_lived();
