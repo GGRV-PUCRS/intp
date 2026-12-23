@@ -37,7 +37,8 @@ struct perfev_count {
 struct perfev_set {
 	struct perfev_counter {
 		int fd;
-		pid_t tid; /* the thread that it was opened for, or 0 */
+		int clock_fd; /* measures `enabled` for it, or -1 */
+		pid_t tid;    /* the thread that it was opened for, or 0 */
 		struct perfev_count base, now;
 	} *v;
 	int n;

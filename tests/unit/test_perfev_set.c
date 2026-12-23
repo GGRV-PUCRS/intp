@@ -374,6 +374,51 @@ static void test_open_system(void)
 	INTP_EXPECT_EQ(errno, EACCES);
 }
 
+/* A pipe in the place of the only counter of the set: the test says what it
+ * reads. */
+static void replace_counter(struct perfev_set *s)
+{
+	int p[2];
+
+	INTP_EXPECT_EQ(s->n, 1);
+	INTP_EXPECT_EQ(pipe2(p, O_NONBLOCK | O_CLOEXEC), 0);
+	perfev_close(s->v[0].fd);
+	perfev_close(s->v[0].clock_fd);
+	s->v[0].fd = p[0];
+	s->v[0].clock_fd = -1;
+	wr[0] = p[1];
+}
+
+/* A child ended while its counter waited for a turn on the PMU. The time that
+ * it had been waiting is not in that of the counter. */
+static void test_clock(void)
+{
+	struct perfev_set s;
+	int p[2];
+
+	INTP_EXPECT_EQ(perfev_set_alloc(&s, 1), 0);
+	replace_counter(&s);
+	INTP_EXPECT_EQ(pipe2(p, O_NONBLOCK | O_CLOEXEC), 0);
+	s.v[0].clock_fd = p[0];
+	wr[1] = p[1];
+	count(0, 0, 0, 0);
+	count(1, 0, 10, 10);
+	INTP_EXPECT_EQ(perfev_set_start(&s), 0);
+	count(0, 100, 50, 50);
+	count(1, 0, 110, 110);
+	EXPECT_EVENTS(&s, 200);
+	/* It does not wait. */
+	count(0, 200, 150, 150);
+	count(1, 0, 210, 210);
+	EXPECT_EVENTS(&s, 100);
+	/* There is no reading without the clock. */
+	count(0, 300, 250, 250);
+	EXPECT_EVENTS(&s, -1);
+	close(wr[0]);
+	close(wr[1]);
+	perfev_set_free(&s);
+}
+
 int main(void)
 {
 	INTP_TEST_BEGIN("backends/perfev-set");
@@ -386,6 +431,7 @@ int main(void)
 	test_open_threads();
 	test_open_again();
 	test_left_behind();
+	test_clock();
 	test_open_system();
 
 	char p[64];

@@ -145,7 +145,7 @@ int perfev_set_alloc(struct perfev_set *s, int n)
 	s->v = n > 0 ? calloc((size_t)n, sizeof(*s->v)) : NULL;
 	s->n = s->v ? n : 0;
 	for (int i = 0; i < s->n; i++)
-		s->v[i].fd = -1;
+		s->v[i].fd = s->v[i].clock_fd = -1;
 	return s->v ? 0 : -1;
 }
 
@@ -153,22 +153,34 @@ void perfev_set_free(struct perfev_set *s)
 {
 	int saved = errno;
 
-	for (int i = 0; i < s->n; i++)
+	for (int i = 0; i < s->n; i++) {
 		perfev_close(s->v[i].fd);
+		perfev_close(s->v[i].clock_fd);
+	}
 	free(s->v);
 	memset(s, 0, sizeof(*s));
 	errno = saved;
 }
 
 /* The three words are those of the read_format that every event here has. */
+static bool read_count(int fd, struct perfev_count *c)
+{
+	return read(fd, c, sizeof(*c)) == (ssize_t)sizeof(*c);
+}
+
 static int read_counters(struct perfev_set *s)
 {
 	for (int i = 0; i < s->n; i++) {
 		struct perfev_counter *c = &s->v[i];
+		struct perfev_count clock = {0};
 
-		if (c->fd >= 0 && read(c->fd, &c->now, sizeof(c->now)) !=
-					  (ssize_t)sizeof(c->now))
+		if (c->fd < 0)
+			continue;
+		if (!read_count(c->fd, &c->now) ||
+		    (c->clock_fd >= 0 && !read_count(c->clock_fd, &clock)))
 			return -1;
+		if (clock.enabled > c->now.enabled)
+			c->now.enabled = clock.enabled;
 	}
 	return 0;
 }
@@ -534,6 +546,21 @@ int perfev_target_threads(const pid_t *pids, int n_pids, pid_t **tids_out)
 	return (int)kept;
 }
 
+/* When a child of the thread ends while its counter waits for a turn on the
+ * PMU, the kernel leaves out how long it had been waiting, so that the counter
+ * seems to have had more turns than it did (perf_event_exit_event(), at least
+ * from Linux 5.15 to 7.3). An event of the kernel's own never waits: this one
+ * counts nothing, but has the right time. */
+static int open_clock(struct perfev_counter *c)
+{
+	c->clock_fd = perfev_open(PERF_TYPE_SOFTWARE, PERF_COUNT_SW_DUMMY,
+				  c->tid, -1);
+	return c->clock_fd < 0 && (errno == EMFILE || errno == ENFILE ||
+				   errno == ENOMEM)
+		       ? -1
+		       : 0;
+}
+
 /* A pair in each of the n places: the threads of tids or, without them, pid on
  * each of cpus. */
 static int open_pairs(const pid_t *tids, pid_t pid, const int *cpus, int n,
@@ -562,7 +589,14 @@ static int open_pairs(const pid_t *tids, pid_t pid, const int *cpus, int n,
 		else
 			perfev_close(fd_loads);
 		misses->v[i].fd = fd_misses;
-		misses->v[i].tid = tids ? tids[i] : 0;
+		if (tids) {
+			misses->v[i].tid = tids[i];
+			if (loads)
+				loads->v[i].tid = tids[i];
+			if ((loads && open_clock(&loads->v[i]) != 0) ||
+			    open_clock(&misses->v[i]) != 0)
+				goto fail;
+		}
 		if (rc == PERFEV_LLC_ARCH)
 			family = PERFEV_LLC_ARCH;
 		opened++;
