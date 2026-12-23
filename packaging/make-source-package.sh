@@ -2,7 +2,8 @@
 # SPDX-License-Identifier: MIT
 #
 # make-source-package.sh — build the signed (or unsigned) Debian SOURCE
-# packages for PPA upload, one per Ubuntu series.
+# packages: one for Debian (--series none) or one per Ubuntu series for
+# the PPA.
 #
 # Why this exists: the canonical packaging lives in packaging/debian/
 # and day-to-day binary builds use a gitignored `debian ->
@@ -49,8 +50,7 @@
 #
 # Produces in ../ : intp_<uv>.orig.tar.gz and, per series,
 # intp_<v>.debian.tar.xz, intp_<v>.dsc, intp_<v>_source.changes
-# (+ .buildinfo). Upload to staging first:
-#   dput ppa:norohim/intp-staging ../intp_<v>_source.changes
+# (+ .buildinfo). The last lines name the upload command.
 
 set -eu
 
@@ -214,5 +214,8 @@ echo "==> artifacts:"
 ls -la "$ORIG" "${BUILT[@]}"
 echo
 echo "==> next: lintian -EvIL +pedantic <changes>; then"
-echo "    dput ppa:norohim/intp-staging ${BUILT[*]}"
+case "$SERIES_LIST" in
+none) echo "    dput mentors ${BUILT[*]}" ;;
+*) echo "    dput ppa:norohim/intp-staging ${BUILT[*]}" ;;
+esac
 [ "$SIGNED" = 1 ] || echo "==> NOTE: built UNSIGNED (test mode); rerun with --signed for upload"

@@ -11,4 +11,6 @@
 #               compiler probe artefacts — none of it source)
 #   docs/images/  repository page images, left out of the orig tarball by
 #               .gitattributes
-extend-diff-ignore = "^(\.[^/]+|build|docs/images)/"
+#   packaging/debian/  the orig tarball's own copy of this directory, so a
+#               packaging change builds against the same tarball
+extend-diff-ignore = "^(\.[^/]+|build|docs/images|packaging/debian)/"

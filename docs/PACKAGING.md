@@ -76,20 +76,20 @@ packaging/debian/
 ├── changelog              # Debian changelog (separate from upstream CHANGELOG.md)
 ├── copyright              # DEP-5, lists vendored deps if any
 ├── rules                  # dh-based, very short
-├── source/format          # 3.0 (quilt) or (native), TBD
-├── intp.install
+├── README.source
+├── source/                # format (3.0 quilt) and dpkg-source options
+├── intp.install           # binary and manpage
 ├── libintp0.install
 ├── libintp-dev.install
-├── intp-doc.install
-├── intp.manpages
-├── intp-collector.service # NOT installed in 0.9.x — example only
-│                          # (packaging/systemd/; ship + harden at 1.0)
-├── intp.lintian-overrides # only with explicit justification
+├── intp-doc.docs
+├── watch                  # tracks the signed tags
+├── upstream/              # signing key and metadata
 └── tests/                 # autopkgtest entries
 ```
 
 `debian/rules` uses `dh $@ --buildsystem=meson`. No patches needed for
-the upstream tarball — it builds straight.
+the upstream tarball — it builds straight. The example service in
+`packaging/systemd/` is not installed; it ships, hardened, at 1.0.
 
 `packaging/debian/` targets Debian unstable. The `lintian` workflow
 builds it on trixie (amd64) and sid (amd64 and arm64), with the test
@@ -132,13 +132,8 @@ We aim for **zero errors** and minimal, justified warnings. The
 acceptance bar for the personal PPA, mentors.debian.net, and the
 NEW-queue review.
 
-Common warnings we currently override:
-
-- `package-contains-no-arch-dependent-files` for `intp-doc` (correct
-  for a `Architecture: all` doc package).
-
-Anything else gets an `intp.lintian-overrides` entry only if the
-maintainer is confident it is wrong, with a comment explaining why.
+No override is in use. A tag gets one only if the maintainer is
+confident it is wrong, with a comment explaining why.
 
 ### Debian upload
 
@@ -149,12 +144,19 @@ gate passes and the tag is on `main`:
 ```bash
 # source package for unstable, version as committed in debian/changelog
 packaging/make-source-package.sh --series none --signed
-lintian -EvIL +pedantic ../intp_0.11.0-1_source.changes
+# with the lintian of sid; older ones do not know the current Policy
+lintian --profile debian -EvIL +pedantic ../intp_0.11.0-1_source.changes
 dput mentors ../intp_0.11.0-1_source.changes
 ```
 
 [mentors.debian.net](https://mentors.debian.net) holds the package for
-review; a Debian Developer uploads it to the archive.
+review. Then file the Request For Sponsorship (RFS), a bug against
+`sponsorship-requests`; the package page on mentors has the template. A
+Debian Developer uploads the package to the archive.
+
+A change to the packaging alone keeps the orig tarball: branch from the
+tag, change only `packaging/debian/`, and build with that tarball in
+`../`.
 
 ### Personal PPA workflow
 
@@ -271,7 +273,7 @@ are the two binary tarballs and the `meson dist` source tarball, each
 with a `.sha256`. Before publishing the draft:
 
 ```bash
-# attach the orig tarball the PPA uploads were built from (see
+# attach the orig tarball the source packages were built from (see
 # "Tarball discipline") and detached signatures for the tarballs
 gpg --armor --detach-sign ../intp_0.10.0.orig.tar.gz
 gh release upload v0.10.0 ../intp_0.10.0.orig.tar.gz ../intp_0.10.0.orig.tar.gz.asc
