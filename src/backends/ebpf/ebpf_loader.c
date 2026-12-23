@@ -28,6 +28,9 @@
 
 #include <sys/stat.h>
 #include <sys/types.h>
+#include <sys/vfs.h>
+
+#include <linux/magic.h>
 
 #include <bpf/bpf.h>
 #include <bpf/libbpf.h>
@@ -366,8 +369,9 @@ static int set_target(const struct intp_core_target *t, __u64 cgid)
 		return -1;
 	st.cfg = cfg;
 	if (before) /* or the map fills up with cgroups that are gone */
-		(void)bpf_map_delete_elem(
-			bpf_map__fd(st.skel->maps.agg_per_cgroup), &before);
+		(void)bpf_map_delete_elem(bpf_map__fd(
+						  st.skel->maps.agg_per_cgroup),
+					  &before);
 
 	/* ------- cgroup_skb ingress+egress on the target cgroup fd -------
 	 * Canonical per-cgroup netp (v3.3 C1). Only in container mode
@@ -427,9 +431,19 @@ int intp_ebpf_acquire(void)
 
 	/* The inode number of a cgroup v2 directory is the id that
 	 * bpf_get_current_cgroup_id() returns (v3.3 DESIGN §3). Without one,
-	 * v3.3 counted for the whole system. */
-	if (t && t->cgroup_path && stat(t->cgroup_path, &sb) != 0)
-		return -1;
+	 * v3.3 counted for the whole system. No task has the number of a
+	 * cgroup v1 directory, so the programs would count nothing. */
+	if (t && t->cgroup_path) {
+		struct statfs fs;
+
+		if (stat(t->cgroup_path, &sb) != 0 ||
+		    statfs(t->cgroup_path, &fs) != 0)
+			return -1;
+		if (fs.f_type != CGROUP2_SUPER_MAGIC) {
+			errno = EOPNOTSUPP;
+			return -1;
+		}
+	}
 	if (st.skel && st.cfg.target_cgid == sb.st_ino) {
 		st.refcnt++;
 		return 0;

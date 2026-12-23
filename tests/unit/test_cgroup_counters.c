@@ -30,6 +30,7 @@ static const char *const files[] = {
 static char top[] = "/tmp/intp-cgroup-XXXXXX";
 static char cg[64], old[64];
 static unsigned long long count; /* in every file */
+static int version1; /* cgroup v1 has the CPU time in a file of its own */
 
 static void file_path(char *out, size_t size, const char *dir, size_t i)
 {
@@ -49,7 +50,9 @@ static void write_files(const char *dir)
 			INTP_EXPECT(0 && "cannot write a file of the test");
 			return;
 		}
-		if (i == 0)
+		if (i == 0 && version1)
+			fputs("nr_periods 0\nnr_throttled 0\n", f);
+		else if (i == 0)
 			fprintf(f,
 				"usage_usec %llu\nuser_usec 0\n"
 				"throttled_usec %llu\n",
@@ -241,6 +244,34 @@ static void pass_ms(long ms)
 	nanosleep(&t, NULL);
 }
 
+/* A cgroup v1 directory gives the CPU time in ns, and in another file. */
+static void test_version1(void)
+{
+	unsigned long long before = count;
+	double from = intp_core_now(), v, to;
+	char p[128];
+	FILE *f;
+
+	snprintf(p, sizeof(p), "%s/cpuacct.usage", cg);
+	version1 = 1;
+	pass_ms(20);
+	count += 1000;
+	write_files(cg);
+	f = fopen(p, "w");
+	INTP_EXPECT_NOT_NULL(f);
+	if (!f)
+		return;
+	fprintf(f, "%llu\n", count * 1000);
+	fclose(f);
+	v = read_one(&metrics[1]);
+	to = intp_core_now();
+	INTP_EXPECT(v >= (double)(count - before) / metrics[1].full * 100.0 /
+				 (to - base[1].from) * 0.999);
+	INTP_EXPECT(v <= (double)(count - before) / metrics[1].full * 100.0 /
+				 (from - base[1].to) * 1.001);
+	unlink(p);
+}
+
 int main(void)
 {
 	INTP_TEST_BEGIN("backends/cgroup-counters");
@@ -323,6 +354,8 @@ int main(void)
 	count += 1000;
 	write_files(cg);
 	read_all("with a lower limit", 1000);
+
+	test_version1();
 
 	intp_core_cleanup_backends(&ctx);
 	intp_portable_cleanup();

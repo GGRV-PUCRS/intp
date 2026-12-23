@@ -11,7 +11,8 @@
  *   cgroup		native per-cgroup CPU via cgroup v2 cpu.stat
  *			usage_usec. Selected when the target names a
  *			cgroup v2 path. Counts all current+future tasks
- *			in the cgroup (no PID snapshot).
+ *			in the cgroup (no PID snapshot). cpuacct.usage
+ *			of a cgroup v1 directory is the same.
  *   procfs_pid		per-PID via /proc/<pid>/stat utime+stime,
  *			normalized by /proc/stat total jiffies delta.
  *			Selected when the target has PIDs but no usable
@@ -58,41 +59,43 @@ static struct {
 	double ncpus; /* normalization basis, may be fractional */
 } cg_state;
 
-static int cpu_cgroup_usage(const char *cgpath, unsigned long long *out)
+static int usage_from(const char *cgpath, const char *file, const char *format,
+		      unsigned long long *out)
 {
-	char path[512];
+	char path[512], line[128];
+	int rc = -1;
 
-	snprintf(path, sizeof(path), "%s/cpu.stat", cgpath);
+	snprintf(path, sizeof(path), "%s/%s", cgpath, file);
 
 	FILE *f = fopen(path, "r");
 
 	if (!f)
 		return -1;
-
-	char line[128];
-	int rc = -1;
-
-	while (fgets(line, sizeof(line), f)) {
-		if (sscanf(line, "usage_usec %llu", out) == 1) {
+	while (rc != 0 && fgets(line, sizeof(line), f))
+		if (sscanf(line, format, out) == 1)
 			rc = 0;
-			break;
-		}
-	}
 	fclose(f);
 	return rc;
+}
+
+static int cpu_cgroup_usage(const char *cgpath, unsigned long long *out)
+{
+	if (usage_from(cgpath, "cpu.stat", "usage_usec %llu", out) == 0)
+		return 0;
+	if (usage_from(cgpath, "cpuacct.usage", "%llu", out) != 0)
+		return -1;
+	*out /= 1000; /* ns */
+	return 0;
 }
 
 static int cpu_cgroup_probe(void)
 {
 	const struct intp_core_target *t = intp_core_target_get();
 
-	if (!t || !t->cgroup_path)
-		return -1;
+	unsigned long long used;
 
-	char path[512];
-
-	snprintf(path, sizeof(path), "%s/cpu.stat", t->cgroup_path);
-	return (access(path, R_OK) == 0) ? 0 : -1;
+	return t && t->cgroup_path ? cpu_cgroup_usage(t->cgroup_path, &used)
+				   : -1;
 }
 
 static int cpu_cgroup_init(void)
@@ -153,10 +156,12 @@ static void cpu_cgroup_cleanup(void)
 static const struct intp_core_backend cpu_cgroup_backend = {
 	.metric = "cpu",
 	.id = "cgroup",
-	.description = "native per-cgroup CPU time via cgroup v2 cpu.stat",
+	.description = "native per-cgroup CPU time via cpu.stat (cgroup v2) or "
+		       "cpuacct.usage (v1)",
 	.model = "cgroup_cpustat_share",
 	.scope = "cgroup",
-	.requires = "requires a cgroup target with readable cpu.stat",
+	.requires = "requires a cgroup target with readable cpu.stat or "
+		    "cpuacct.usage",
 	.priority = INTP_PRIORITY_MEDIUM,
 	.probe = cpu_cgroup_probe,
 	.init = cpu_cgroup_init,
