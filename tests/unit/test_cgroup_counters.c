@@ -256,6 +256,17 @@ int main(void)
 	write_files(cg);
 	read_all("after a failed reading", 10000);
 
+	/* The counters of the same cgroup start over, as when a controller is
+	 * turned off and on again. What they had counted is lost. */
+	pass_ms(20);
+	count = 3000;
+	write_files(cg);
+	read_none("counting from zero", 1);
+	pass_ms(20);
+	count += 4000;
+	write_files(cg);
+	read_all("after it counted from zero", 4000);
+
 	/* The cgroup is another one. The count tells nothing when the new one
 	 * has already used more than the old one had. */
 	pass_ms(20);

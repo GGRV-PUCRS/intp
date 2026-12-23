@@ -134,6 +134,18 @@ double intp_core_now(void)
 	return (double)ts.tv_sec + (double)ts.tv_nsec / 1e9;
 }
 
+int intp_core_count(unsigned long long *prev, unsigned long long now,
+		    unsigned long long *count)
+{
+	unsigned long long before = *prev;
+
+	*prev = now;
+	if (now < before)
+		return INTP_CORE_REBASED;
+	*count = now - before;
+	return 0;
+}
+
 /* The cgroup of a backend that could not be opened again: none is it, so
  * the next sample tries once more. */
 #define NOT_OPEN ((ino_t) - 1)

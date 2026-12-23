@@ -123,25 +123,19 @@ static int cpu_cgroup_read(struct intp_core_sample *out, double interval_sec)
 		return -1;
 
 	const struct intp_core_target *t = intp_core_target_get();
-	unsigned long long now = 0;
+	unsigned long long now = 0, used = 0;
 
 	if (cpu_cgroup_usage(t->cgroup_path, &now) != 0)
 		return -1;
-
-	/* A cgroup that was removed and created again, as when a service
-	 * restarts, counts from zero: the plain difference wrapped, and cpu
-	 * read 100 for one sample. */
-	double d_usec =
-		(double)(now >= cg_state.usage_usec ? now - cg_state.usage_usec
-						    : now);
-
-	cg_state.usage_usec = now;
+	if (intp_core_count(&cg_state.usage_usec, now, &used) != 0)
+		return INTP_CORE_REBASED;
 
 	/* % of total machine CPU over the window — same normalization
 	 * basis as procfs_pid (target CPU time / total available CPU
 	 * time across cores). */
 	double avail_usec = cg_state.ncpus * interval_sec * 1e6;
-	double v = (avail_usec > 0.0) ? (d_usec / avail_usec) * 100.0 : 0.0;
+	double v =
+		(avail_usec > 0.0) ? ((double)used / avail_usec) * 100.0 : 0.0;
 
 	if (v < 0.0)
 		v = 0.0;

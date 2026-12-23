@@ -145,18 +145,14 @@ static int blk_cgroup_read(struct intp_core_sample *out, double interval_sec)
 		return -1;
 
 	const struct intp_core_target *t = intp_core_target_get();
-	unsigned long long now = 0;
+	unsigned long long now = 0, bytes = 0;
 
 	if (blk_cgroup_bytes(t->cgroup_path, &now) != 0)
 		return -1;
+	if (intp_core_count(&cg.prev_bytes, now, &bytes) != 0)
+		return INTP_CORE_REBASED;
 
-	/* Guard against counter reset (cgroup recreated) -> unsigned wrap. */
-	double d_bytes =
-		(now >= cg.prev_bytes) ? (double)(now - cg.prev_bytes) : 0.0;
-
-	cg.prev_bytes = now;
-
-	double bps = d_bytes / interval_sec;
+	double bps = (double)bytes / interval_sec;
 	double v = (cg.bw_bps > 0) ? (bps / (double)cg.bw_bps) * 100.0 : 0.0;
 
 	if (v < 0.0)

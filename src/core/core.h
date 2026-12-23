@@ -138,6 +138,11 @@ const char *intp_core_status_str(enum intp_core_status s);
 typedef int (*intp_core_read_fn)(struct intp_core_sample *out,
 				 double interval_sec);
 
+/* What a counter counted since *prev, which becomes now. Returns 0, or
+ * INTP_CORE_REBASED when it is lower than before. */
+int intp_core_count(unsigned long long *prev, unsigned long long now,
+		    unsigned long long *count);
+
 /* CLOCK_MONOTONIC, in seconds. */
 double intp_core_now(void);
 

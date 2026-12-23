@@ -652,16 +652,16 @@ static int psi_sample(psi_state_t *s, struct intp_core_sample *out,
 {
 	if (!s->valid)
 		return -1;
-	unsigned long long cur = 0;
+	unsigned long long cur = 0, d = 0;
 
 	if (psi_some_total_us(s->path, &cur) != 0)
 		return -1;
-	double d = (cur >= s->prev_us) ? (double)(cur - s->prev_us) : 0.0;
+	if (intp_core_count(&s->prev_us, cur, &d) != 0)
+		return INTP_CORE_REBASED;
 
-	s->prev_us = cur;
 	double iv_us = interval_sec * 1.0e6;
 
-	out->value = (iv_us > 0.0) ? clamp_pct(d / iv_us * 100.0) : 0.0;
+	out->value = (iv_us > 0.0) ? clamp_pct((double)d / iv_us * 100.0) : 0.0;
 	out->status = INTP_CORE_OK;
 	out->backend_id = bid;
 	out->note = NULL;
@@ -984,18 +984,16 @@ static int schedthr_read(struct intp_core_sample *out, double iv)
 {
 	if (!schedthr_st.valid)
 		return -1;
-	unsigned long long cur = 0;
+	unsigned long long cur = 0, d = 0;
 
 	if (cpu_stat_throttled_us(schedthr_st.path, &cur) != 0)
 		return -1;
-	double d = (cur >= schedthr_st.prev_us)
-			   ? (double)(cur - schedthr_st.prev_us)
-			   : 0.0;
+	if (intp_core_count(&schedthr_st.prev_us, cur, &d) != 0)
+		return INTP_CORE_REBASED;
 
-	schedthr_st.prev_us = cur;
 	double iv_us = iv * 1.0e6;
 
-	out->value = (iv_us > 0.0) ? clamp_pct(d / iv_us * 100.0) : 0.0;
+	out->value = (iv_us > 0.0) ? clamp_pct((double)d / iv_us * 100.0) : 0.0;
 	out->status = INTP_CORE_OK;
 	out->backend_id = "cpu.stat";
 	out->note = NULL;
