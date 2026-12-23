@@ -253,8 +253,8 @@ identify the code behind a result. Zenodo archives every release from
 The research artifacts are the releases of
 [across-intp](https://github.com/GGRV-PUCRS/across-intp): `v0.1.0` for
 the SBAC-PAD 2026 paper; for the container and VM deployment study,
-`v0.2.7` for the code
-([10.5281/zenodo.25218281](https://doi.org/10.5281/zenodo.25218281))
+`v0.2.8` for the code
+([10.5281/zenodo.25579627](https://doi.org/10.5281/zenodo.25579627))
 and the `v0.2.1` record for the data
 ([10.5281/zenodo.23071202](https://doi.org/10.5281/zenodo.23071202)).
 The dissertation reference will be added after the defense, expected
