@@ -136,7 +136,7 @@ int perfev_open_target(const pid_t *pids, int n_pids, const char *cgroup_path,
 int perfev_open_cpus(pid_t pid, perfev_open_fn open_pair,
 		     struct perfev_set *loads, struct perfev_set *misses);
 
-/* A kernel PMU event alias (/sys/devices/<pmu>/events/<name>, e.g.
+/* A kernel PMU event alias (events/<name> of the PMU, e.g.
  * "event=0x05,umask=0xcf") resolved through the PMU's format/ directory
  * into the perf_event_attr config words. */
 struct perfev_alias {
@@ -152,13 +152,13 @@ struct perfev_alias {
 #define PERFEV_ALIAS_BAD    -1 /* unparsable alias or format/ entry */
 
 /* Resolve events/<name> of the PMU directory pmu_dir (a sysfs path such
- * as /sys/devices/uncore_imc_0). Each alias term "field=value" (or a bare
- * "field", value 1) is placed into the bit ranges format/<field> gives,
- * e.g. "config:0-7" or "config:8-15,32-35", low value bits first. The
- * terms config, config1 and config2 without a format/ entry set the
- * whole word. A term whose field has no format/ entry, a "?" parameter
- * placeholder, a value wider than its field, or a format/ entry outside
- * config..config2 make the alias PERFEV_ALIAS_BAD. */
+ * as /sys/bus/event_source/devices/uncore_imc_0). Each alias term
+ * "field=value" (or a bare "field", value 1) is placed into the bit ranges
+ * format/<field> gives, e.g. "config:0-7" or "config:8-15,32-35", low value
+ * bits first. The terms config, config1 and config2 without a format/ entry
+ * set the whole word. A term whose field has no format/ entry, a "?"
+ * parameter placeholder, a value wider than its field, or a format/ entry
+ * outside config..config2 make the alias PERFEV_ALIAS_BAD. */
 int perfev_resolve_alias(const char *pmu_dir, const char *name,
 			 struct perfev_alias *out);
 
@@ -212,10 +212,19 @@ struct perfev_imc_encoding {
 int perfev_open_uncore_imc_intel(int **fds_out,
 				 struct perfev_imc_encoding *enc);
 
-/* Convenience: open AMD Data Fabric DRAM events on every amd_df PMU. */
+/* The data that the AMD data fabric moves to and from DRAM, in counts of 64
+ * bytes: one event per memory channel, dram_channel_data_controller_0 to _7
+ * in the event lists of perf. Only Zen to Zen 3 have them, see
+ * detect_perf_amd_df(). */
+#define PERFEV_AMD_DF_EVENTS 8
+void perfev_amd_df_events(struct perfev_alias ev[PERFEV_AMD_DF_EVENTS]);
 int perfev_open_amd_df(int **fds_out);
 
-/* Convenience: open ARM CMN HN-F memory controller events. */
+/* The requests of the home nodes of an ARM CMN mesh to the memory controllers,
+ * each of one line of 64 bytes at most. -1 for a mesh that has no
+ * hnf_mc_reqs; the bandwidth of the others alone would be too low, so
+ * perfev_open_arm_cmn() fails then. */
+int perfev_arm_cmn_event(const char *pmu_dir, struct perfev_alias *ev);
 int perfev_open_arm_cmn(int **fds_out);
 
 void perfev_close(int fd);

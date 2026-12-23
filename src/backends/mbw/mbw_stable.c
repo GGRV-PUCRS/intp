@@ -7,11 +7,14 @@
  * Formulas and backend order preserved verbatim; registration moved
  * from the per-metric accessor singleton to the ADR-0001 linker
  * section. The IMC backend takes its CAS_COUNT encoding and bytes per
- * count from the kernel's sysfs aliases (ADR-0016).
+ * count from the kernel's sysfs aliases (ADR-0016). The origin counts one
+ * memory channel of eight on AMD, and nothing on ARM.
  *
- *   perf_uncore_imc	Intel uncore IMC CAS_COUNT.RD/WR (CAP_SYS_ADMIN)
- *   perf_amd_df	AMD Data Fabric DRAM data beats (CAP_SYS_ADMIN)
- *   perf_arm_cmn	ARM CMN HN-F memory traffic (CAP_SYS_ADMIN)
+ *   perf_uncore_imc	Intel uncore IMC CAS_COUNT.RD/WR (CAP_PERFMON)
+ *   perf_amd_df	AMD Data Fabric DRAM data beats of every memory
+ *			channel, Zen to Zen 3 (CAP_PERFMON)
+ *   perf_arm_cmn	ARM CMN HN-F requests to the memory controllers
+ *			(CAP_PERFMON)
  *   resctrl_mbm	resctrl mbm_total_bytes fallback (when uncore
  *			PMU unavailable)
  *
@@ -379,11 +382,11 @@ static const struct intp_core_backend b_resctrl = {
 static const struct intp_core_backend b_imc = {
 	.metric = "mbw",
 	.id = "perf_uncore_imc",
-	.description = "Intel uncore IMC CAS_COUNT.RD+WR (CAP_SYS_ADMIN)",
+	.description = "Intel uncore IMC CAS_COUNT.RD+WR (CAP_PERFMON)",
 	.model = "imc_cas_bandwidth_share",
 	.scope = "system",
-	.requires = "requires Intel uncore_imc PMU and root (or "
-		    "perf_event_paranoid = -1)",
+	.requires = "requires Intel uncore_imc PMU and root (or CAP_PERFMON, "
+		    "or perf_event_paranoid = -1)",
 	.priority = INTP_PRIORITY_MEDIUM,
 	.probe = imc_probe,
 	.init = imc_init,
@@ -393,11 +396,11 @@ static const struct intp_core_backend b_imc = {
 static const struct intp_core_backend b_amd_df = {
 	.metric = "mbw",
 	.id = "perf_amd_df",
-	.description = "AMD Data Fabric DRAM data beats (CAP_SYS_ADMIN)",
+	.description = "AMD Data Fabric DRAM data beats (CAP_PERFMON)",
 	.model = "df_bandwidth_share",
 	.scope = "system",
-	.requires = "requires AMD amd_df PMU and root (or perf_event_paranoid "
-		    "= -1)",
+	.requires = "requires the amd_df PMU of AMD Zen to Zen 3 and root (or "
+		    "CAP_PERFMON, or perf_event_paranoid = -1)",
 	.priority = INTP_PRIORITY_LOW,
 	.chain_order = 0,
 	.probe = amd_df_probe,
@@ -408,11 +411,11 @@ static const struct intp_core_backend b_amd_df = {
 static const struct intp_core_backend b_arm_cmn = {
 	.metric = "mbw",
 	.id = "perf_arm_cmn",
-	.description = "ARM CMN HN-F memory traffic (CAP_SYS_ADMIN)",
+	.description = "ARM CMN HN-F requests to the memory (CAP_PERFMON)",
 	.model = "cmn_bandwidth_share",
 	.scope = "system",
-	.requires =
-		"requires ARM CMN PMU and root (or perf_event_paranoid = -1)",
+	.requires = "requires ARM CMN PMU and root (or CAP_PERFMON, or "
+		    "perf_event_paranoid = -1)",
 	.priority = INTP_PRIORITY_LOW,
 	.chain_order = 1,
 	.probe = arm_cmn_probe,

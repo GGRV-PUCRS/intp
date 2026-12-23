@@ -44,9 +44,12 @@ int detect_resctrl_mountable(void); /* can mount it ourselves */
 /* perf_event_open capabilities */
 int detect_perf_available(void);
 int detect_perf_paranoid_level(void); /* -1..4, or 4 if unreadable */
-int detect_perf_uncore_imc(void);     /* /sys/devices/uncore_imc_* */
-int detect_perf_amd_df(void);	      /* /sys/devices/amd_df */
-int detect_perf_arm_cmn(void);	      /* /sys/devices/arm_cmn_* */
+int detect_perf_uncore_imc(void);
+/* The data fabric of Zen to Zen 3, whose events for the memory channels are
+ * those of perfev_open_amd_df(). Zen 4 and later have other events. */
+int detect_perf_amd_df(void);
+int detect_amd_zen1_3(const char *cpuinfo); /* text of /proc/cpuinfo */
+int detect_perf_arm_cmn(void);
 
 /* Kernel and environment */
 int detect_kernel_version(int *major, int *minor);

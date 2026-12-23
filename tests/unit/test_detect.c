@@ -274,6 +274,33 @@ static void test_mbw_parsers(void)
 	INTP_EXPECT_EQ(system(cmd), 0);
 }
 
+static int zen1_3(const char *vendor, int family, int model)
+{
+	char txt[256];
+
+	snprintf(txt, sizeof(txt),
+		 "processor\t: 0\nvendor_id\t: %s\ncpu family\t: %d\n"
+		 "model\t\t: %d\nmodel name\t: 9 Eyes\nstepping\t: 1\n",
+		 vendor, family, model);
+	return detect_amd_zen1_3(txt);
+}
+
+/* Zen 4 has other events for the memory channels. */
+static void test_amd_generations(void)
+{
+	INTP_EXPECT(zen1_3("AuthenticAMD", 0x17, 0x01));  /* Naples */
+	INTP_EXPECT(zen1_3("AuthenticAMD", 0x17, 0x31));  /* Rome */
+	INTP_EXPECT(zen1_3("AuthenticAMD", 0x19, 0x01));  /* Milan */
+	INTP_EXPECT(zen1_3("AuthenticAMD", 0x19, 0x21));  /* Vermeer */
+	INTP_EXPECT(!zen1_3("AuthenticAMD", 0x19, 0x11)); /* Genoa */
+	INTP_EXPECT(!zen1_3("AuthenticAMD", 0x19, 0xa0)); /* Bergamo */
+	INTP_EXPECT(!zen1_3("AuthenticAMD", 0x1a, 0x02)); /* Turin */
+	INTP_EXPECT(!zen1_3("AuthenticAMD", 0x15, 0x02));
+	INTP_EXPECT(!zen1_3("GenuineIntel", 0x17, 0x01));
+	INTP_EXPECT(!detect_amd_zen1_3("AuthenticAMD\n"));
+	INTP_EXPECT(!detect_amd_zen1_3(""));
+}
+
 int main(void)
 {
 	INTP_TEST_BEGIN("core/detect");
@@ -325,6 +352,7 @@ int main(void)
 
 	test_mbw_parsers();
 	test_topology();
+	test_amd_generations();
 
 	return INTP_TEST_END();
 }

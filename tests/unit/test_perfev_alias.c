@@ -1,8 +1,8 @@
 /* SPDX-License-Identifier: MIT */
 /*
- * test_perfev_alias.c — sysfs event-alias resolution for the uncore IMC
- * backend (ADR-0016), on the fake trees in
- * tests/fixtures/sysfs/uncore_imc/.
+ * test_perfev_alias.c — the events of the memory controllers: sysfs
+ * event-alias resolution for the uncore IMC backend (ADR-0016), and the
+ * events of AMD and ARM, on the fake trees in tests/fixtures/sysfs/.
  */
 
 #include <stdint.h>
@@ -14,15 +14,20 @@
 
 static char g_dir[1024];
 
-static const char *pmu(const char *variant)
+static const char *pmu_of(const char *kind, const char *variant)
 {
 	const char *root = getenv("INTP_TEST_FIXTURE_DIR");
 
 	if (!root)
 		root = "tests/fixtures";
-	snprintf(g_dir, sizeof(g_dir), "%s/sysfs/uncore_imc/%s/uncore_imc_0",
-		 root, variant);
+	snprintf(g_dir, sizeof(g_dir), "%s/sysfs/%s/%s/%s_0", root, kind,
+		 variant, kind);
 	return g_dir;
+}
+
+static const char *pmu(const char *variant)
+{
+	return pmu_of("uncore_imc", variant);
 }
 
 static int resolve(const char *variant, const char *name,
@@ -152,10 +157,33 @@ static void test_alias_parser(void)
 	INTP_EXPECT(a.bytes_per_count == 0.0);
 }
 
+/* Up to 0.11.0 the first memory channel alone was counted on AMD, and on ARM
+ * a node type without that event, which is always 0. */
+static void test_other_vendors(void)
+{
+	/* EventCode 0x07, 0x47, ... 0x1c7 and UMask 0x38 in perf's
+	 * amdzen{1,2,3}/data-fabric.json, with event = config:0-7,32-35,59-60
+	 * and umask = config:8-15. */
+	static const uint64_t df[] = {
+		0x3807,	     0x3847,	  0x3887,      0x38c7,
+		0x100003807, 0x100003847, 0x100003887, 0x1000038c7,
+	};
+	struct perfev_alias ev[PERFEV_AMD_DF_EVENTS];
+
+	perfev_amd_df_events(ev);
+	for (int i = 0; i < PERFEV_AMD_DF_EVENTS; i++)
+		INTP_EXPECT_EQ((long long)ev[i].config[0], (long long)df[i]);
+
+	INTP_EXPECT_EQ(perfev_arm_cmn_event(pmu_of("arm_cmn", "hnf"), ev), 0);
+	INTP_EXPECT_EQ((long long)ev[0].config[0], 0xd0005);
+	INTP_EXPECT_EQ(perfev_arm_cmn_event(pmu_of("arm_cmn", "hns"), ev), -1);
+}
+
 int main(void)
 {
 	INTP_TEST_BEGIN("backends/perfev-alias");
 	test_alias_parser();
 	test_imc_events();
+	test_other_vendors();
 	return INTP_TEST_END();
 }

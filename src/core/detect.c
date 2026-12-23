@@ -381,20 +381,52 @@ static int dir_glob_present(const char *parent, const char *prefix)
 	return found;
 }
 
+#define PMU_DIR "/sys/bus/event_source/devices"
+
 int detect_perf_uncore_imc(void)
 {
-	return dir_glob_present("/sys/devices", "uncore_imc");
+	return dir_glob_present(PMU_DIR, "uncore_imc");
+}
+
+/* The number of the first line "key : number", or -1. */
+static int cpuinfo_number(const char *txt, const char *key)
+{
+	size_t len = strlen(key);
+
+	for (; txt; txt = strchr(txt, '\n')) {
+		txt += *txt == '\n';
+		if (strncmp(txt, key, len) != 0)
+			continue;
+
+		const char *p = txt + len + strspn(txt + len, " \t");
+
+		if (*p == ':')
+			return atoi(p + 1);
+	}
+	return -1;
+}
+
+int detect_amd_zen1_3(const char *cpuinfo)
+{
+	int family = cpuinfo_number(cpuinfo, "cpu family");
+	int model = cpuinfo_number(cpuinfo, "model") >> 4;
+
+	/* The families and models of perf's mapfile.csv. */
+	return strstr(cpuinfo, "AuthenticAMD") &&
+	       (family == 0x17 ||
+		(family == 0x19 &&
+		 (model == 0 || model == 2 || model == 4 || model == 5)));
 }
 
 int detect_perf_amd_df(void)
 {
-	return dir_exists("/sys/devices/amd_df") ||
-	       dir_glob_present("/sys/devices", "amd_df");
+	return detect_amd_zen1_3(cpuinfo_text()) &&
+	       dir_exists(PMU_DIR "/amd_df");
 }
 
 int detect_perf_arm_cmn(void)
 {
-	return dir_glob_present("/sys/devices", "arm_cmn");
+	return dir_glob_present(PMU_DIR, "arm_cmn");
 }
 
 int detect_kernel_version(int *major, int *minor)
@@ -863,7 +895,7 @@ long detect_memory_bandwidth_max_bps(void)
 	if (sockets < 1)
 		sockets = 1;
 
-	int boxes = detect_mbw_imc_boxes("/sys/devices");
+	int boxes = detect_mbw_imc_boxes(PMU_DIR);
 	int edac = detect_mbw_edac_channels("/sys/devices/system/edac/mc");
 	int dimms = 0;
 	long speed_mt = 0;
