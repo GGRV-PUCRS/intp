@@ -400,7 +400,12 @@ static int open_target(const struct intp_options *opts,
 	intp_plugin_load_all(ctx, ctx->opts.plugin_dirs,
 			     extras ? extras->enabled_plugins : NULL,
 			     ctx->opts.disabled_plugins);
+
+	size_t own = ctx->schema_len;
+
 	intp_plugin_merge_schema(ctx);
+	if (ctx->schema_len > own)
+		ctx->n_active++; /* the metrics of plugins */
 
 	g_open_ctx = ctx;
 	*out = ctx;

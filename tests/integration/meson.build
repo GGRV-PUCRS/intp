@@ -131,6 +131,9 @@ if get_option('with_examples')
                 DIR=@1@
                 OUT=$($BIN --plugin-dir "$DIR" -i 50ms -d 160ms -f jsonl 2>/dev/null)
                 echo "$OUT" | grep -q '"app.hello.tick":0' || exit 1
+                # Its metric is enough to run.
+                NONE=$(printf -- '--disable-metric=%s ' netp nets blk mbw llcmr llcocc cpu)
+                $BIN --plugin-dir "$DIR" --enable-plugin hello-world $NONE -i 20ms -d 1ms -f jsonl | grep -q "app.hello.tick" || exit 1
                 $BIN --plugin-dir "$DIR" --disable-plugin hello-world -i 20ms -d 1ms -f jsonl 2>/dev/null | grep -q "app.hello.tick" && exit 1
                 schema() {
                         n=$1

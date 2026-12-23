@@ -326,7 +326,7 @@ struct intp_ctx {
 	char host[256];
 
 	struct intp_core_selection sel[INTP_CORE_METRICS_COUNT];
-	int n_active; /* metrics with a bound backend */
+	int n_active; /* metrics with a bound backend, 0 when there is none */
 
 	struct intp_sample_buffer buf;
 	struct intp_sample sample;
