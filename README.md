@@ -144,8 +144,8 @@ has well-defined stops. The full breakdown lives in
    install/remove-tested. `v0.9.0` passed the RDT-testbed validation
    gate but was never published.
 4. **Personal PPA on Launchpad** — done: `ppa:norohim/intp` has the
-   profiler since 0.10.0, for 22.04, 24.04 and 26.04, and stays at
-   0.10.2.
+   profiler since 0.10.0, for 22.04, 24.04 and 26.04, and follows the
+   releases.
 5. **Debian sponsorship** — *you are here*: the *Intent To Package*
    (ITP) is [Debian bug 1158791](https://bugs.debian.org/1158791); next are
    the `mentors.debian.net` review and a sponsored upload by a Debian
@@ -173,21 +173,19 @@ sudo apt install intp
   holds betas, release candidates and untested builds. A host that
   installed 0.10.0-beta1 or 0.10.0-beta2 from staging upgrades to
   0.10.0 normally.
-- The PPA stays at 0.10.2. Later versions are meant for Debian, from
-  which Ubuntu takes its packages. If your release does not have them,
-  build from source.
+- The PPA follows the releases, except for 0.11.0, which was left out.
+  The same versions are meant for Debian, from which Ubuntu takes its
+  packages.
 - **Ubuntu 22.04:** the eBPF backends are not built (the archive's
   libbpf is too old); the pure-C engine serves all seven metrics with
   the same output schema.
 - **arm64:** builds, but is not validated — the release gate runs on
   x86_64 only. Metrics a host cannot provide read unavailable.
-- Upgrading from the 0.2.0 placeholder takes `sudo apt install intp`
-  or `sudo apt full-upgrade`, which replace its `libintp1` package with
-  `libintp0`. A plain `apt upgrade` removes no package and keeps `intp`
-  at the placeholder. In 0.10.2, `libintp1` is an
-  empty transitional package, so `apt upgrade` completes the upgrade
-  too; `apt-get upgrade`, which installs no new package, still keeps
-  `intp` back.
+- `sudo apt upgrade` upgrades from 0.10.2, but keeps `intp` back where
+  `libintp1` or `intp-plugin-bpftrace` is installed. Later versions do
+  not have these two packages: `sudo apt install intp` removes them and
+  upgrades. The same command, or `sudo apt full-upgrade`, upgrades from
+  the 0.2.0 placeholder.
 
 Building from source: [docs/BUILDING.md](docs/BUILDING.md).
 

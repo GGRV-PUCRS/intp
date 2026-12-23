@@ -5,8 +5,8 @@ name: PPA build rehearsal
 # upload, with Launchpad's first-alternative Build-Depends resolution.
 # Catches series-specific packaging failures before a staging upload
 # burns a version. Needs no Launchpad access and signs nothing; uploads
-# stay with the maintainer (docs/PACKAGING.md). Manual only: the PPA is
-# frozen at 0.10.2 and the packaging targets Debian (lintian.yml).
+# stay with the maintainer (docs/PACKAGING.md). Manual only: run it for a
+# release, before the upload. lintian.yml builds the packages for Debian.
 
 on:
   workflow_dispatch:

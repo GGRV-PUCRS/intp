@@ -22,6 +22,13 @@
 # the series, so a release upgrade always moves the package forward.
 # One orig tarball serves every series.
 #
+# Every series: the 0.2.0 placeholder of the PPA had the library in the
+# package libintp1, with the paths of libintp0. The copies for the PPA say
+# that libintp0 replaces it. Debian never had that package.
+#
+# jammy and noble: their dpkg does not fill in the priority of a package, as
+# that of Debian does, so the copies name it.
+#
 # jammy (22.04) variant: jammy ships libbpf 0.5 (Build-Depends needs
 # >= 0.8) and no standalone bpftool. The jammy copy drops clang, bpftool,
 # libbpf-dev and linux-bpf-dev and empties EBPF_ARCHES in debian/rules:
@@ -126,10 +133,35 @@ restore_symlink() {
 }
 trap restore_symlink EXIT
 
+# libintp0 takes over the files of the placeholder's libintp1.
+apply_ppa_variant() {
+	local d="$1"
+
+	sed -i '/^Package: libintp0$/a\
+Breaks: libintp1 (<< 0.10.0~)\
+Replaces: libintp1 (<< 0.10.0~)' "$d/control"
+	if [ "$(grep -c -E '^(Breaks|Replaces): libintp1 ' "$d/control")" != 2 ]; then
+		echo "ERROR: PPA variant did not apply cleanly" >&2
+		exit 1
+	fi
+}
+
+# The priority that dpkg fills in since 1.22.13.
+add_priority() {
+	local d="$1"
+
+	sed -i '0,/^Section: /s//Priority: optional\n&/' "$d/control"
+	if [ "$(grep -c '^Priority: optional$' "$d/control")" != 1 ]; then
+		echo "ERROR: the priority was not added" >&2
+		exit 1
+	fi
+}
+
 # Drop the eBPF toolchain from Build-Depends and turn the backends off.
 apply_jammy_variant() {
 	local d="$1"
 
+	add_priority "$d"
 	sed -i -E '/^ (clang|bpftool|libbpf-dev|linux-bpf-dev)[ ,(\[]/d' "$d/control"
 	sed -i 's/^EBPF_ARCHES = .*/EBPF_ARCHES =/' "$d/rules"
 	if grep -q -E '^ (clang|bpftool|libbpf-dev|linux-bpf-dev)[ ,(\[]' "$d/control" ||
@@ -143,6 +175,7 @@ apply_jammy_variant() {
 apply_noble_variant() {
 	local d="$1"
 
+	add_priority "$d"
 	sed -i 's/^ bpftool,$/ linux-tools-generic,/' "$d/control"
 	if grep -q -E '^ bpftool[ ,(\[]' "$d/control" ||
 		! grep -q '^ linux-tools-generic,$' "$d/control"; then
@@ -177,6 +210,7 @@ build_one() {
 		ver="$VERSION"
 	else
 		ver="${VERSION}~ppa${PPA_REV}~ubuntu$(series_version "$series").1"
+		apply_ppa_variant debian
 		if [ "$series" = jammy ]; then
 			apply_jammy_variant debian
 			note=" The eBPF backends are not built on 22.04 (libbpf 0.5);"
