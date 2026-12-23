@@ -518,20 +518,15 @@ static int pebpf_init(struct pebpf_state *ps, int prog_bit)
 {
 	if (intp_ebpf_acquire() != 0)
 		return -1;
-	if (!intp_ebpf_program_ok(prog_bit)) {
-		intp_ebpf_release();
-		return -1;
-	}
+	ps->valid = 1;
 	ps->cgroup_mode = intp_ebpf_have_cgroup();
 	ps->num_cores = detect_cached()->num_cores;
-	ps->valid = 1;
-	return 0;
+	return intp_ebpf_program_ok(prog_bit) ? 0 : -1;
 }
 
 static void pebpf_cleanup(struct pebpf_state *ps)
 {
-	if (ps->valid)
-		intp_ebpf_release();
+	intp_ebpf_release(ps->valid);
 	memset(ps, 0, sizeof(*ps));
 }
 

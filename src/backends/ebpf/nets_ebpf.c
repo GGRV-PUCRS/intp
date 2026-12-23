@@ -53,6 +53,7 @@ static int nets_ebpf_init(void)
 	if (intp_ebpf_acquire() != 0)
 		return -1;
 
+	ns.valid = 1;
 	ns.cgroup_mode = intp_ebpf_have_cgroup();
 
 	/* The proxy numerator/denominator come from the cgroup_skb and
@@ -63,12 +64,7 @@ static int nets_ebpf_init(void)
 	if (ns.cgroup_mode)
 		bits |= INTP_EBPF_NETP_CG | INTP_EBPF_NETP_DEV;
 
-	if (!intp_ebpf_program_ok(bits)) {
-		intp_ebpf_release();
-		return -1;
-	}
-	ns.valid = 1;
-	return 0;
+	return intp_ebpf_program_ok(bits) ? 0 : -1;
 }
 
 static int nets_ebpf_read(struct intp_core_sample *out, double interval_sec)
@@ -114,10 +110,7 @@ static int nets_ebpf_read(struct intp_core_sample *out, double interval_sec)
 
 static void nets_ebpf_cleanup(void)
 {
-	if (ns.valid) {
-		ns.valid = 0;
-		intp_ebpf_release();
-	}
+	intp_ebpf_release(ns.valid);
 	memset(&ns, 0, sizeof(ns));
 }
 

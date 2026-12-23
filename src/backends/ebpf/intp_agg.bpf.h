@@ -3,8 +3,9 @@
  * Ported from across-intp:
  *   variants/v3.3-ebpf-core-cgroup/src/intp_agg.bpf.h @ e4b0e4cce1b2 (tag v0.2.6)
  * Frozen; identical to the origin apart from this header, comments that
- * cite ADR-0015 or ADR-0017 where the origin cites its D25 or D27, and the
- * llc_refs and llc_misses fields, which are gone (ADR-0021).
+ * cite ADR-0015 or ADR-0017 where the origin cites its D25 or D27, the
+ * llc_refs, llc_misses and target_level fields, which are gone (ADR-0021,
+ * ADR-0015), and blk_above_ns_sum.
  * struct intp_config carries target_has_io, taken from the former
  * padding, for the per-cgroup blk owner attribution: an intp divergence
  * through v0.2.2 (ADR-0015), adopted by across-intp v0.2.3 (ADR-0017).
@@ -61,12 +62,9 @@
  *
  *   target_cgid  : stat(cgroup_path).st_ino -- the cgroup v2 inode id that
  *                  bpf_get_current_cgroup_id() / the kernfs id equal.
- *   target_level : path-component depth under /sys/fs/cgroup, used by the
- *                  ancestor (child-inclusive) gate.
- *   exact_flag   : 1 => leaf-only gate (bpf_get_current_cgroup_id ==
- *                  target_cgid); 0 => ancestor gate
- *                  (bpf_get_current_ancestor_cgroup_id(target_level) ==
- *                  target_cgid), the V3.3 default (whole-container).
+ *   exact_flag   : 1 => leaf-only gate (the cgroup is target_cgid);
+ *                  0 => ancestor gate (it or one above it is), the V3.3
+ *                  default (whole-container).
  *
  * system_wide is kept: when no --cgroup/--target-container is given the
  * loader sets it and the per-cgroup gate degrades to "attribute everything
@@ -81,11 +79,10 @@
  */
 struct intp_config {
     __u64 target_cgid;   /* stat(cgroup path).st_ino                     */
-    __u32 target_level;  /* depth under /sys/fs/cgroup (ancestor gate)    */
     __u8  exact_flag;    /* 1 = leaf-only gate, 0 = ancestor-inclusive    */
     __u8  system_wide;   /* 1 = no cgroup target (agg_global only)        */
     __u8  target_has_io; /* 1 = target has its own io css (ADR-0015)      */
-    __u8  _pad0;
+    __u8  _pad0[5];
 };
 
 /*

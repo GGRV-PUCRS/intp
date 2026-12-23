@@ -190,6 +190,10 @@ void intp_core_next_tick(void);
 /* Whether a metric was opened again at this tick. */
 bool intp_core_reopened(void);
 
+/* Whether the core is opening a backend again just now: what it shares with
+ * others can stay open between its cleanup() and its init(). */
+bool intp_core_reopening(void);
+
 /* ------------------------------------------------------------------------ */
 /* Backend descriptor and linker-section registration (ADR-0001)             */
 /* ------------------------------------------------------------------------ */

@@ -6,9 +6,8 @@
  * Ported from across-intp:
  *   variants/v3.3-ebpf-core-cgroup/src/intp_agg.c @ 2e87b30fc762
  * The pieces of v3.3's main() live here as follows:
- *   - resolve_cgroup_identity, libbpf_quiet, accumulate_percpu,
- *     read_global_aggregate, read_per_cgroup_aggregate, counters_diff:
- *     ported VERBATIM.
+ *   - libbpf_quiet, accumulate_percpu, read_global_aggregate,
+ *     read_per_cgroup_aggregate, counters_diff: ported VERBATIM.
  *   - skeleton open/load/config-push/attach + cgroup_skb cgroup-fd
  *     attach: reshaped from main()'s linear setup into
  *     intp_ebpf_acquire(), with PER-PROGRAM attach bookkeeping
@@ -36,7 +35,6 @@
 #include <bpf/libbpf.h>
 #include <errno.h>
 #include <fcntl.h>
-#include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -57,67 +55,6 @@
 #pragma GCC diagnostic ignored "-Wcast-align"
 #include "intp_agg.skel.h"
 #pragma GCC diagnostic pop
-
-#define CGROUP_ROOT "/sys/fs/cgroup"
-
-/* ---- cgroup identity (ported from v3.3 intp_agg.c) ---------------------- */
-
-/* The depth of a cgroup directory under /sys/fs/cgroup, for the ancestor
- * gate, or 0 for exact matching. */
-static __u32 cgroup_level(const char *path)
-{
-	/* Canonicalize before counting components: realpath() resolves
-	 * symlinks, trailing slashes, and . / .. so the ancestor LEVEL is
-	 * counted against the true path (v3.3 FIX 4). */
-	char resolved[PATH_MAX];
-	const char *count_path;
-
-	if (realpath(path, resolved) != NULL) {
-		count_path = resolved;
-		/* Verify the resolved path lives under the cgroup v2
-		 * root. On a mismatch we cannot trust the ancestor
-		 * depth, so fall back to exact-mode semantics. */
-		const char *root = CGROUP_ROOT;
-		size_t rlen = strlen(root);
-
-		if (strncmp(resolved, root, rlen) != 0 ||
-		    (resolved[rlen] != '\0' && resolved[rlen] != '/')) {
-			fprintf(stderr,
-				"warning: cgroup path '%s' resolves to '%s' "
-				"which is not under "
-				"%s -- using exact-match (leaf) semantics\n",
-				path, resolved, root);
-			return 0;
-		}
-	} else {
-		/* realpath failed (e.g. EACCES on an intermediate
-		 * component); count against the raw input. */
-		count_path = path;
-	}
-
-	/* depth = number of path components strictly under
-	 * /sys/fs/cgroup. bpf_get_current_ancestor_cgroup_id(level)
-	 * walks to that depth. */
-	const char *root = CGROUP_ROOT;
-	size_t rlen = strlen(root);
-	const char *p = count_path;
-
-	if (strncmp(count_path, root, rlen) == 0)
-		p = count_path + rlen;
-
-	__u32 level = 0;
-
-	while (*p) {
-		while (*p == '/')
-			p++;
-		if (!*p)
-			break;
-		level++;
-		while (*p && *p != '/')
-			p++;
-	}
-	return level;
-}
 
 /* ---- aggregate snapshot (ported verbatim from v3.3 intp_agg.c) ---------- */
 
@@ -176,8 +113,6 @@ static void counters_diff(const struct intp_counters *cur,
 
 /* ---- singleton state ----------------------------------------------------- */
 
-#define INTP_EBPF_MAX_LINKS 16
-
 static struct {
 	int refcnt;
 	int failed; /* errno of the last acquire, if it failed ... */
@@ -187,14 +122,10 @@ static struct {
 	struct intp_config cfg;
 	int have_cgroup;
 	int vm_mode;
-	unsigned int attached; /* INTP_EBPF_* bitmask */
-	int why[8];	       /* errno of each group that is not attached */
-
-	int cgroup_fd;
-	struct bpf_link *links[INTP_EBPF_MAX_LINKS];
-	int n_links;
-	struct bpf_link *skb_egress_link;
-	struct bpf_link *skb_ingress_link;
+	unsigned int attached;	  /* INTP_EBPF_* bitmask */
+	int why[8];		  /* errno of each group that is not attached */
+	unsigned int attached_at; /* the tick when they were last tried */
+	bool again;		  /* libbpf has told what fails */
 
 	/* the last snapshot, and its difference to the one before */
 	unsigned int tick; /* the sample that it was taken for */
@@ -202,7 +133,7 @@ static struct {
 	struct intp_counters prev_g, prev_c;
 	double d_sec;
 	struct intp_counters d_g, d_c;
-} st = {.cgroup_fd = -1};
+} st;
 
 /* Read agg_global (PERCPU_ARRAY[key=0]) across all CPUs and sum into
  * out (ported verbatim, skel taken from the singleton). */
@@ -254,8 +185,8 @@ static int libbpf_print_cb(enum libbpf_print_level lvl, const char *fmt,
 {
 	int ll = intp_core_log_level();
 
-	/* A load that failed is tried again at every tick: say so once. */
-	if ((lvl == LIBBPF_WARN && (!st.failed || ll >= 2)) ||
+	/* What failed is tried again at every tick: say so once. */
+	if ((lvl == LIBBPF_WARN && (!st.again || ll >= 2)) ||
 	    (lvl == LIBBPF_INFO && ll >= 2) || (lvl == LIBBPF_DEBUG && ll >= 3))
 		return vfprintf(stderr, fmt, ap);
 	return 0;
@@ -263,24 +194,14 @@ static int libbpf_print_cb(enum libbpf_print_level lvl, const char *fmt,
 
 /* ---- attach helpers ------------------------------------------------------ */
 
-/* Attach one program, remembering the link for release. Returns 0 on
- * success. v3.3 used the all-or-nothing skeleton attach; attaching
- * individually lets a failing program disable only its shim
+/* Attach a program, unless it is. v3.3 used the all-or-nothing skeleton
+ * attach; attaching individually lets a failing program disable only its shim
  * (ADR-0003) while a load/verifier failure still fails everything. */
-static int attach_prog(struct bpf_program *prog)
-{
-	if (st.n_links >= INTP_EBPF_MAX_LINKS)
-		return -1;
-
-	struct bpf_link *link = bpf_program__attach(prog);
-
-	if (!link)
-		return -1;
-	st.links[st.n_links++] = link;
-	return 0;
-}
-
-#define ATTACH(prog) (attach_prog(st.skel->progs.prog) == 0)
+#define ATTACH_BY(prog, how) \
+	(st.skel->links.prog || (st.skel->links.prog = (how)) != NULL)
+#define ATTACH(prog) ATTACH_BY(prog, bpf_program__attach(st.skel->progs.prog))
+#define ATTACH_TO(fd, prog) \
+	ATTACH_BY(prog, bpf_program__attach_cgroup(st.skel->progs.prog, fd))
 
 /* Note that the programs of a group are attached, or that one of them just
  * failed. */
@@ -292,27 +213,10 @@ static void set_group(int bit, int ok)
 		st.why[ffs(bit) - 1] = errno;
 }
 
-/* Detach the programs of the target cgroup. */
-static void leave_cgroup(void)
-{
-	bpf_link__destroy(st.skb_egress_link);
-	bpf_link__destroy(st.skb_ingress_link);
-	st.skb_egress_link = NULL;
-	st.skb_ingress_link = NULL;
-	if (st.cgroup_fd >= 0)
-		close(st.cgroup_fd);
-	st.cgroup_fd = -1;
-	st.attached &= ~(unsigned int)INTP_EBPF_NETP_CG;
-}
-
 static void teardown(void)
 {
-	leave_cgroup();
-	for (int i = 0; i < st.n_links; i++)
-		bpf_link__destroy(st.links[i]);
-	st.n_links = 0;
 	if (st.skel)
-		intp_agg_bpf__destroy(st.skel);
+		intp_agg_bpf__destroy(st.skel); /* and the links */
 	st.skel = NULL;
 	st.attached = 0;
 	st.have_cgroup = 0;
@@ -340,7 +244,7 @@ static int prime_baseline(void)
 }
 
 /* Tell the programs that the target is now the cgroup with this id, or the
- * whole system, and attach those of a cgroup to it. */
+ * whole system, and detach those of the cgroup before. */
 static int set_target(const struct intp_core_target *t, __u64 cgid)
 {
 	struct intp_config cfg = {.target_cgid = cgid, .system_wide = !cgid};
@@ -351,7 +255,6 @@ static int set_target(const struct intp_core_target *t, __u64 cgid)
 	st.have_cgroup = cgid != 0;
 
 	if (st.have_cgroup) {
-		cfg.target_level = cgroup_level(t->cgroup_path);
 		/* --exact selects leaf-only matching; default is the
 		 * ancestor gate (v3.3 default). */
 		cfg.exact_flag = t->exact ? 1 : 0;
@@ -375,35 +278,22 @@ static int set_target(const struct intp_core_target *t, __u64 cgid)
 						  st.skel->maps.agg_per_cgroup),
 					  &before);
 
-	/* ------- cgroup_skb ingress+egress on the target cgroup fd -------
-	 * Canonical per-cgroup netp (v3.3 C1). Only in container mode
-	 * (cgroup target, not VM mode): cgroup_skb cannot see guest
-	 * traffic, so VM mode sources netp from the tap iface instead.
-	 * System-wide: skipped — unattached, not fatal. */
-	leave_cgroup();
-	if (st.have_cgroup) {
-		st.cgroup_fd = open(t->cgroup_path, O_RDONLY | O_DIRECTORY);
-		if (st.vm_mode)
-			errno = EOPNOTSUPP;
-		else if (st.cgroup_fd >= 0)
-			st.skb_egress_link = bpf_program__attach_cgroup(
-				st.skel->progs.cg_skb_egress, st.cgroup_fd);
-		if (st.skb_egress_link)
-			st.skb_ingress_link = bpf_program__attach_cgroup(
-				st.skel->progs.cg_skb_ingress, st.cgroup_fd);
-		set_group(INTP_EBPF_NETP_CG, st.skb_ingress_link != NULL);
-	}
+	bpf_link__destroy(st.skel->links.cg_skb_egress);
+	bpf_link__destroy(st.skel->links.cg_skb_ingress);
+	st.skel->links.cg_skb_egress = NULL;
+	st.skel->links.cg_skb_ingress = NULL;
+	st.attached &= ~(unsigned int)INTP_EBPF_NETP_CG;
 	return 0;
 }
 
-/* Attach the tracepoints, per program group. cgroup_skb ingress/egress
- * (attached to the cgroup in set_target()) are never auto-attached. The
+/* Attach what is not attached yet, per program group. The
  * schedlat/psp/idle_preempt programs (tp_sched_wakeup{,_new}, tp_schedlat)
  * feed the system.portable.* eBPF backends (ADR-0013) and get their own bits.
  * blk needs insert, requeue and merge besides issue/complete: they carry the
  * submitter stamp and keep rq_start from leaking (ADR-0015). */
-static void attach_groups(void)
+static void attach_groups(const struct intp_core_target *t, bool same)
 {
+	st.attached_at = intp_core_tick();
 	set_group(INTP_EBPF_NETP_DEV,
 		  ATTACH(tp_net_dev_xmit) && ATTACH(tp_netif_receive_skb));
 	set_group(INTP_EBPF_NETS,
@@ -422,6 +312,26 @@ static void attach_groups(void)
 	set_group(INTP_EBPF_REGIME, regime);
 	set_group(INTP_EBPF_SCHEDLAT, regime && ATTACH(tp_sched_wakeup) &&
 					      ATTACH(tp_sched_wakeup_new));
+
+	/* ------- cgroup_skb ingress+egress on the target cgroup fd -------
+	 * Canonical per-cgroup netp (v3.3 C1). Only in container mode
+	 * (cgroup target, not VM mode): cgroup_skb cannot see guest
+	 * traffic, so VM mode sources netp from the tap iface instead.
+	 * System-wide: skipped — unattached, not fatal. */
+	if (!st.have_cgroup)
+		return;
+
+	int fd = open(t->cgroup_path, O_RDONLY | O_DIRECTORY);
+
+	/* Another cgroup can refuse them although the one before did not. */
+	st.again = st.again && same;
+	if (st.vm_mode)
+		errno = EOPNOTSUPP;
+	set_group(INTP_EBPF_NETP_CG, fd >= 0 && !st.vm_mode &&
+					     ATTACH_TO(fd, cg_skb_egress) &&
+					     ATTACH_TO(fd, cg_skb_ingress));
+	if (fd >= 0)
+		close(fd);
 }
 
 /* ---- public API ----------------------------------------------------------- */
@@ -446,7 +356,10 @@ int intp_ebpf_acquire(void)
 			return -1;
 		}
 	}
-	if (st.skel && st.cfg.target_cgid == sb.st_ino) {
+	/* If not, the cgroup of the target is another one with the same path. */
+	bool same = st.skel && st.cfg.target_cgid == sb.st_ino;
+
+	if (same && st.attached_at == intp_core_tick()) {
 		st.refcnt++;
 		return 0;
 	}
@@ -455,24 +368,19 @@ int intp_ebpf_acquire(void)
 		return -1;
 	}
 
-	/* With a skeleton, the cgroup of the target is another one with the
-	 * same path. The core opens every shim again, and the first of them
-	 * gets here while the others hold their references. The programs stay
-	 * loaded: no metric is read while they are unloaded, which takes a
-	 * third of a second or more. */
-	bool loaded = st.skel != NULL;
-
-	if (!loaded) {
+	/* The programs stay loaded for the next cgroup: no metric is read while
+	 * they are unloaded, which takes a third of a second or more. */
+	st.again = st.skel || st.failed;
+	if (!st.skel) {
 		libbpf_set_print(libbpf_print_cb);
 		st.skel = intp_agg_bpf__open();
 		if (!st.skel || intp_agg_bpf__load(st.skel))
 			goto fail; /* the verifier refused: all bits off */
 	}
-	if (set_target(t, sb.st_ino) != 0)
+	if (!same && set_target(t, sb.st_ino) != 0)
 		goto fail;
-	if (!loaded)
-		attach_groups();
-	if (prime_baseline() != 0)
+	attach_groups(t, same);
+	if (!same && prime_baseline() != 0)
 		goto fail;
 
 	st.failed = 0;
@@ -487,16 +395,13 @@ fail:
 	return -1;
 }
 
-void intp_ebpf_release(void)
+void intp_ebpf_release(bool held)
 {
-	int err = errno; /* why a shim that releases could not start */
-
-	if (st.refcnt <= 0)
-		return;
-	if (--st.refcnt > 0)
-		return;
-	teardown();
-	errno = err;
+	if (held)
+		st.refcnt--;
+	/* A shim that the core opens again needs the programs at once. */
+	if (st.refcnt == 0 && !intp_core_reopening())
+		teardown();
 }
 
 int intp_ebpf_program_ok(int bit)

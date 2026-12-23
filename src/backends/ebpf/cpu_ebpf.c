@@ -66,15 +66,11 @@ static int cpu_ebpf_init(void)
 {
 	if (intp_ebpf_acquire() != 0)
 		return -1;
-	if (!intp_ebpf_program_ok(INTP_EBPF_CPU)) {
-		intp_ebpf_release();
-		return -1;
-	}
+	cs.valid = 1;
 	cs.cgroup_mode = intp_ebpf_have_cgroup();
 	cs.num_cores = detect_cached()->num_cores;
 	cs.basis = (double)(cs.num_cores > 0 ? cs.num_cores : 1);
-	cs.valid = 1;
-	return 0;
+	return intp_ebpf_program_ok(INTP_EBPF_CPU) ? 0 : -1;
 }
 
 static int cpu_ebpf_read(struct intp_core_sample *out, double interval_sec)
@@ -107,10 +103,7 @@ static int cpu_ebpf_read(struct intp_core_sample *out, double interval_sec)
 
 static void cpu_ebpf_cleanup(void)
 {
-	if (cs.valid) {
-		cs.valid = 0;
-		intp_ebpf_release();
-	}
+	intp_ebpf_release(cs.valid);
 	memset(&cs, 0, sizeof(cs));
 }
 

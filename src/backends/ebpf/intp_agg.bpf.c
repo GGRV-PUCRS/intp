@@ -4,8 +4,9 @@
  *   variants/v3.3-ebpf-core-cgroup/src/intp_agg.bpf.c @ e4b0e4cce1b2 (tag v0.2.6)
  * BPF programs frozen; identical to the origin apart from this header,
  * comments that cite ADR-0015 or ADR-0017 where the origin cites its D25
- * or D27, and the two perf_event programs of llcmr, which are gone
- * (ADR-0021).
+ * or D27, the two perf_event programs of llcmr, which are gone (ADR-0021),
+ * and in blk the requests of loop and multipath devices, the target that a
+ * request was stamped for, and the gate of its submitter (ADR-0015).
  * Per-cgroup blk charges a request to its owner cgroup (bio->bi_blkg,
  * read at block_rq_issue) when the target has its own io css, and
  * otherwise to its submitter (stamped at block_rq_insert), keyed by
@@ -29,8 +30,8 @@
  * by PID-lineage, which misses tasks migrated into the cgroup after attach),
  * V3.3 gates on CGROUP IDENTITY:
  *
- *   exact   : bpf_get_current_cgroup_id()              == target_cgid
- *   ancestor: bpf_get_current_ancestor_cgroup_id(level) == target_cgid   (default)
+ *   exact   : the cgroup of the task is target_cgid
+ *   ancestor: it is, or one above it   (default)
  *
  * Migration-safe, no /proc seed, no fork tracking (DESIGN §3). Per-event
  * attribution lands in agg_per_cgroup keyed by cgroup id; a single --cgroup
@@ -59,8 +60,8 @@ char LICENSE[] SEC("license") = "Dual MIT/GPL";
 /* ------------------------------------------------------------------ Maps */
 
 /* Config map. Userspace populates this once at attach time with
- * {target_cgid, target_level, exact_flag, system_wide}; probes read it on
- * every invocation via intp_cfg(). */
+ * {target_cgid, exact_flag, system_wide}, and again when the target is
+ * created anew; probes read it on every invocation via intp_cfg(). */
 struct {
     __uint(type, BPF_MAP_TYPE_ARRAY);
     __uint(max_entries, 1);
@@ -130,6 +131,7 @@ struct {
 
 struct rq_issue {
     __u64 ts;
+    __u64 target;   /* the target_cgid that sub and owner_match are about */
     __u32 owner_match;
     __u16 sub;
     __u16 state;
@@ -198,29 +200,21 @@ target_cgroup_slot(struct intp_config *cfg)
     return agg_per_cgroup_slot(cfg->target_cgid);
 }
 
-/* Bounded ancestor walk for cgroups that are not current's: the incoming
- * task at sched_switch, or a request's owner (the bio's blkcg) at
- * block_rq_issue, where current is whoever dispatches the hardware queue.
- * The per-task ancestor helper cannot be used. Given a cgroup pointer, decide
- * whether it is (exact) or descends from (ancestor gate) target_cgid.
+/* Bounded ancestor walk: whether a cgroup is target_cgid or below it. The
+ * per-task ancestor helper needs the depth of the target in the tree, which
+ * its path does not tell: in a cgroup namespace, in the hybrid hierarchy or
+ * below another mount it is not that of the directory.
  *
- * cgroup v2 exposes cgroup->level (depth) and cgroup->ancestors[level]; we
- * read the leaf id and, for the ancestor gate, climb the ->self.parent chain
- * a bounded number of steps comparing the kernfs id. Bounded loop keeps the
- * verifier happy. CO-RE reads throughout. */
-static __always_inline int cg_ptr_matches_target(struct intp_config *cfg,
-                                                  struct cgroup *cg)
+ * We read the leaf id and climb the ->self.parent chain a bounded number of
+ * steps comparing the kernfs id. Bounded loop keeps the verifier happy.
+ * CO-RE reads throughout. */
+static __always_inline int cg_ptr_in_target(struct intp_config *cfg,
+                                            struct cgroup *cg)
 {
-    if (!cfg) return 1;
-    if (!cg)  return 0;
-
     __u64 id = BPF_CORE_READ(cg, kn, id);
-    if (cfg->exact_flag)
-        return id == cfg->target_cgid;
 
-    /* ancestor gate: this cgroup OR any ancestor equals target_cgid. Climb
-     * up via cgroup_subsys_state.parent->cgroup. 16 levels covers any sane
-     * container nesting (LXD/systemd scopes are <= ~6 deep). */
+    /* Climb up via cgroup_subsys_state.parent->cgroup. 16 levels covers any
+     * sane container nesting (LXD/systemd scopes are <= ~6 deep). */
     struct cgroup_subsys_state *css = BPF_CORE_READ(cg, self.parent);
 #pragma unroll
     for (int i = 0; i < 16; i++) {
@@ -232,6 +226,19 @@ static __always_inline int cg_ptr_matches_target(struct intp_config *cfg,
         css = BPF_CORE_READ(css, parent);
     }
     return id == cfg->target_cgid;
+}
+
+/* Whether a cgroup is the target (exact), or that or below it (ancestor
+ * gate): of the incoming task at sched_switch, or a request's owner (the
+ * bio's blkcg) at block_rq_issue. */
+static __always_inline int cg_ptr_matches_target(struct intp_config *cfg,
+                                                  struct cgroup *cg)
+{
+    if (!cfg) return 1;
+    if (!cg)  return 0;
+    if (cfg->exact_flag)
+        return BPF_CORE_READ(cg, kn, id) == cfg->target_cgid;
+    return cg_ptr_in_target(cfg, cg);
 }
 
 /* =====================================================================
@@ -369,14 +376,12 @@ int tp_netif_receive_skb(struct trace_event_raw_net_dev_template *ctx)
 static __always_inline __u16 submitter_bits(struct intp_config *cfg)
 {
     __u16 b = RQ_SUB_VALID;
+    struct task_struct *t = (struct task_struct *)bpf_get_current_task();
 
     if (bpf_get_current_cgroup_id() == cfg->target_cgid)
         b |= RQ_SUB_EXACT;
-    if (bpf_get_current_ancestor_cgroup_id(cfg->target_level)
-            == cfg->target_cgid)
+    if (cg_ptr_in_target(cfg, BPF_CORE_READ(t, cgroups, dfl_cgrp)))
         b |= RQ_SUB_ANC;
-
-    struct task_struct *t = (struct task_struct *)bpf_get_current_task();
     if (BPF_CORE_READ(t, flags) & INTP_PF_KTHREAD)
         b |= RQ_SUB_KTHREAD;
     return b;
@@ -392,8 +397,8 @@ static __always_inline __u32 submitter_matches(struct intp_config *cfg,
 
 /* Does the request belong to the target? The first bio's blkcg is the owner
  * (all bios of a request share it). With target_has_io the owner decides
- * alone: an owner above the target's depth, or outside its subtree, is
- * another cgroup's I/O whoever issues it. Under --exact an owner equal to the
+ * alone: an owner above the target, or outside its subtree, is another
+ * cgroup's I/O whoever issues it. Under --exact an owner equal to the
  * target can still come from a descendant without its own io css (it
  * inherits the target's blkg); a request submitted by a task in such a
  * descendant is not the leaf's. Writeback submitted by a kernel worker keeps
@@ -411,8 +416,6 @@ static __always_inline __u32 rq_owner_matches(struct intp_config *cfg,
     }
 
     if (cg && cfg->target_has_io) {
-        if ((__u32)BPF_CORE_READ(cg, level) < cfg->target_level)
-            return 0;
         if (!cg_ptr_matches_target(cfg, cg))
             return 0;
         if (cfg->exact_flag && !(sub & RQ_SUB_KTHREAD) &&
@@ -465,6 +468,7 @@ int BPF_PROG(tp_block_rq_insert, struct request *rq)
     }
 
     struct rq_issue v = {
+        .target = cfg->target_cgid,
         .sub = submitter_bits(cfg),
         .state = RQ_INSERTED,
     };
@@ -487,10 +491,11 @@ int BPF_PROG(tp_block_rq_issue, struct request *rq)
          * request pointer, not a stamp for this one. */
         struct rq_issue *old = bpf_map_lookup_elem(&rq_start, &key);
         __u16 sub = 0;
-        if (old && old->state != RQ_ISSUED)
+        if (old && old->state != RQ_ISSUED && old->target == cfg->target_cgid)
             sub = old->sub;
         if (!(sub & RQ_SUB_VALID))
             sub = submitter_bits(cfg);   /* bypassed insert: direct issue */
+        v.target = cfg->target_cgid;
         v.sub = sub;
         v.owner_match = rq_owner_matches(cfg, rq, sub);
     }
@@ -539,7 +544,9 @@ int BPF_PROG(tp_block_rq_complete, struct request *rq, blk_status_t error,
          * requeued before its first issue contributes nothing. */
         if (v->state == RQ_ISSUED) {
             svctm = now - v->ts;
-            owner = v->owner_match;
+            /* Of the cgroup that is the target now, not of the one before
+             * with the same path. */
+            owner = cfg && v->target == cfg->target_cgid && v->owner_match;
             above = v->sub & RQ_ABOVE;
         }
         bpf_map_delete_elem(&rq_start, &key);

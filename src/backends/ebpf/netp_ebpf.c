@@ -76,6 +76,7 @@ static int netp_ebpf_init(void)
 {
 	if (intp_ebpf_acquire() != 0)
 		return -1;
+	ne.valid = 1;
 
 	const struct intp_core_target *t = intp_core_target_get();
 
@@ -94,10 +95,8 @@ static int netp_ebpf_init(void)
 		  : (ne.mode == NETP_EBPF_SYS) ? INTP_EBPF_NETP_DEV
 					       : 0;
 
-	if (bit && !intp_ebpf_program_ok(bit)) {
-		intp_ebpf_release();
+	if (bit && !intp_ebpf_program_ok(bit))
 		return -1;
-	}
 
 	/* Speed denominator: the explicit interface if pinned, else the
 	 * host default iface — exactly like the stable netp backends
@@ -117,8 +116,6 @@ static int netp_ebpf_init(void)
 				"-- VM netp is unavailable until it can\n",
 				ne.tap);
 	}
-
-	ne.valid = 1;
 	return 0;
 }
 
@@ -178,10 +175,7 @@ static int netp_ebpf_read(struct intp_core_sample *out, double interval_sec)
 
 static void netp_ebpf_cleanup(void)
 {
-	if (ne.valid) {
-		ne.valid = 0;
-		intp_ebpf_release();
-	}
+	intp_ebpf_release(ne.valid);
 	netp_ifaces_free(&ne.tap_prev);
 	memset(&ne, 0, sizeof(ne));
 }

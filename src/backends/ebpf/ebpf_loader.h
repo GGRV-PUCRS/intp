@@ -17,6 +17,8 @@
 #ifndef INTP_BACKEND_EBPF_LOADER_H
 #define INTP_BACKEND_EBPF_LOADER_H
 
+#include <stdbool.h>
+
 #include "intp_agg.bpf.h"
 
 /* Per-program-group attach state, queryable via intp_ebpf_program_ok().
@@ -33,14 +35,16 @@ enum intp_ebpf_prog_bit {
 
 /* First acquire: open/load/attach the skeleton, resolve the cgroup
  * target, push struct intp_config, prime the snapshot baseline.
- * Subsequent acquires bump the refcount. Returns 0, or -1 with errno
- * set. A failure is cached until the next sample: the other shims fail
- * fast. */
+ * Subsequent acquires bump the refcount, and at a later sample they attach
+ * what could not be before. Returns 0, or -1 with errno set. A failure is
+ * cached until the next sample: the other shims fail fast. */
 int intp_ebpf_acquire(void);
 
-/* Refcount down; on zero detach/destroy everything. Safe to call only
- * after a successful acquire (shims guard with their own flag). */
-void intp_ebpf_release(void);
+/* For the cleanup() of a shim; `held` is whether its last acquire was
+ * successful, also when its init() failed after that. Once no shim holds the
+ * programs, detach/destroy everything, unless the core is opening the shim
+ * again. */
+void intp_ebpf_release(bool held);
 
 /* 1 if every program in the group attached (bit = INTP_EBPF_*), else 0
  * with the reason in errno. */
