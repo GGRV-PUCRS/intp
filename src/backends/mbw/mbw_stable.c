@@ -199,7 +199,8 @@ static int pu_read(struct intp_core_sample *out, double interval_sec)
 	for (int i = 0; i < pu.n_fds; i++) {
 		uint64_t v = 0;
 
-		perfev_read(pu.fds[i], &v);
+		if (perfev_read(pu.fds[i], &v) != 0)
+			return -1; /* a partial sum would wrap */
 		total += v;
 	}
 
