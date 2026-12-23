@@ -1345,8 +1345,51 @@ static void end_thread(int pid, int tid)
 	take(p);
 }
 
-/* The threads of a process are in the group by inheritance, and intp does not
- * look for others. */
+/* What a process starts is in the group by inheritance, except for what it was
+ * about to start when it joined, and for what somebody has moved before intp
+ * has seen it. */
+static void test_process_children(void)
+{
+	const struct intp_core_backend *b = backend("mbw", "resctrl_mbm");
+
+	put_resctrl(1);
+	target.cgroup_path = NULL;
+	target.pids[0] = PID;
+	target.n_pids = 1;
+	intp_core_target_set(&target);
+	put_thread(PID, PID, 5);
+	put_thread(PID, PID + 1, 5);
+	INTP_EXPECT_EQ(b->init(), 0);
+
+	put("/proc/2147480100/task/2147480101/children", "2147480102 ");
+	put_thread(PID + 2, PID + 2, 5);
+	put_l3(".", 0, MBM, "10");
+	EXPECT_SAMPLE(b, 1, REBASED);
+	INTP_EXPECT(strstr(content(in_group(".", "tasks")), "102\n") != NULL);
+	put_l3(".", 0, MBM, "30");
+	EXPECT_SAMPLE(b, 1, 2);
+
+	put("/proc/2147480102/task/2147480102/children", "2147480103 ");
+	put_thread(PID + 3, PID + 3, 5);
+	put_control_group("web", "2147480103\n");
+	EXPECT_SAMPLE(b, 1, REBASED);
+	INTP_EXPECT_STREQ(content(in_group("web", "tasks")), "2147480103\n");
+	put_l3("web", 0, MBM, "40");
+	EXPECT_SAMPLE(b, 1, 4);
+
+	/* All of it ends while intp looks for it: a thread is still there, and
+	 * its process is not. */
+	remove_tree(in_root("/proc/2147480100"));
+	remove_tree(in_root("/proc/2147480102"));
+	remove_tree(in_root("/proc/2147480103"));
+	EXPECT_SAMPLE(b, 1, 0);
+	b->cleanup();
+	remove_tree(in_root("/proc"));
+	take_resctrl();
+}
+
+/* What is in the group by inheritance stays there, and what was in it comes
+ * back, also when it is no child of the target any more. */
 static void test_process_moved(void)
 {
 	const struct intp_core_backend *b = backend("mbw", "resctrl_mbm");
@@ -1621,6 +1664,7 @@ int main(void)
 	test_births();
 	test_stale();
 	test_thread_moved();
+	test_process_children();
 	test_process_moved();
 	test_other_intp();
 	test_other_intp_process();

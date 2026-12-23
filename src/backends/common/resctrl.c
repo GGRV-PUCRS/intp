@@ -998,40 +998,31 @@ static bool runs_since(pid_t tid, unsigned long long at)
 	return stat_field(tid, 22, &start) && start <= at;
 }
 
-/* The threads of a process target are in the groups by inheritance, also those
- * whose parent has ended. One that was there and still runs, but not in them,
- * was moved by someone: list its process. */
-static int moved_processes(const struct pid_list *in, struct pid_list *procs)
+/* Add the processes of the threads that were there the last time and still
+ * run. */
+static int last_processes(struct pid_list *procs)
 {
-	pid_t *left = malloc((g_tgt.last.n + 1) * sizeof(*left));
 	int rc = 0;
 
-	if (!left)
-		return -1;
-
-	size_t n = procutil_ids_missing(in->v, in->n, g_tgt.last.v,
-					g_tgt.last.n, left, g_tgt.last.n);
-
-	for (size_t i = 0; rc == 0 && i < n; i++) {
-		pid_t pid = runs_since(left[i], g_tgt.last_at)
-				    ? procutil_read_tgid(left[i])
+	for (size_t i = 0; rc == 0 && i < g_tgt.last.n; i++) {
+		pid_t tid = g_tgt.last.v[i];
+		pid_t pid = runs_since(tid, g_tgt.last_at)
+				    ? procutil_read_tgid(tid)
 				    : 0;
 
 		if (pid > 0)
 			rc = pid_list_add(procs, pid);
 	}
-	free(left);
 	return rc;
 }
 
 /* Look once whether the groups hold the threads of the target and, for a
  * cgroup, no others, and move those that are in the wrong place. For a process
- * target it looks for the threads of `procs`, and of what these started; none
- * means those that somebody has moved, whose processes it adds there. Returns
- * whether to look again, or -1 with errno when a thread that is there cannot
- * join, and adds those that joined and those that went back to *changed.
+ * target it looks for the threads of `procs`, and of what these started.
+ * Returns whether to look again, or -1 with errno when a thread that is there
+ * cannot join, and adds those that joined and those that went back to *changed.
  * *moved: whether one that joined was in the groups the last time. */
-static int sync_once(struct pid_list *procs, int *changed, bool *moved)
+static int sync_once(const struct pid_list *procs, int *changed, bool *moved)
 {
 	struct pid_list in = {0};
 	pid_t *want = NULL, *news = NULL;
@@ -1042,17 +1033,11 @@ static int sync_once(struct pid_list *procs, int *changed, bool *moved)
 	if (g_tgt.cgroup_path || procs->n > 0)
 		n = target_threads(procs->v, procs->n, g_tgt.cgroup_path,
 				   &want);
+	if (n < 0 && errno == ESRCH && !g_tgt.cgroup_path && g_tgt.last.n > 0)
+		n = 0; /* the last one has just ended */
 	back = n < 0 ? -1 : read_groups(&in, want, (size_t)n);
 	if (back < 0)
 		goto out;
-	if (!g_tgt.cgroup_path && procs->n == 0) {
-		if (moved_processes(&in, procs) != 0)
-			goto out;
-		if (procs->n > 0)
-			n = target_threads(procs->v, procs->n, NULL, &want);
-		if (n < 0)
-			goto out;
-	}
 
 	size_t left = procutil_ids_missing(in.v, in.n, want, (size_t)n, want,
 					   (size_t)n);
@@ -1100,18 +1085,21 @@ out:
  * since they can be of its target, too. */
 static int sync_groups(void)
 {
-	struct pid_list procs = {0}, none = {0};
+	struct pid_list procs = {0};
 	int again = 0, changed = 0, tries = 0;
 	bool moved = false;
 	static bool told;
 
 	*g_tgt.holder = '\0';
-	/* A process target is looked for by its ID once. While it waits for a
-	 * group, that is what it had then and has started since. */
-	if (!g_tgt.started && !g_tgt.cgroup_path)
-		again = g_tgt.last.n == 0 ? pid_list_append(&procs, g_tgt.pids,
-							    g_tgt.n_pids)
-					  : moved_processes(&none, &procs);
+	/* A process target is looked for by its ID once, and from then on as
+	 * what it had the last time and has started since. Not all of that is
+	 * in the groups by inheritance: what a thread was about to start when
+	 * it joined is not, nor what somebody has moved. */
+	if (!g_tgt.cgroup_path)
+		again = !g_tgt.started && g_tgt.last.n == 0
+				? pid_list_append(&procs, g_tgt.pids,
+						  g_tgt.n_pids)
+				: last_processes(&procs);
 	if (again == 0)
 		do
 			again = sync_once(&procs, &changed, &moved);
