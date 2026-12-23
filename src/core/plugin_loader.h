@@ -50,6 +50,10 @@ void intp_plugin_load_all(struct intp_ctx *ctx, const char *const *extra_dirs,
 			  const char *const *enabled,
 			  const char *const *disabled);
 
+/* Whether a plugin that supports the ABI versions min to max works with the
+ * version host. */
+bool intp_plugin_abi_fits(uint32_t min, uint32_t max, uint32_t host);
+
 /* Append loaded metric-provider schema fragments into ctx->schema,
  * bounded by the schema array (excess is logged and dropped). */
 void intp_plugin_merge_schema(struct intp_ctx *ctx);

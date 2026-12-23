@@ -116,6 +116,11 @@ static bool requirements_ok(const struct intp_plugin_requirements *r)
 	return true;
 }
 
+bool intp_plugin_abi_fits(uint32_t min, uint32_t max, uint32_t host)
+{
+	return min <= host && host <= max;
+}
+
 static void register_provider(struct intp_ctx *ctx, void *handle,
 			      const struct intp_plugin_descriptor *desc,
 			      const char *path)
@@ -186,8 +191,8 @@ static void load_one(struct intp_ctx *ctx, const char *dir, const char *fname,
 	}
 
 	/* Validate BEFORE running any plugin code beyond constructors. */
-	if (!(desc->abi_min <= INTP_PLUGIN_ABI_VERSION &&
-	      desc->abi_min <= desc->abi_max)) {
+	if (!intp_plugin_abi_fits(desc->abi_min, desc->abi_max,
+				  INTP_PLUGIN_ABI_VERSION)) {
 		plog(1, "%s: ABI v%u-%u incompatible (host v%u)", path,
 		     desc->abi_min, desc->abi_max, INTP_PLUGIN_ABI_VERSION);
 		dlclose(h);

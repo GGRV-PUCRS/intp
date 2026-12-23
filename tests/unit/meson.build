@@ -317,3 +317,16 @@ test('backends/perfev-set',
      test_unit_perfev_set,
      suite: 'unit',
 )
+
+test_unit_plugin_abi = executable(
+        'test-unit-plugin-abi',
+        'test_plugin_abi.c',
+        include_directories: [intp_include, test_common_inc],
+        dependencies: intp_internal_dep,
+        install: false,
+)
+
+test('core/plugin-abi',
+     test_unit_plugin_abi,
+     suite: 'unit',
+)
