@@ -5,8 +5,9 @@
  * BPF programs frozen; identical to the origin apart from this header,
  * comments that cite ADR-0015 or ADR-0017 where the origin cites its D25
  * or D27, the two perf_event programs of llcmr, which are gone (ADR-0021),
- * and in blk the requests of loop and multipath devices, the target that a
- * request was stamped for, and the gate of its submitter (ADR-0015).
+ * and in blk the count of the requests of loop and multipath devices, the
+ * target that a request was stamped for, and the gate of its submitter
+ * (ADR-0015 as built).
  * Per-cgroup blk charges a request to its owner cgroup (bio->bi_blkg,
  * read at block_rq_issue) when the target has its own io css, and
  * otherwise to its submitter (stamped at block_rq_insert), keyed by
@@ -123,7 +124,8 @@ struct {
 #define RQ_SUB_EXACT    0x2   /* submitter's cgroup is the target          */
 #define RQ_SUB_ANC      0x4   /* submitter's cgroup is the target or below */
 #define RQ_SUB_KTHREAD  0x8   /* submitter is a kernel thread (writeback)  */
-#define RQ_ABOVE        0x10  /* of a device that stands on disks (is_above) */
+#define RQ_LOOP         0x10  /* of a loop device (above_bits)             */
+#define RQ_DM           0x20  /* of a multipath device (above_bits)        */
 
 /* PF_KTHREAD from include/linux/sched.h: flag values are macros, absent
  * from vmlinux.h. Unchanged since 2.6. */
@@ -362,7 +364,7 @@ int tp_netif_receive_skb(struct trace_event_raw_net_dev_template *ctx)
  *               Exceptions: the per-queue flush_rq is issued from kblockd
  *               and stays unattributed; dm-rq clones bypass insert and go
  *               to the task dispatching the dm queue (ADR-0015), so the
- *               request of the dm device is counted apart (is_above).
+ *               request of the dm device is counted apart (above_bits).
  *               Used when the io controller is not delegated to the target
  *               (the blkcg is an ancestor) and for requests without a bio or
  *               blkg (flushes). Writeback from such a target is submitted by
@@ -435,7 +437,7 @@ struct request___old {
 
 /* A loop device or a multipath one (dm-0): the disks below it show requests
  * for the same I/O. Volumes and arrays have none of their own. */
-static __always_inline bool is_above(struct request *rq)
+static __always_inline __u16 above_bits(struct request *rq)
 {
     struct gendisk *disk;
     char name[4] = {};
@@ -445,11 +447,11 @@ static __always_inline bool is_above(struct request *rq)
     else
         disk = BPF_CORE_READ((struct request___old *)rq, rq_disk);
     if (!disk)
-        return false;
+        return 0;
     if (BPF_CORE_READ(disk, major) == INTP_LOOP_MAJOR)
-        return true;
+        return RQ_LOOP;
     bpf_core_read(name, sizeof(name) - 1, &disk->disk_name);
-    return name[0] == 'd' && name[1] == 'm' && name[2] == '-';
+    return name[0] == 'd' && name[1] == 'm' && name[2] == '-' ? RQ_DM : 0;
 }
 
 /* Submission context: stamp the submitter. A request requeued by the driver
@@ -499,8 +501,7 @@ int BPF_PROG(tp_block_rq_issue, struct request *rq)
         v.sub = sub;
         v.owner_match = rq_owner_matches(cfg, rq, sub);
     }
-    if (is_above(rq))
-        v.sub |= RQ_ABOVE;
+    v.sub |= above_bits(rq);
     bpf_map_update_elem(&rq_start, &key, &v, BPF_ANY);
     return 0;
 }
@@ -536,7 +537,7 @@ int BPF_PROG(tp_block_rq_complete, struct request *rq, blk_status_t error,
     __u64 now = bpf_ktime_get_ns();
     __u64 svctm = 0;
     __u32 owner = 0;
-    bool above = false;
+    __u16 above = 0;
     struct rq_issue *v = bpf_map_lookup_elem(&rq_start, &key);
     if (v) {
         /* Only an issued request has a start time; one inserted and
@@ -547,7 +548,7 @@ int BPF_PROG(tp_block_rq_complete, struct request *rq, blk_status_t error,
             /* Of the cgroup that is the target now, not of the one before
              * with the same path. */
             owner = cfg && v->target == cfg->target_cgid && v->owner_match;
-            above = v->sub & RQ_ABOVE;
+            above = v->sub & (RQ_LOOP | RQ_DM);
         }
         bpf_map_delete_elem(&rq_start, &key);
     }
@@ -562,9 +563,13 @@ int BPF_PROG(tp_block_rq_complete, struct request *rq, blk_status_t error,
 
     if (cfg && !cfg->system_wide && owner) {
         struct intp_counters *p = target_cgroup_slot(cfg);
-        if (p && above) {
+        /* The owner has the requests below as well, but not all that is
+         * written to the file of a loop device. The submitter has none of
+         * those below a loop device, which a kernel worker submits, and not
+         * always those below a multipath one. */
+        if (p && above == (cfg->target_has_io ? RQ_LOOP : RQ_DM)) {
             __sync_fetch_and_add(&p->blk_above_ns_sum, svctm);
-        } else if (p) {
+        } else if (p && above != RQ_DM) {
             __sync_fetch_and_add(&p->blk_svctm_ns_sum, svctm);
             __sync_fetch_and_add(&p->blk_ops, 1);
             __sync_fetch_and_add(&p->blk_bytes, nr_bytes);

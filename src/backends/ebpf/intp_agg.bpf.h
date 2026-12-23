@@ -5,7 +5,7 @@
  * Frozen; identical to the origin apart from this header, comments that
  * cite ADR-0015 or ADR-0017 where the origin cites its D25 or D27, the
  * llc_refs, llc_misses and target_level fields, which are gone (ADR-0021,
- * ADR-0015), and blk_above_ns_sum.
+ * ADR-0015), and blk_above_ns_sum, which is new (ADR-0015 as built).
  * struct intp_config carries target_has_io, taken from the former
  * padding, for the per-cgroup blk owner attribution: an intp divergence
  * through v0.2.2 (ADR-0015), adopted by across-intp v0.2.3 (ADR-0017).
@@ -114,9 +114,10 @@ struct intp_config {
  *      (svctm = complete - issue) and request count + bytes, attributed to
  *      the owning cgroup via the bio's blkcg (bio->bi_blkg). blk = svctm /
  *      interval_ns * 100 -- canonical unit unchanged (C7).
- *   blk_above_ns_sum : service time of the requests of loop and multipath
- *      devices, which are not in the three above: the disks below them show
- *      requests for the same I/O. In agg_per_cgroup only.
+ *   blk_above_ns_sum : service time of requests that are not in the three
+ *      above, since those of the disks below, for the same I/O, can be: of
+ *      loop devices when the target has its own io css, else of multipath
+ *      ones (ADR-0015 as built). In agg_per_cgroup only.
  *   cpu_on_ns_sum : aggregate on-CPU ns of the cgroup's tasks, summed
  *      from sched_stat_runtime (the kernel's own runtime accounting, ADR-0017);
  *      userspace normalizes against (interval_ns * num_cores).

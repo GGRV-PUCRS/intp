@@ -4,10 +4,11 @@
  *
  * Ported from across-intp:
  *   variants/v3.3-ebpf-core-cgroup/src/intp_agg.c @ 2e87b30fc762
- * compute_sample()'s canonical blk slice, verbatim:
+ * compute_sample()'s canonical blk slice:
  *
  *   blk = svctm_ns_sum / interval_ns * 100, clamped 0..100
  *
+ * but the I/O on loop and multipath devices counts once (ADR-0015 as built),
  * where svctm = block_rq_complete - block_rq_issue per request (v3.3
  * C7: the canonical unit stays %-of-interval service time — the
  * project's declared canonical blk model; io_ticks is the stable
@@ -70,9 +71,9 @@ static int blk_ebpf_read(struct intp_core_sample *out, double interval_sec)
 	double interval_ns = sec * 1e9;
 	double svctm = (double)d->blk_svctm_ns_sum;
 
-	/* What a cgroup does on a loop or multipath device is in the requests
-	 * of the disks below it too, but not always as its own: the kernel
-	 * may write the file of a loop device on behalf of nobody. */
+	/* The I/O of these is in the requests of the disks below too, but not
+	 * always as the cgroup's: the kernel may write the file of a loop
+	 * device on behalf of nobody. */
 	if (svctm < (double)d->blk_above_ns_sum)
 		svctm = (double)d->blk_above_ns_sum;
 	out->value = intp_ebpf_safe_pct(svctm, interval_ns);

@@ -70,12 +70,21 @@ blk() {
         awk '{ s += $1 } END { if (NR) print s / NR }'
 }
 
+# The time of all requests of the disks so far, in ms: other programs may use
+# them meanwhile.
+disks() {
+    awk 'FILENAME !~ /\/(loop|dm-)/ { s += $11 } END { printf "%.0f", s }' \
+        /sys/block/*/stat
+}
+
+before=$(disks)
 host=$(blk)
+others=$(($(disks) - before))
 group=$(blk --cgroup "$cg")
-echo "blk: ${host:-unavailable} for the whole host," \
-    "${group:-unavailable} for the cgroup"
-if ! awk -v h="${host:-1}" -v g="${group:-0}" \
-    'BEGIN { exit !(g > 0.05 && h < g / 3) }'; then
+echo "blk: ${host:-unavailable} for the whole host, where the disks had" \
+    "requests for $others ms in 3 s, ${group:-unavailable} for the cgroup"
+if ! awk -v h="${host:-1}" -v o="$others" -v g="${group:-0}" \
+    'BEGIN { exit !(g > 0.05 && h - o / 3000 < g / 3) }'; then
     echo "FAIL: the loop device counts for the whole host, or not for the cgroup"
     exit 1
 fi
