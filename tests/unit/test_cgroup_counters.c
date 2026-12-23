@@ -395,6 +395,24 @@ static int thread_read(struct intp_core_sample *out, double sec)
 	return ended ? INTP_CORE_REOPEN : 0;
 }
 
+/* Of a cgroup without a CPU time that can be read, that of its processes or
+ * of the host does not stand in for it. */
+static void test_no_cpu_time(void)
+{
+	static struct intp_ctx other;
+
+	remove_files(cg);
+	target.pids[0] = getpid();
+	target.n_pids = 1;
+	intp_core_target_set(&target);
+	INTP_EXPECT_EQ(intp_core_registry_build(&other), 0);
+	(void)intp_core_select(&other);
+	INTP_EXPECT(other.sel[metrics[1].core].active == NULL);
+	target.n_pids = 0;
+	intp_core_target_set(&target);
+	write_files(cg);
+}
+
 static void test_open_again(void)
 {
 	static const struct intp_core_ops ops = {thread_init, thread_read,
@@ -498,6 +516,7 @@ int main(void)
 	read_all("with a lower limit", 1000);
 
 	test_version1();
+	test_no_cpu_time();
 	test_open_again();
 
 	intp_core_cleanup_backends(&ctx);

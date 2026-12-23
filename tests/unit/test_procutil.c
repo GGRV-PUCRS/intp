@@ -70,8 +70,9 @@ static int near(double a, double b)
 	return d < 1e-9 && d > -1e-9;
 }
 
-/* --cpu-norm=cgroup divisor: cpuset.cpus.effective count, capped by the
- * tightest cpu.max quota on the path or an ancestor. */
+/* --cpu-norm=cgroup divisor: cpuset.cpus.effective count of the cgroup or
+ * the nearest ancestor that has the file, capped by the tightest cpu.max
+ * quota on the path or an ancestor. */
 static void test_cpu_capacity(void)
 {
 	INTP_EXPECT_EQ(procutil_count_cpulist("0-15\n"), 16);
@@ -107,6 +108,18 @@ static void test_cpu_capacity(void)
 
 	write_cg_file(child, "cpu.max", "100000 100000\n"); /* tighter */
 	INTP_EXPECT(near(procutil_cgroup_cpu_capacity(leaf), 1.0));
+
+	/* Without the cpuset controller. */
+	char p[160];
+
+	snprintf(p, sizeof(p), "%s/cpuset.cpus.effective", leaf);
+	unlink(p);
+	write_cg_file(leaf, "cpu.max", "max 100000\n");
+	write_cg_file(child, "cpu.max", "max 100000\n");
+	INTP_EXPECT(near(procutil_cgroup_cpu_capacity(leaf), 7.0));
+	write_cg_file(top, "cpu.max", "50000 100000\n");
+	INTP_EXPECT(near(procutil_cgroup_cpu_capacity(leaf), 0.5));
+	write_cg_file(top, "cpu.max", "max 100000\n");
 
 	INTP_EXPECT(procutil_cgroup_cpu_capacity(NULL) <= 0.0);
 

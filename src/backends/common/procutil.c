@@ -12,12 +12,15 @@
 
 #include <sys/socket.h>
 #include <sys/stat.h>
+#include <sys/vfs.h>
 
+#include <linux/magic.h>
 #include <linux/rtnetlink.h>
 
 #include <ctype.h>
 #include <dirent.h>
 #include <errno.h>
+#include <limits.h>
 #include <signal.h>
 #include <stdbool.h>
 #include <stdio.h>
@@ -779,34 +782,28 @@ int procutil_count_cpulist(const char *list)
 
 double procutil_cgroup_cpu_capacity(const char *cgroup_path)
 {
-	if (!cgroup_path || !*cgroup_path)
+	char dir[PATH_MAX], path[PATH_MAX + 32], buf[4096];
+	struct statfs fs;
+
+	/* The limits of cgroup v1 are in the directories of two controllers. */
+	if (!cgroup_path || !realpath(cgroup_path, dir) ||
+	    statfs(dir, &fs) != 0 || fs.f_type == CGROUP_SUPER_MAGIC)
 		return -1.0;
 
-	char path[1100], buf[4096];
-	double cap = -1.0;
+	double cap = 0.0;
+	int cpus = 0;
 
-	snprintf(path, sizeof(path), "%s/cpuset.cpus.effective", cgroup_path);
-	if (procutil_read_file(path, buf, sizeof(buf)) > 0) {
-		int n = procutil_count_cpulist(buf);
+	/* Up to the root, which has no cpu.max, except in a cgroup namespace:
+	 * there it is the cgroup of the container. */
+	for (;;) {
+		/* A cgroup without this file has the CPUs of the one above. */
+		snprintf(path, sizeof(path), "%s/cpuset.cpus.effective", dir);
+		if (cpus <= 0 &&
+		    procutil_read_file(path, buf, sizeof(buf)) > 0)
+			cpus = procutil_count_cpulist(buf);
 
-		if (n > 0)
-			cap = (double)n;
-	}
-	if (cap <= 0.0) {
-		long n = sysconf(_SC_NPROCESSORS_ONLN);
-
-		cap = (n > 0) ? (double)n : 1.0;
-	}
-
-	/* cpu.max on the cgroup or any ancestor bounds the CPU time it can
-	 * get: "<quota> <period>" or "max <period>". The root cgroup has no
-	 * cpu.max. */
-	char dir[1024];
-
-	if (strlen(cgroup_path) >= sizeof(dir))
-		return cap;
-	snprintf(dir, sizeof(dir), "%s", cgroup_path);
-	for (int depth = 0; depth < 64; depth++) {
+		/* This bounds the CPU time of the cgroups below too:
+		 * "<quota> <period>" or "max <period>". */
 		snprintf(path, sizeof(path), "%s/cpu.max", dir);
 		if (procutil_read_file(path, buf, sizeof(buf)) > 0) {
 			char quota[32];
@@ -817,19 +814,24 @@ double procutil_cgroup_cpu_capacity(const char *cgroup_path)
 				double lim =
 					strtod(quota, NULL) / (double)period;
 
-				if (lim > 0.0 && lim < cap)
+				if (lim > 0.0 && (cap <= 0.0 || lim < cap))
 					cap = lim;
 			}
 		}
 
 		char *slash = strrchr(dir, '/');
 
-		if (!slash || slash == dir)
+		if (slash == dir || strcmp(dir, "/sys/fs/cgroup") == 0)
 			break;
 		*slash = '\0';
-		if (strcmp(dir, "/sys/fs/cgroup") == 0)
-			break;
 	}
+	if (cpus <= 0) {
+		long n = sysconf(_SC_NPROCESSORS_ONLN);
+
+		cpus = n > 0 ? (int)n : 1;
+	}
+	if (cap <= 0.0 || cap > cpus)
+		cap = cpus;
 	/* Without the cgroup its limits are not there either. */
 	return access(cgroup_path, F_OK) == 0 ? cap : -1.0;
 }

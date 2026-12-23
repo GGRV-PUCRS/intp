@@ -141,11 +141,12 @@ size_t procutil_ids_missing(pid_t *have, size_t n_have, const pid_t *want,
 int procutil_count_cpulist(const char *list);
 
 /* CPUs available to a cgroup v2 path: the CPU count of its
- * cpuset.cpus.effective (online CPUs when the file is absent), capped
- * by the tightest cpu.max quota/period on the path or any ancestor.
- * Fractional when a quota applies (e.g. 1.5). Returns <= 0 when it
- * cannot be determined. Same algorithm as across-intp v2.1/v3.3
- * --cpu-norm=cgroup. */
+ * cpuset.cpus.effective, or of the nearest ancestor's that has one (online
+ * CPUs when none has), capped by the tightest cpu.max quota/period on the
+ * path or any ancestor. Fractional when a quota applies (e.g. 1.5). Returns
+ * <= 0 when it cannot be determined, as for a cgroup v1 path. across-intp
+ * v2.1/v3.3 --cpu-norm=cgroup looks for the first file in the cgroup only,
+ * and for no limit at the root. */
 double procutil_cgroup_cpu_capacity(const char *cgroup_path);
 
 /* Is `name` a whole token of a whitespace-separated controller list such

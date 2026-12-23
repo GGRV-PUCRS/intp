@@ -15,10 +15,13 @@
  *			of a cgroup v1 directory is the same.
  *   procfs_pid		per-PID via /proc/<pid>/stat utime+stime,
  *			normalized by /proc/stat total jiffies delta.
- *			Selected when the target has PIDs but no usable
- *			cgroup.
- *   procfs_system	system-wide /proc/stat (1 - idle/total). Always
- *			probeable; the fallback when no target given.
+ *			Selected when the target is a set of PIDs.
+ *   procfs_system	system-wide /proc/stat (1 - idle/total). The
+ *			fallback when no target given.
+ *
+ * In the origin the last two also served a cgroup without the first one. The
+ * processes that it had at the start do not follow a restart, and the whole
+ * host is not the cgroup: here cpu is unavailable then.
  */
 
 #include <errno.h>
@@ -105,6 +108,11 @@ static int cpu_cgroup_init(void)
 
 	if (cpu_cgroup_usage(t->cgroup_path, &cg_state.usage_usec) != 0)
 		return -1;
+	if (t->cpu_norm_cgroup &&
+	    procutil_cgroup_cpu_capacity(t->cgroup_path) <= 0.0) {
+		errno = EOPNOTSUPP; /* cgroup v1 */
+		return -1;
+	}
 	cg_state.ncpus = online > 0 ? (double)online : 1.0;
 	cg_state.valid = 1;
 	return 0;
@@ -173,7 +181,7 @@ static int cpu_pid_probe(void)
 {
 	const struct intp_core_target *t = intp_core_target_get();
 
-	return (t && t->n_pids > 0) ? 0 : -1;
+	return t && !t->cgroup_path && t->n_pids > 0 ? 0 : -1;
 }
 
 /* CPU time that the target's processes used since the last call. Taken
@@ -254,8 +262,11 @@ static void cpu_pid_cleanup(void)
 
 static int cpu_sys_probe(void)
 {
+	const struct intp_core_target *target = intp_core_target_get();
 	unsigned long t = 0, i = 0;
 
+	if (target && target->cgroup_path)
+		return -1;
 	return procutil_read_stat_total(&t, &i) == 0 ? 0 : -1;
 }
 
@@ -327,7 +338,7 @@ static const struct intp_core_backend cpu_sys_backend = {
 	.description = "system-wide /proc/stat (1 - idle/total)",
 	.model = "proc_stat_busy_fraction",
 	.scope = "system",
-	.requires = "requires readable /proc/stat",
+	.requires = "requires readable /proc/stat, and no cgroup target",
 	.priority = INTP_PRIORITY_LOWEST,
 	.probe = cpu_sys_probe,
 	.init = cpu_sys_init,
