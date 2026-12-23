@@ -219,18 +219,14 @@ static struct {
 
 static unsigned long sum_io_ticks(const char *target)
 {
-	struct diskstats_entry entries[64];
-	int n = procutil_read_diskstats(entries, 64);
-
-	if (n <= 0)
-		return 0;
-
+	struct diskstats_entry *entries;
+	int n = procutil_read_all_diskstats(&entries);
 	unsigned long sum = 0;
 
 	for (int i = 0; i < n; i++) {
 		if (target[0]) {
 			if (strcmp(entries[i].name, target) == 0)
-				return entries[i].io_ticks;
+				sum = entries[i].io_ticks;
 			continue;
 		}
 		if (is_virtual(entries[i].name) ||
@@ -238,6 +234,7 @@ static unsigned long sum_io_ticks(const char *target)
 			continue;
 		sum += entries[i].io_ticks;
 	}
+	free(entries);
 	return sum;
 }
 

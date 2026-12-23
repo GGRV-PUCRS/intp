@@ -46,6 +46,12 @@ int procutil_read_netdev(struct netdev_entry *entries, size_t max);
 int procutil_read_netdev_at(const char *path, struct netdev_entry *entries,
 			    size_t max);
 
+/* Every entry, however many: a host with many containers or a storage
+ * network has more than a fixed array holds. *out is malloc'd and is NULL
+ * on failure. Return the count, or -1. */
+int procutil_read_all_netdev(const char *path, struct netdev_entry **out);
+int procutil_read_all_diskstats(struct diskstats_entry **out);
+
 /* Sum NET_TX and NET_RX softirq columns across all CPUs. */
 int procutil_read_net_softirqs(unsigned long *net_tx, unsigned long *net_rx);
 
