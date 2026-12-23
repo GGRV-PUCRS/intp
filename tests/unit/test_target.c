@@ -11,6 +11,7 @@
  *   - a PID list is a "pid" target in the output, not "system" (intp)
  *   - a target that does not exist is refused (intp)
  *   - a process named twice counts once (intp)
+ *   - netp of a VM target is never the traffic of the host (intp)
  */
 
 #include <sys/syscall.h>
@@ -241,6 +242,32 @@ static void test_process_counts_once(void)
 	pthread_barrier_destroy(&g_named);
 }
 
+/* netp of a virtual machine is the traffic of its tap. A backend that counts
+ * the host does not stand in for it, even when it is forced. */
+static void test_vm_netp(void)
+{
+	static const char *const host[] = {"sysfs", "procfs"};
+	struct intp_options opts = {.experimental = true};
+
+	opts.target.kind = INTP_TARGET_VM;
+	opts.target.tap_iface = "lo";
+	for (size_t i = 0; i < 2; i++) {
+		struct intp_core_force force = {.metric = "netp",
+						.backend_id = host[i]};
+		struct intp_core_extras ex = {.forces = &force, .n_forces = 1};
+		struct intp_ctx *ctx = NULL;
+
+		INTP_EXPECT_EQ(intp_core_open_ex(&opts, &ex, &ctx), 0);
+		for (size_t m = 0; m < INTP_CORE_METRICS_COUNT; m++) {
+			const struct intp_core_backend *b = ctx->sel[m].active;
+
+			if (b && strcmp(b->metric, "netp") == 0)
+				INTP_EXPECT(strcmp(b->id, host[i]) != 0);
+		}
+		intp_close(ctx);
+	}
+}
+
 int main(void)
 {
 	INTP_TEST_BEGIN("target-parsing");
@@ -250,5 +277,6 @@ int main(void)
 	test_pid_list_label();
 	test_missing_target();
 	test_process_counts_once();
+	test_vm_netp();
 	return INTP_TEST_END();
 }

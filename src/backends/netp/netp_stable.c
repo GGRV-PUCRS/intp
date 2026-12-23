@@ -210,6 +210,15 @@ static const char *host_iface(const struct intp_core_target *t)
 	return t && t->iface && t->iface[0] ? t->iface : detect_default_iface();
 }
 
+/* With --target-vm netp is the traffic of the tap. When that cannot be read,
+ * the backends that would count the host instead must not serve it. */
+static int vm_target(void)
+{
+	const struct intp_core_target *t = intp_core_target_get();
+
+	return t && t->tap_iface && t->tap_iface[0];
+}
+
 /* netp_link_share() for the interfaces of the host, where an empty list has
  * no value. Its base goes too: an interface that is away, as in a container,
  * can come back with what it carried there. */
@@ -304,7 +313,7 @@ double netp_sysfs_share(const char *name, struct netp_ifaces *prev,
 
 static int sysfs_probe(void)
 {
-	DIR *d = opendir("/sys/class/net/");
+	DIR *d = vm_target() ? NULL : opendir("/sys/class/net/");
 
 	if (!d)
 		return -1;
@@ -380,7 +389,7 @@ static int procfs_ifaces(const char *only, struct netp_ifaces *l)
 
 static int procfs_probe(void)
 {
-	FILE *f = fopen("/proc/net/dev", "r");
+	FILE *f = vm_target() ? NULL : fopen("/proc/net/dev", "r");
 
 	if (!f)
 		return -1;
@@ -529,7 +538,7 @@ static int cgroup_probe(void)
 	const struct intp_core_target *t = intp_core_target_get();
 	struct netp_ifaces l = {0};
 
-	if (!t || t->n_pids <= 0)
+	if (!t || t->n_pids <= 0 || vm_target())
 		return -1; /* needs a pid (seeded from --cgroup) */
 
 	int rc = cgroup_ifaces(&l);
@@ -684,7 +693,7 @@ static const struct intp_core_backend netp_cgroup_backend = {
 		       "NIC-speed normalized)",
 	.model = "link_share_bytes",
 	.requires = "requires a PID target in an isolated netns with readable "
-		    "/proc/<pid>/net/dev",
+		    "/proc/<pid>/net/dev, and no VM target",
 	.priority = INTP_PRIORITY_LOW,
 	.chain_order = 0,
 	.probe = cgroup_probe,
@@ -699,7 +708,7 @@ static const struct intp_core_backend netp_sysfs_backend = {
 	.description = "/sys/class/net/<iface>/statistics/{rx,tx}_bytes",
 	.model = "link_share_bytes",
 	.scope = "system",
-	.requires = "requires readable /sys/class/net",
+	.requires = "requires readable /sys/class/net, and no VM target",
 	.priority = INTP_PRIORITY_LOW,
 	.chain_order = 1,
 	.probe = sysfs_probe,
@@ -714,7 +723,7 @@ static const struct intp_core_backend netp_procfs_backend = {
 	.description = "/proc/net/dev",
 	.model = "link_share_bytes",
 	.scope = "system",
-	.requires = "requires readable /proc/net/dev",
+	.requires = "requires readable /proc/net/dev, and no VM target",
 	.priority = INTP_PRIORITY_LOWEST,
 	.probe = procfs_probe,
 	.init = procfs_init,
