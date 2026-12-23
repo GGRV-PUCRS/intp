@@ -695,6 +695,10 @@ static void test_host(void)
 	put_host_l3(".", 0, MBM, "9090");
 	EXPECT_SAMPLE(b, 1, 1);
 	b->cleanup();
+
+	/* The occupancy needs the control groups only. */
+	block("/sys/fs/resctrl/mon_groups/new/mon_data/mon_L3_00/" OCCUPANCY);
+	EXPECT_SAMPLE(occ, 1, 20);
 	occ->cleanup();
 	INTP_EXPECT(is_there("/sys/fs/resctrl/mon_groups/new"));
 	take_resctrl();

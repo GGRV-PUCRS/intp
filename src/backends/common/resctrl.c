@@ -429,7 +429,7 @@ static bool is_counted(const char *ctrl, const char *event)
 		}
 	if (f)
 		fclose(f);
-	if (told || strcmp(ctrl, ".") == 0 || strncmp(event, "mbm_", 4) != 0)
+	if (told || strcmp(ctrl, ".") == 0)
 		return counted;
 	return detect_cpu_vendor() != VENDOR_AMD;
 }
@@ -443,6 +443,10 @@ static int read_host_group(const char *ctrl, const char *name, void *arg)
 	struct reading *r = arg;
 	int first = r->now.n;
 
+	/* An occupancy is not compared with the last one, so its parts do not
+	 * matter. And each file takes time on a CPU that intp measures. */
+	if (name && strcmp(r->file, "llc_occupancy") == 0)
+		return 0;
 	if (read_counters(ctrl, name, r) != 0)
 		return -1;
 	for (int i = first; name && i < r->now.n; i++)
