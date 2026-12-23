@@ -28,8 +28,8 @@
 #                    check and re-sample for up to INTP_GATE_IDLE_WAIT
 #                    seconds before they stop the gate
 #     2 build        meson setup + compile + unit/integration suites
-#     3 live         root live suite (eBPF load-attach + ctxsw
-#                    amplification gate <= 1.10)
+#     3 live         root live suite (eBPF load-attach, threads of a
+#                    process target, ctxsw amplification gate <= 1.10)
 #     4 smoke        7/7-metric smoke + multi-domain resctrl sanity +
 #                    RMID crash-reap check
 #     5 parity       cross-variant parity vs the in-repo v2.1 / v3.3
@@ -350,7 +350,7 @@ step2_build() {
 }
 
 step3_live() {
-	log "step 3: live suite (eBPF load-attach + amplification gate)"
+	log "step 3: live suite (eBPF load-attach, threads, amplification gate)"
 	require_idle "$IDLE_WAIT"
 	remote "cd ${SCRATCH}/intp
 		meson test -C build --suite live --print-errorlogs"

@@ -20,8 +20,9 @@ strong justification (see [GOVERNANCE.md](../GOVERNANCE.md) and
 | `metric_provider` | You are adding *new* metrics — GPU, DB, vector, app, custom.                  |
 | `output_sink`     | You are adding an output format we don't ship in tree.                        |
 
-Most contributors write `metric_provider` plugins. The other two are
-rarer.
+Only `metric_provider` plugins load today. The other two kinds are part of
+the interface, but the loader still skips them, with a message under
+`-v`.
 
 ---
 
@@ -31,8 +32,8 @@ A plugin is a `.so` (shared object) that:
 
 1. Declares the ABI version it was built against
    (`INTP_PLUGIN_ABI_VERSION`).
-2. Exports a single symbol — `intp_plugin_descriptor` — that returns
-   a `struct intp_plugin_descriptor *` describing the plugin.
+2. Exports one data symbol, `intp_plugin_descriptor`, of type
+   `struct intp_plugin_descriptor`, which describes the plugin.
 3. Implements the small vtable for its kind (init, sample / format,
    shutdown).
 4. Optionally exports `intp_plugin_self_test()` so the loader can
@@ -43,17 +44,16 @@ The descriptor includes:
 - **Identity**: name, vendor, license SPDX identifier, semantic
   version.
 - **Kind**: `backend` / `metric_provider` / `output_sink`.
-- **Schema**: a JSON Schema fragment for the metrics it publishes
-  (metric_provider only) or the metrics it claims to back (backend
-  only).
+- **Schema**: an array of `struct intp_metric_schema`, ended by an empty
+  entry, with the metrics it publishes (metric_provider only).
 - **Capabilities required**: file paths, sysfs nodes, kernel features
   (`CAP_PERFMON`, `CAP_BPF`), minimum kernel version, vendor
-  constraints. The loader cross-references these against the running
-  system before letting the plugin register.
+  constraints. See [Capability declarations](#capability-declarations)
+  for the ones the loader checks.
 - **Vtable**: function pointers the registry calls.
 
-The full struct lives in [`include/intp/plugin.h`](../include/intp/plugin.h)
-once Step 5 of the scaffolding lands.
+The full struct lives in
+[`include/intp/plugin.h`](../include/intp/plugin.h).
 
 ---
 
@@ -63,18 +63,26 @@ In order:
 
 1. Paths passed via `--plugin-dir <path>` on the command line (most
    specific).
-2. `$XDG_DATA_HOME/intp/plugins/` (defaulting to
-   `~/.local/share/intp/plugins/`).
-3. `/usr/local/lib/intp/plugins/` — for `make install` builds.
+2. The colon-separated paths in `$INTP_PLUGIN_DIR`.
+3. `/usr/local/lib/intp/plugins/` — for local builds.
 4. `/usr/lib/intp/plugins/` — for distro-packaged plugins.
+5. `$XDG_DATA_HOME/intp/plugins/` (defaulting to
+   `~/.local/share/intp/plugins/`).
 
-Disable a plugin without uninstalling it: `--disable-plugin=<name>`.
-Enable only specific plugins: `--enable-plugin=<name>,<name>`. The
-discovered list is visible in `intp --print-schema`.
+Only files named `intp-plugin-<name>.so` are loaded. The directory must
+belong to root, or to you for 1, 2 and 5, and the file to root or to the
+owner of the directory. Neither may be writable by everyone, nor, in 3 and
+4, by a group. A setuid `intp` skips 1, 2 and 5.
 
-Distro packagers ship each plugin as its own `.deb` / `.rpm` /
-`PKGBUILD` (e.g. `intp-plugin-gpu-nvml`, `intp-plugin-db-postgres`),
-so installing them is `apt install intp-plugin-<name>`.
+If two directories have a plugin with the same name, the first one found
+is used. Disable a plugin without uninstalling it:
+`--disable-plugin=<name>`. Enable only specific plugins:
+`--enable-plugin=<name>,<name>`. `intp -v` says why it refused a plugin
+(owner or permissions, ABI, kind, requirements). It does not mention a
+plugin that these two options leave out, or a second one with the same
+name.
+
+A distribution package of a plugin is best named `intp-plugin-<name>`.
 
 ---
 
@@ -86,27 +94,38 @@ so installing them is `apt install intp-plugin-<name>`.
   `INTP_PLUGIN_ABI_VERSION`.
 - From 1.0 onwards: the ABI freezes. We commit to source-and-binary
   compatibility within a major version. Plugins can declare a *range*
-  of supported ABI versions in their descriptor; the loader picks the
-  highest compatible one.
+  of supported ABI versions in their descriptor; the loader accepts them
+  when the range fits the ABI version of `libintp`.
 
-`tests/plugin-abi/` runs `abidiff` against the previous tagged release
-on every PR, and a breaking change blocks the merge unless the PR also
-bumps the major version and adds an ADR.
+CI runs `abidiff` against the latest release tag on pull requests that
+change the public headers or the library. Before 1.0 it only reports;
+from 1.0 on, a breaking change also needs a new major version and an ADR.
 
 ---
 
 ## Skeleton for a metric_provider plugin
 
-The example landing in `examples/plugin-hello-world/` (Step 5 of the
-scaffolding plan) is the minimal end-to-end example. Until that
-exists in the tree, here is the shape:
+`examples/plugin-hello-world/` is the minimal end-to-end example. Its
+shape:
 
 ```c
 #include <intp/plugin.h>
 
+#include <errno.h>
+#include <stdlib.h>
+
+struct hello_state {
+        uint64_t tick;
+};
+
 static int hello_init(struct intp_plugin_ctx *ctx)
 {
         /* Open file handles, set up state. Return 0 on success. */
+        struct hello_state *s = calloc(1, sizeof(*s));
+
+        if (!s)
+                return -ENOMEM;
+        intp_plugin_ctx_set_private(ctx, s);
         return 0;
 }
 
@@ -114,14 +133,16 @@ static int hello_sample(struct intp_plugin_ctx *ctx,
                         struct intp_sample_buffer *out)
 {
         /* Append your metric values to `out`. */
-        intp_sample_append(out, "app.hello.tick", INTP_UNIT_COUNT,
-                           ctx->iter++);
-        return 0;
+        struct hello_state *s = intp_plugin_ctx_get_private(ctx);
+
+        return intp_sample_append_u64(out, "app.hello.tick",
+                                      INTP_UNIT_COUNT, s->tick++);
 }
 
 static void hello_shutdown(struct intp_plugin_ctx *ctx)
 {
         /* Free anything you allocated in init. */
+        free(intp_plugin_ctx_get_private(ctx));
 }
 
 static const struct intp_metric_schema hello_metrics[] = {
@@ -139,8 +160,6 @@ INTP_PLUGIN_DEFINE(
         .license   = "MIT",
         .version   = "0.1.0",
         .kind      = INTP_PLUGIN_KIND_METRIC_PROVIDER,
-        .abi_min   = INTP_PLUGIN_ABI_VERSION,
-        .abi_max   = INTP_PLUGIN_ABI_VERSION,
         .metrics   = hello_metrics,
         .vt.metric_provider = {
                 .init     = hello_init,
@@ -150,14 +169,21 @@ INTP_PLUGIN_DEFINE(
 );
 ```
 
-Build it as a `.so` against `pkg-config --cflags --libs intp` and
-drop it in one of the plugin directories above. `intp --print-schema`
-shows it; `intp --format jsonl` includes its metric in the stream.
+Build it as a shared object named `intp-plugin-<name>.so` and drop it in
+one of the plugin directories above:
+
+```bash
+gcc -shared -fPIC -o intp-plugin-hello-world.so hello-world.c \
+    $(pkg-config --cflags --libs intp)
+```
+
+`intp --format jsonl` includes its metric in the stream.
 
 ---
 
 ## Skeleton for a backend plugin
 
+Not loaded yet (see [The three plugin kinds](#the-three-plugin-kinds)).
 A backend declares which core metric it backs (`backs = "blk"`) plus a
 priority hint and a probe function. The registry inserts it into the
 metric's backend list at the priority position, and the runtime
@@ -187,9 +213,9 @@ have for `probe()` to succeed.
 
 ## Skeleton for an output_sink plugin
 
-Output sinks consume the merged sample stream. The vtable is one
-function: `emit(stream, sample)`. The sink is selected by
-`--format <name>`.
+Not loaded yet (see [The three plugin kinds](#the-three-plugin-kinds)).
+Output sinks consume the merged sample stream through `open`, `emit` and
+`close`, and are to be selected by `--format <name>`.
 
 ```c
 INTP_PLUGIN_DEFINE(
@@ -209,12 +235,13 @@ INTP_PLUGIN_DEFINE(
 
 ## Capability declarations
 
-Be specific. The loader cross-checks declared capabilities against
-the running host *before* `init()` is called, and skips your plugin
-quietly if the host can't meet them. This is how `intp` runs on a
-laptop without GPU drivers without crashing the GPU plugin.
+Be specific. Before it calls `init()`, the loader checks `needs_btf` and
+`needs_paths` and skips the plugin if the host lacks them. It does not
+check `min_kernel`, `needs_capabilities` and `vendor_filter` yet: declare
+them, but also test them in `init()` and return non-zero when the plugin
+cannot work.
 
-Examples of well-formed declarations:
+An example of a well-formed declaration:
 
 ```c
 .requires = {
@@ -283,10 +310,10 @@ metric has its own fallback chain mixing the two across-intp
 lineages: eBPF backends that read the v3.3 counters the shared loader
 collects, and the v2.1 stable-ABI readers, with `schedlat` and `psp`
 read per thread (ADR-0013). `--engine` and `--force-backend` apply to
-these chains as to the core ones; see
-[METRICS.md](METRICS.md#backend-selection-per-metric). The fence stays in 0.10.0 and lifts per metric once
-the validation verdicts are final (ADR-0012). Two findings from the
-across-intp campaigns bound how to read them:
+these chains too; see
+[METRICS.md](METRICS.md#backend-selection-per-metric). The fence lifts
+per metric once the validation verdicts are final (ADR-0012). These
+findings bound how to read them:
 
 - **`psi_mem` is not a bandwidth signal.** PSI memory pressure tracks
   capacity stalls; it does not register memory-bandwidth saturation.
@@ -296,6 +323,15 @@ across-intp campaigns bound how to read them:
   `membw_est` integrates. A reading with `membw_est` > 0 while `mbw` and
   `llcmr` are near zero is uncorroborated and must not back an absolute
   bandwidth claim. The seven canonical metrics are unaffected.
+- **`membw_est` counts demand reads only.** Hardware prefetches and
+  writes, which move most of the data of a streaming load, are not in the
+  event. On a 2x Xeon Silver 4514Y host it read 5.4 GB/s for stress-ng
+  `--stream` while the memory controllers moved 53 GB/s, and 6.1 GB/s for
+  a sequential reader that moved 41 GB/s. Compare it between runs of one
+  workload, not between workloads; use `mbw` where RDT is available. A
+  KVM guest does not have that event and counts the architectural
+  cache-misses instead, which on Intel include part of the writes and
+  prefetches, so its values are not comparable with those of a host.
 
 Magnitudes of the portable set inside a guest rank workloads but do not
 transfer to host readings.

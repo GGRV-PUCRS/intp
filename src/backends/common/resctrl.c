@@ -18,6 +18,7 @@
 #include <dirent.h>
 #include <errno.h>
 #include <signal.h>
+#include <stdbool.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -97,9 +98,33 @@ int resctrl_create_mongroup(const char *name)
 	return -1;
 }
 
-/* Collect every transitive descendant TGID of root_pid currently visible
- * in /proc, breadth-first via /proc/<pid>/task/<tid>/children. Returns
- * the count written into out[] (capped at out_cap).
+struct pid_list {
+	pid_t *v;
+	size_t n, cap;
+};
+
+/* Append a process that the list does not have yet. */
+static int pid_list_add(struct pid_list *l, pid_t pid)
+{
+	for (size_t i = 0; i < l->n; i++)
+		if (l->v[i] == pid)
+			return 0;
+	if (l->n == l->cap) {
+		size_t cap = l->cap ? 2 * l->cap : 256;
+		pid_t *v = realloc(l->v, cap * sizeof(*v));
+
+		if (!v)
+			return -1;
+		l->v = v;
+		l->cap = cap;
+	}
+	l->v[l->n++] = pid;
+	return 0;
+}
+
+/* Append root and every transitive descendant TGID currently visible in
+ * /proc, breadth-first via /proc/<pid>/task/<tid>/children. A process that
+ * is in the list already came with its descendants.
  *
  * Why this exists: resctrl auto-inherits the mon_group on fork only AFTER
  * a task is in the group. Workloads such as stress-ng --cache 24 fork
@@ -107,24 +132,13 @@ int resctrl_create_mongroup(const char *name)
  * the parent PID into tasks misses every child and mbw/llcocc read 0.
  * Walking the pre-existing tree closes that gap. New forks after this
  * point still inherit through the kernel's normal path. */
-static size_t collect_descendants_via_proc(pid_t root, pid_t *out, size_t cap)
+static int collect_tree_via_proc(pid_t root, struct pid_list *l)
 {
-	if (!out || cap == 0 || root <= 0)
-		return 0;
+	size_t next = l->n;
+	int rc = pid_list_add(l, root);
 
-	enum { QMAX = 4096 };
-	pid_t queue[QMAX];
-	size_t qhead = 0, qtail = 0;
-
-	queue[qtail++] = root;
-
-	size_t n = 0;
-
-	while (qhead < qtail && n < cap) {
-		pid_t pid = queue[qhead++];
-
-		out[n++] = pid;
-
+	while (rc == 0 && next < l->n) {
+		pid_t pid = l->v[next++];
 		char taskdir[64];
 
 		snprintf(taskdir, sizeof(taskdir), "/proc/%d/task", (int)pid);
@@ -153,15 +167,29 @@ static size_t collect_descendants_via_proc(pid_t root, pid_t *out, size_t cap)
 
 			int child;
 
-			while (fscanf(cf, "%d", &child) == 1) {
-				if (child > 0 && qtail < QMAX)
-					queue[qtail++] = (pid_t)child;
-			}
+			while (rc == 0 && fscanf(cf, "%d", &child) == 1)
+				rc = pid_list_add(l, (pid_t)child);
 			fclose(cf);
 		}
 		closedir(td);
 	}
-	return n;
+	return rc;
+}
+
+/* Write one ID to a tasks file, which takes one per write on older kernels.
+ * Returns 1, 0 when the thread is gone, or -1 when the kernel refuses it: a
+ * thread of another control group cannot join a monitoring group of this
+ * one, and only root can move those of another user. */
+static int write_task(const char *path, pid_t tid)
+{
+	FILE *f = fopen(path, "w");
+
+	if (!f)
+		return -1;
+	fprintf(f, "%d\n", (int)tid);
+	if (fclose(f) == 0)
+		return 1;
+	return errno == ESRCH ? 0 : -1;
 }
 
 int resctrl_assign_pids(const char *name, const pid_t *pids, size_t n_pids)
@@ -181,65 +209,42 @@ int resctrl_assign_pids(const char *name, const pid_t *pids, size_t n_pids)
 	 * every thread of every process. Threads aren't auto-tracked when only
 	 * the leader's TID is written (resctrl is per-TID), so we iterate
 	 * /proc/<pid>/task entries for each process leader. */
-	enum { ALL_CAP = 8192 };
-	pid_t *all = calloc(ALL_CAP, sizeof(pid_t));
+	struct pid_list all = {0};
 
-	if (!all)
-		return -1;
-
-	size_t total = 0;
-
-	for (size_t i = 0; i < n_pids && total < ALL_CAP; i++) {
-		total += collect_descendants_via_proc(pids[i], all + total,
-						      ALL_CAP - total);
+	for (size_t i = 0; i < n_pids; i++) {
+		if (collect_tree_via_proc(pids[i], &all) != 0) {
+			free(all.v);
+			return -1;
+		}
 	}
 
-	int accepted = 0;
+	int accepted = 0, refused = 0;
 
-	for (size_t i = 0; i < total; i++) {
+	for (size_t i = 0; i < all.n; i++) {
 		char taskdir[64];
 
 		snprintf(taskdir, sizeof(taskdir), "/proc/%d/task",
-			 (int)all[i]);
+			 (int)all.v[i]);
 
 		DIR *td = opendir(taskdir);
-
-		if (!td) {
-			/* Process exited mid-walk: just write the bare TGID
-			 * and accept whatever the kernel reports back. */
-			FILE *f = fopen(tasks, "w");
-
-			if (f) {
-				if (fprintf(f, "%d\n", (int)all[i]) > 0)
-					accepted++;
-				fclose(f);
-			}
-			continue;
-		}
-
 		struct dirent *e;
 
+		if (!td) {
+			/* Both mean that it ended. */
+			refused += errno != ENOENT && errno != ESRCH;
+			continue;
+		}
 		while ((e = readdir(td)) != NULL) {
-			if (e->d_name[0] == '.')
-				continue;
-
 			int tid = atoi(e->d_name);
+			int rc = tid > 0 ? write_task(tasks, tid) : 0;
 
-			if (tid <= 0)
-				continue;
-
-			FILE *f = fopen(tasks, "w");
-
-			if (!f)
-				continue;
-			if (fprintf(f, "%d\n", tid) > 0)
-				accepted++;
-			fclose(f);
+			accepted += rc > 0;
+			refused += rc < 0;
 		}
 		closedir(td);
 	}
-	free(all);
-	return accepted > 0 ? 0 : -1;
+	free(all.v);
+	return accepted > 0 && !refused ? 0 : -1;
 }
 
 int resctrl_enumerate_domains(const char *name, const char *filename,
@@ -439,15 +444,14 @@ int resctrl_rmid_budget_ok(void)
 	return (used + 1) * 4 <= max * 3; /* used+1 ≤ 75 % of max */
 }
 
-/* Every call writes to the group the TIDs of the cgroup subtree that it
- * does not hold yet. A task forked inside the group inherits its RMID, but
- * one that enters the cgroup from outside (an exec into a container, a shell
- * that writes cgroup.procs) does not, and mbm_total_bytes and llc_occupancy
- * miss it until it is written. The old cadence (every 5th call after the
- * first 5) missed most of a query loop whose processes lived 1-6 s. Reads
- * two files per call and writes only the new TIDs. */
-#define RESCAN_MAX_TIDS 8192
-
+/* Every call makes the group hold the threads of the cgroup subtree and no
+ * others. A task forked inside the group inherits its RMID, but one that
+ * enters the cgroup from outside (an exec into a container, a shell that
+ * writes cgroup.procs) does not, and mbm_total_bytes and llc_occupancy miss
+ * it until it is written. One that leaves the cgroup takes the RMID along,
+ * as a login session that sshd starts, and goes back to the default group.
+ * The old cadence (every 5th call after the first 5) missed most of a query
+ * loop whose processes lived 1-6 s. Writes only the TIDs that changed. */
 int resctrl_rescan_cgroup(const char *name, const char *cgroup_path,
 			  int sample_idx)
 {
@@ -455,47 +459,38 @@ int resctrl_rescan_cgroup(const char *name, const char *cgroup_path,
 	if (!name || !cgroup_path || is_root_group(name))
 		return 0;
 
-	pid_t *want = calloc(RESCAN_MAX_TIDS, sizeof(pid_t));
-	pid_t *have = calloc(RESCAN_MAX_TIDS, sizeof(pid_t));
-	pid_t *miss = calloc(RESCAN_MAX_TIDS, sizeof(pid_t));
-	int rc = 0;
-
-	if (!want || !have || !miss) {
-		rc = -1;
-		goto out;
-	}
-
-	int n_want = procutil_read_cgroup_threads_rec(cgroup_path, want,
-						      RESCAN_MAX_TIDS);
-
-	if (n_want <= 0)
-		goto out;
-
 	char tasks[RESCTRL_PATH_MAX];
+	pid_t *have, *want, *diff = NULL;
+	int refused = 0;
 
 	snprintf(tasks, sizeof(tasks), "%s/mon_groups/%s/tasks", RESCTRL_ROOT,
 		 name);
 
-	int n_have = procutil_read_id_file(tasks, have, RESCAN_MAX_TIDS);
-	size_t n_miss =
-		procutil_ids_missing(have, (size_t)n_have, want, (size_t)n_want,
-				     miss, RESCAN_MAX_TIDS);
+	/* The group first: a thread that starts in between is in the second
+	 * list too, and does not look like one that left. */
+	int n_have = procutil_read_all_ids(tasks, &have);
+	int n_want = procutil_read_all_cgroup_threads(cgroup_path, &want);
 
-	for (size_t i = 0; i < n_miss; i++) {
-		/* One TID per open: the tasks file takes one ID per write
-		 * on older kernels, and a TID that exited meanwhile fails
-		 * alone. */
-		FILE *f = fopen(tasks, "w");
+	if (n_have >= 0 && n_want >= 0)
+		diff = malloc((size_t)(n_have + n_want + 1) * sizeof(*diff));
+	if (diff) {
+		size_t h = (size_t)n_have, w = (size_t)n_want;
+		size_t n = procutil_ids_missing(have, h, want, w, diff, w);
 
-		if (!f)
-			continue;
-		fprintf(f, "%d\n", (int)miss[i]);
-		fclose(f);
+		/* 0 is a thread of another PID namespace. */
+		for (size_t i = 0; i < n; i++)
+			refused +=
+				diff[i] <= 0 || write_task(tasks, diff[i]) < 0;
+		n = procutil_ids_missing(want, w, have, h, diff, h);
+		for (size_t i = 0; i < n; i++)
+			write_task(RESCTRL_ROOT "/tasks", diff[i]);
 	}
-out:
+
+	int rc = diff && !refused ? 0 : -1;
+
+	free(diff);
 	free(want);
 	free(have);
-	free(miss);
 	return rc;
 }
 
@@ -534,9 +529,23 @@ int resctrl_target_group_acquire(const pid_t *pids, size_t n_pids,
 			 RDT_GROUP_PREFIX, (int)getpid());
 		if (resctrl_create_mongroup(g_tgt.name) != 0)
 			return -1;
-		if (n_pids > 0)
-			resctrl_assign_pids(g_tgt.name, pids, n_pids);
-		/* cgroup live members are kept current by rescan(). */
+		/* What a process of a cgroup started may be in another cgroup
+		 * by now. */
+		if ((cgroup_path
+			     ? resctrl_rescan_cgroup(g_tgt.name, cgroup_path, 0)
+			     : resctrl_assign_pids(g_tgt.name, pids, n_pids)) !=
+		    0) {
+			static bool told;
+
+			if (!told)
+				fprintf(stderr,
+					"intp: a thread of the target cannot "
+					"join a resctrl monitoring group; mbw "
+					"and llcocc do not use resctrl\n");
+			told = true;
+			resctrl_remove_mongroup(g_tgt.name);
+			return -1;
+		}
 		g_tgt.is_root = 0;
 	} else {
 		snprintf(g_tgt.name, sizeof(g_tgt.name), "%s",
@@ -552,11 +561,11 @@ int resctrl_target_group_acquire(const pid_t *pids, size_t n_pids,
 	return 0;
 }
 
-void resctrl_target_group_rescan(const char *cgroup_path)
+int resctrl_target_group_rescan(const char *cgroup_path)
 {
 	if (g_tgt.refcount <= 0 || g_tgt.is_root)
-		return;
-	resctrl_rescan_cgroup(g_tgt.name, cgroup_path, g_tgt.rescan_n++);
+		return 0;
+	return resctrl_rescan_cgroup(g_tgt.name, cgroup_path, g_tgt.rescan_n++);
 }
 
 void resctrl_target_group_release(void)

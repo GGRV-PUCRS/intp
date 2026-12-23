@@ -1,14 +1,15 @@
 # tests/meson.build — top-level test orchestration.
 #
-# Three suites, all run by `meson test -C build` by default:
+# Three suites, run by `meson test -C build` by default:
 #
 #   - unit         hermetic, fast, no privileges, no real hardware.
 #   - plugin-abi   loads examples/plugin-hello-world via dlopen and
-#                  asserts the descriptor contract.
+#                  asserts the descriptor contract (only with
+#                  -Dwith_examples=true).
 #   - integration  CLI-level smoke tests that exercise the actual
 #                  intp binary against canned fixtures.
 #
-# A fourth suite (`live`) lives under tests/integration/live/ and
+# A fourth suite (`live`) lives under tests/regression/ and
 # requires root + a real kernel; it is opt-in via
 # `meson test --suite live` and is not run by default.
 
@@ -33,6 +34,13 @@ test('live/ebpf-load-attach',
      args: [meson.project_build_root() / 'src/cli/intp'],
      suite: 'live',
      timeout: 300,
+)
+
+test('live/pid-threads',
+     find_program('regression/test-pid-threads.sh'),
+     args: [meson.project_build_root() / 'src/cli/intp'],
+     suite: 'live',
+     timeout: 120,
 )
 
 test('live/ebpf-no-ctxsw-amplification',

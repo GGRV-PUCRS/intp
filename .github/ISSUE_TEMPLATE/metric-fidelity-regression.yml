@@ -111,5 +111,5 @@ body:
     attributes:
       label: Additional notes
       description: |
-        Hardware-detection output (`tools/intp-detect.sh`), `dmesg | grep -E 'intel_uncore|amd_uncore|resctrl'`,
+        Hardware-detection output (`intp --list-backends`), `dmesg | grep -E 'intel_uncore|amd_uncore|resctrl'`,
         or anything else that might explain the divergence.

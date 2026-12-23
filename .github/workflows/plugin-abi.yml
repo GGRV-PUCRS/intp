@@ -85,14 +85,15 @@ jobs:
               | tee abidiff.out
           rc=${PIPESTATUS[0]}
           set -e
-          # abidiff exit codes: 0 = no diff; 4 = compatible diff; 8 = ABI break.
-          # Pre-1.0 we report but don't block on `8`. Once 1.0 ships, set
-          # `block_break=true` and fail the job on rc=8.
+          # The exit status of abidiff is a set of bits: 1 and 2 = error,
+          # 4 = the ABI changed, 8 = and it broke, so a break gives 12.
+          # Pre-1.0 we report a break but don't block on it. Once 1.0
+          # ships, set `block_break=true` and fail the job on it.
           if [ "$rc" = "0" ]; then
             echo "result=no-changes" >> "$GITHUB_OUTPUT"
           elif [ "$rc" = "4" ]; then
             echo "result=compatible" >> "$GITHUB_OUTPUT"
-          elif [ "$rc" = "8" ]; then
+          elif [ "$rc" = "12" ]; then
             echo "result=incompatible" >> "$GITHUB_OUTPUT"
           else
             echo "result=error-rc-$rc" >> "$GITHUB_OUTPUT"

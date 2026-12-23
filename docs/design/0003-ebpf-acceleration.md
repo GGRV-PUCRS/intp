@@ -3,6 +3,7 @@
 - **Status:** Accepted
 - **Date:** 2026-05-08
 - **Deciders:** Lead maintainer
+- **As built:** the last section says where 0.11.0 differs
 - **Supersedes:** —
 - **Related:** [ARCHITECTURE.md](../ARCHITECTURE.md), [ADR-0001](0001-backend-registry.md), `across-intp/v3-ebpf-libbpf/DESIGN.md`
 
@@ -35,7 +36,7 @@ distribution audience.
 set, with v3's eBPF programs registered as opt-in higher-priority
 backends per metric.**
 
-- Build-time: `--with-ebpf` is `auto` by default. `auto` enables eBPF
+- Build-time: `with_ebpf` is `auto` by default. `auto` enables eBPF
   if `libbpf` and `clang` are present at configure time. `enabled`
   fails the build if they are missing. `disabled` skips eBPF entirely.
 - Runtime: each metric's backend list (per ADR-0001) places the eBPF
@@ -44,9 +45,9 @@ backends per metric.**
   capable hosts, eBPF wins; on incapable hosts, pure-C wins, and the
   observable schema is identical.
 - Distro packaging: the base `.deb` / `.rpm` / `PKGBUILD` builds with
-  `--with-ebpf=enabled`. A small minority of distros that cannot
+  `-Dwith_ebpf=enabled`. A small minority of distros that cannot
   satisfy the eBPF build deps (e.g. very old Alpine) build with
-  `--with-ebpf=disabled` — the resulting binary is still useful and
+  `-Dwith_ebpf=disabled` — the resulting binary is still useful and
   schema-compatible.
 
 The eBPF programs themselves live in `src/backends/ebpf/*.bpf.c` and
@@ -110,7 +111,7 @@ following the layout established in v3 of the comparison repository.
   else from a checked-in vmlinux BTF dump. Up to 0.10.2 the running
   kernel's BTF came first, which made the object depend on the build
   host; `-Dvmlinux_h=host` still selects it
-  ([BUILDING.md](../BUILDING.md#kernel-types-vmlinuxh)).
+  ([BUILDING.md](https://github.com/GGRV-PUCRS/intp/blob/main/docs/BUILDING.md#kernel-types-vmlinuxh)).
 - The eBPF probes per metric live alongside their pure-C
   counterparts so the failure modes are co-located in the source.
 - Verifier failures should be reported with enough context to be
@@ -118,3 +119,22 @@ following the layout established in v3 of the comparison repository.
   kernel version, and the relevant BTF probe; users filing
   kernel-compat issues can paste this into the
   [kernel-compat issue template](../../.github/ISSUE_TEMPLATE/kernel-compat.yml).
+
+## As built in 0.11.0
+
+- The probe of an eBPF backend loads a small BPF program and looks at
+  nothing else. A program that the verifier rejects later makes the
+  backend fail to start, and the next candidate is tried. libbpf's own
+  message is what reaches the terminal.
+- Under `--engine=auto`, an eBPF candidate that works is not always the one
+  used: `cpu` always comes from a C backend, and `llcmr` does inside a VM.
+  `mbw` and `llcocc` have no eBPF backend. The rules are in
+  [METRICS.md](../METRICS.md#how-a-backend-is-chosen).
+- With `auto`, Meson leaves the eBPF backends out when `libbpf` or a usable
+  `vmlinux.h` is missing. If both are there and `clang` or `bpftool` is
+  not, the configuration stops.
+- The eBPF backends of the core metrics are in `src/backends/ebpf/`, not
+  next to their C counterparts. Those of the portable metrics are in
+  `portable.c`, beside the C ones.
+- Debian and Ubuntu are the only packages so far. They leave eBPF out
+  where the archive lacks what it needs (Ubuntu 22.04, loong64).

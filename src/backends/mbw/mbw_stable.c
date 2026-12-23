@@ -108,7 +108,8 @@ static int resctrl_read_(struct intp_core_sample *out, double interval_sec)
 	/* Keep the shared mon_group current with the cgroup's live members
 	 * (late-spawned workers, migrations) — cadence-gated, cheap,
 	 * no-op when system-wide or PID-scoped. */
-	resctrl_target_group_rescan(intp_core_target_get()->cgroup_path);
+	int held = resctrl_target_group_rescan(
+		intp_core_target_get()->cgroup_path);
 
 	long now = resctrl_read_mbm_total(mb.group);
 
@@ -118,6 +119,8 @@ static int resctrl_read_(struct intp_core_sample *out, double interval_sec)
 	long delta = now - mb.prev_bytes;
 
 	mb.prev_bytes = now;
+	if (held != 0)
+		return -1;
 
 	double bps = (double)delta / interval_sec;
 	double v = bps / (double)mb.max_bps * 100.0;
@@ -199,7 +202,8 @@ static int pu_read(struct intp_core_sample *out, double interval_sec)
 	for (int i = 0; i < pu.n_fds; i++) {
 		uint64_t v = 0;
 
-		perfev_read(pu.fds[i], &v);
+		if (perfev_read(pu.fds[i], &v) != 0)
+			return -1; /* a partial sum would wrap */
 		total += v;
 	}
 
@@ -373,7 +377,6 @@ static const struct intp_core_backend b_resctrl = {
 	.id = "resctrl_mbm",
 	.description = "resctrl mbm_total_bytes summed across L3 domains",
 	.model = "mbm_bandwidth_share",
-	.scope = "cgroup",
 	.requires = "requires mounted resctrl with MBM (Intel RDT, AMD QoS, or "
 		    "ARM MPAM)",
 	.priority = INTP_PRIORITY_LOWEST,

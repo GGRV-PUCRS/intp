@@ -30,7 +30,8 @@ static void buf_appendf(struct buf *b, const char *fmt, ...)
 		va_list ap;
 
 		va_start(ap, fmt);
-		int w = vsnprintf(b->p + b->len, b->cap - b->len, fmt, ap);
+		int w = vsnprintf(b->p ? b->p + b->len : NULL, b->cap - b->len,
+				  fmt, ap);
 
 		va_end(ap);
 		if (w < 0) {

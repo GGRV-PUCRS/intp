@@ -5,10 +5,10 @@
 **Interference profiling. Precise observability. For Linux.**
 
 <p align="center">
-  <img alt="status" src="https://img.shields.io/badge/release-0.10.2-blue?style=flat-square">
+  <img alt="status" src="https://img.shields.io/badge/release-0.11.0-blue?style=flat-square">
   <a href="https://launchpad.net/~norohim/+archive/ubuntu/intp"><img alt="PPA" src="https://img.shields.io/badge/PPA-norohim%2Fintp-E95420?style=flat-square&logo=ubuntu&logoColor=white"></a>
   <img alt="destination" src="https://img.shields.io/badge/destination-PPA%20%E2%86%92%20official%20package-success?style=flat-square">
-  <img alt="kernel" src="https://img.shields.io/badge/Linux-kernel%206.8%2B-informational?style=flat-square">
+  <img alt="kernel" src="https://img.shields.io/badge/Linux-validated%20on%206.8%2B-informational?style=flat-square">
   <img alt="license" src="https://img.shields.io/badge/license-MIT-blue?style=flat-square">
   <a href="https://doi.org/10.5281/zenodo.25218705"><img alt="DOI" src="https://zenodo.org/badge/DOI/10.5281/zenodo.25218705.svg"></a>
 </p>
@@ -40,7 +40,7 @@ assembling a zoo of tools.
 # Ubuntu 22.04, 24.04 and 26.04
 sudo add-apt-repository ppa:norohim/intp
 sudo apt install intp
-intp -p $(pgrep -f my-application) -i 100ms
+sudo intp --pids "$(pgrep -d, -f my-application)" -i 100ms
 ```
 
 ## Seven metrics. One single utility.
@@ -53,19 +53,20 @@ from whom?"*:
 
 | Metric    | What it measures                                   | Source |
 |-----------|----------------------------------------------------|--------|
-| **netp**  | NIC physical utilization (TX + RX in bps)          | driver counters |
-| **nets**  | Kernel network stack service time                  | softirq / NAPI |
+| **netp**  | Network traffic, as a share of the link speed      | interface counters |
+| **nets**  | Kernel network stack service time                  | softirq |
 | **blk**   | Block device busy percentage                       | block layer |
 | **mbw**   | Memory bandwidth (LLC ↔ DRAM)                      | uncore IMC PMU |
 | **llcmr** | LLC miss ratio                                     | perf_event |
-| **llcocc**| LLC occupancy in bytes                             | Intel RDT / resctrl |
+| **llcocc**| LLC occupancy, as a share of the cache             | Intel RDT / resctrl |
 | **cpu**   | CPU utilization (user + sys)                       | scheduler / cgroup |
 
 Each metric is a window; the set is the *fingerprint* of interference.
 Where a host cannot provide a metric (no RDT, a KVM guest's vPMU), intp
-reports it as unavailable, degraded or proxy instead of emitting a zero,
-and `--print-schema` names the backend and semantic model behind every
-reading ([METRICS.md](docs/METRICS.md)).
+leaves it out instead of emitting a zero, or takes it from a weaker
+source: without RDT, for example, `llcocc` repeats `llcmr`. Check
+`--print-schema`, which names the backend behind every reading
+([METRICS.md](docs/METRICS.md)).
 
 The SBAC-PAD 2026 campaign bounds the engines' overhead within ±3 % on
 CPU and memory reference loads.
@@ -145,8 +146,10 @@ has well-defined stops. The full breakdown lives in
 4. **Personal PPA on Launchpad** — done: `ppa:norohim/intp` has the
    profiler since 0.10.0, for 22.04, 24.04 and 26.04, and stays at
    0.10.2.
-5. **Debian sponsorship** — *you are here*: *Intent To Package* (ITP),
-   `mentors.debian.net` review, sponsored upload by a Debian Developer.
+5. **Debian sponsorship** — *you are here*: the *Intent To Package*
+   (ITP) is [Debian bug 1158791](https://bugs.debian.org/1158791); next are
+   the `mentors.debian.net` review and a sponsored upload by a Debian
+   Developer.
 6. **Ubuntu universe** — automatic sync from Debian.
 7. **Adjacent distributions** — Fedora (COPR → official), Arch (AUR →
    official), Alpine, Nix.
@@ -171,8 +174,8 @@ sudo apt install intp
   installed 0.10.0-beta1 or 0.10.0-beta2 from staging upgrades to
   0.10.0 normally.
 - The PPA stays at 0.10.2. Later versions are meant for Debian, from
-  which Ubuntu takes its packages. intp is not in Debian yet, so build
-  later versions from source.
+  which Ubuntu takes its packages. If your release does not have them,
+  build from source.
 - **Ubuntu 22.04:** the eBPF backends are not built (the archive's
   libbpf is too old); the pure-C engine serves all seven metrics with
   the same output schema.

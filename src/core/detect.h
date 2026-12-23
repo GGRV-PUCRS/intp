@@ -29,6 +29,8 @@ typedef enum { ENV_BAREMETAL, ENV_CONTAINER, ENV_VM, ENV_UNKNOWN } exec_env_t;
 cpu_vendor_t detect_cpu_vendor(void);
 const char *detect_cpu_model(void);
 int detect_num_sockets(void);
+/* The same from a given /sys/devices/system/cpu; 0 when it has none. */
+int detect_count_sockets(const char *cpu_dir);
 int detect_num_cores(void);
 
 /* RDT / resctrl capabilities */
@@ -53,7 +55,10 @@ int detect_pmu_passthrough(void);
 
 /* Hardware constants (rate-limit normalization) */
 long detect_nic_speed_bps(const char *iface); /* -1 if unknown */
+/* Capacity of every last-level cache of the host: one per socket on Intel
+ * Xeon, one per core complex on AMD EPYC. 0 if unknown. */
 long detect_llc_size_bytes(void);
+long detect_count_llc_bytes(const char *cpu_dir);
 /* Peak DRAM bandwidth of the populated channels of every socket. */
 long detect_memory_bandwidth_max_bps(void);
 /* How the ceiling above was derived, e.g. "4 memory channels (dmidecode:
@@ -72,6 +77,11 @@ int detect_mbw_parse_dmi(const char *text, long *speed_mt); /* DIMMs */
 const char *detect_default_iface(void);
 int detect_route_iface(const char *route_path, char *out, size_t out_sz);
 int detect_default_disk(char *out, size_t out_sz);
+/* The path of a file of a disk in /sys/class/block, where the slash that a
+ * disk name can have (etherd/e0.0) is a '!'. Returns -1 when it is too
+ * long. */
+int detect_disk_path(char *out, size_t size, const char *disk,
+		     const char *file);
 long detect_disk_max_bps(const char *disk); /* class estimate (bytes/s);
 					     * -1 unknown */
 

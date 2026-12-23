@@ -2,7 +2,8 @@
 # SPDX-License-Identifier: MIT
 #
 # make-source-package.sh — build the signed (or unsigned) Debian SOURCE
-# packages for PPA upload, one per Ubuntu series.
+# packages: one for Debian (--series none) or one per Ubuntu series for
+# the PPA.
 #
 # Why this exists: the canonical packaging lives in packaging/debian/
 # and day-to-day binary builds use a gitignored `debian ->
@@ -22,17 +23,16 @@
 # One orig tarball serves every series.
 #
 # jammy (22.04) variant: jammy ships libbpf 0.5 (Build-Depends needs
-# >= 0.8) and no standalone bpftool, and Launchpad resolves only the
-# first alternative of a Build-Depends entry. The jammy copy drops
-# clang, bpftool, libbpf-dev and linux-bpf-dev and empties EBPF_ARCHES in
-# debian/rules: the pure-C engine only, same output schema (ADR-0003).
+# >= 0.8) and no standalone bpftool. The jammy copy drops clang, bpftool,
+# libbpf-dev and linux-bpf-dev and empties EBPF_ARCHES in debian/rules:
+# the pure-C engine only, same output schema (ADR-0003).
 #
 # noble (24.04) variant: noble has no real bpftool package. The name is
 # only a virtual package provided by linux-tools-common and
 # linux-lowlatency-tools-common, which ship at most the /usr/sbin/bpftool
-# wrapper; with first-alternative resolution the builder ends up without
-# a working bpftool and meson stops at configure. The noble copy names
-# linux-tools-generic first, which pulls a versioned
+# wrapper, so the builder would end up without a working bpftool and
+# meson would stop at configure. The noble copy names
+# linux-tools-generic instead, which pulls a versioned
 # /usr/lib/linux-tools/<kver>/bpftool that the meson probe finds.
 #
 # Usage: packaging/make-source-package.sh [options]
@@ -49,8 +49,7 @@
 #
 # Produces in ../ : intp_<uv>.orig.tar.gz and, per series,
 # intp_<v>.debian.tar.xz, intp_<v>.dsc, intp_<v>_source.changes
-# (+ .buildinfo). Upload to staging first:
-#   dput ppa:norohim/intp-staging ../intp_<v>_source.changes
+# (+ .buildinfo). The last lines name the upload command.
 
 set -eu
 
@@ -140,14 +139,13 @@ apply_jammy_variant() {
 	fi
 }
 
-# Name linux-tools-generic as the only bpftool provider.
+# Take bpftool from linux-tools-generic.
 apply_noble_variant() {
 	local d="$1"
 
-	sed -i -E 's/^ bpftool \[linux-any\] \| linux-tools-generic \[linux-any\],$/ linux-tools-generic [linux-any],/' \
-		"$d/control"
+	sed -i 's/^ bpftool,$/ linux-tools-generic,/' "$d/control"
 	if grep -q -E '^ bpftool[ ,(\[]' "$d/control" ||
-		! grep -q -E '^ linux-tools-generic \[linux-any\],$' "$d/control"; then
+		! grep -q '^ linux-tools-generic,$' "$d/control"; then
 		echo "ERROR: noble variant did not apply cleanly" >&2
 		exit 1
 	fi
@@ -213,6 +211,15 @@ echo
 echo "==> artifacts:"
 ls -la "$ORIG" "${BUILT[@]}"
 echo
-echo "==> next: lintian -EvIL +pedantic <changes>; then"
-echo "    dput ppa:norohim/intp-staging ${BUILT[*]}"
+echo "==> next:"
+case "$SERIES_LIST" in
+none)
+	echo "    lintian --profile debian -EvIL +pedantic ${BUILT[*]}"
+	echo "    dput mentors ${BUILT[*]}"
+	;;
+*)
+	echo "    lintian -EvIL +pedantic ${BUILT[*]}"
+	echo "    dput ppa:norohim/intp-staging ${BUILT[*]}"
+	;;
+esac
 [ "$SIGNED" = 1 ] || echo "==> NOTE: built UNSIGNED (test mode); rerun with --signed for upload"

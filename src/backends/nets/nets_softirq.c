@@ -249,8 +249,8 @@ static int iface_is_virtual(const char *name)
 
 static int sum_phys_packets(unsigned long *out_sum)
 {
-	struct netdev_entry es[32];
-	int n = procutil_read_netdev(es, 32);
+	struct netdev_entry *es;
+	int n = procutil_read_all_netdev("/proc/net/dev", &es);
 
 	if (n < 0)
 		return -1;
@@ -262,6 +262,7 @@ static int sum_phys_packets(unsigned long *out_sum)
 			continue;
 		sum += es[i].rx_packets + es[i].tx_packets;
 	}
+	free(es);
 	*out_sum = sum;
 	return 0;
 }

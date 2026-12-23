@@ -11,37 +11,169 @@ in any minor release and will be flagged in the relevant section below.
 
 ## [Unreleased]
 
+## [0.11.0] — 2026-12-23
+
+The first release meant for Debian. The build no longer reads the
+running kernel, and the Debian packages drop what only the PPA needed.
+A load test of each component and a review of the code found readings that
+were wrong without a warning. They are corrected, and the first entries
+under Fixed say which: do not compare those with earlier releases. The pin
+stays at across-intp `v0.2.6`. Like every release it is gated on the RDT
+host (`tests/regression/run-remote-gate.sh`) before it is tagged.
+
 ### Added
 
 - `-Dvmlinux_h` selects the kernel types the BPF objects compile
   against: `auto`, `host` or a path. `meson setup` prints the choice.
-- `debian/copyright` covers the code of conduct, with the text of its
-  license (CC-BY-4.0); `debian/upstream/metadata` cites the SBAC-PAD
-  papers.
+- `debian/copyright` covers the code of conduct (CC-BY-4.0) and states
+  the origin of the code ported from across-intp;
+  `debian/upstream/metadata` cites the SBAC-PAD papers.
 
 ### Changed
 
 - The build takes `vmlinux.h` from the distribution (Debian, Ubuntu,
   Fedora, Arch, Alpine), else from the checked-in copy, and no longer
   from the running kernel, so the BPF object does not depend on the
-  build host. An architecture without a header builds the pure-C engine
-  under `with_ebpf=auto` instead of failing.
+  kernel that the build host runs. An architecture without a header builds
+  the pure-C engine under `with_ebpf=auto` instead of failing.
+- The BPF objects compile without warnings against the `vmlinux.h` of
+  newer kernels (`-fms-extensions`). The BPF instructions do not change.
 - `packaging/debian/` targets Debian unstable: `linux-bpf-dev` for the
   kernel types, eBPF on amd64, arm64, ppc64el, riscv64 and s390x, and
-  the pure-C engine elsewhere. The PPA stays at 0.10.2.
+  the pure-C engine on loong64. The 32-bit architectures are left out:
+  the code keeps byte rates in a `long`. The PPA stays at 0.10.2.
+- `debian/changelog` starts at 0.11.0-1, the first version for Debian,
+  and closes the ITP (Debian bug 1158791). The entries of the PPA
+  versions stay in the tag `v0.10.2`.
+- `libintp-dev` is no longer `Multi-Arch: same`: its `version.h` says
+  whether the build has eBPF, which depends on the architecture.
+- The package `intp` recommends `dmidecode`, which gives the memory speed
+  for the ceiling of `mbw`. Without it intp takes DDR4 2400 MT/s and says so.
 - The package description lists the fifteen metrics. README, METRICS and
   PLUGINS say that `membw_est` needs a virtual PMU inside a guest.
 - `LICENSE` names 2026, the year of the first intp code. README credits
   the author of the logo, and the source tarballs leave the images out.
 - README and `CITATION.cff` give the version DOI of 0.10.2,
-  10.5281/zenodo.25247177. The DOI of 0.10.1 stays listed.
+  10.5281/zenodo.25247177. The DOI of 0.10.1 stays listed. The main DOI of
+  `CITATION.cff` is now the one of all releases.
+- METRICS explains two effects that a load test showed: `llcocc` can leave
+  out data that was in the L3 before intp started, and `membw_est` reads
+  low while another profiler counts the same events. PLUGINS says that
+  `membw_est` counts demand reads only, except in a KVM guest.
+- INTEGRATIONS separates what works today from what is planned.
+- `intp-doc` leaves out the building and packaging guides.
 
 ### Removed
 
 - `intp-plugin-bpftrace` from the Debian packages: the plugin is still a
   stub. `-Dwith_bpftrace=true` builds it.
-- The transitional package `libintp1`, needed only by the PPA. A host
-  with the PPA packages moves to a later version with `apt full-upgrade`.
+- The transitional package `libintp1`, needed only by the PPA. If it or
+  the plugin package is installed from the PPA, `apt upgrade` keeps intp
+  at 0.10.2; `sudo apt install intp` removes them and upgrades.
+
+### Fixed
+
+- `llcmr` and `membw_est` count every thread of a process target (`-p`,
+  `--pids`, `--comm`). They counted the main thread and what it created
+  after intp started, so a server whose worker threads were already
+  running could read 0. The same happened to a cgroup read without root.
+- With eBPF, for a process target and for any target inside a virtual
+  machine, intp no longer opens cache counters that no metric reads. They
+  made the kernel count in turns, and `membw_est` read 34 % low on a 2x Xeon
+  Silver 4514Y host.
+- `llcocc` divides by the size of every last-level cache, and the sockets
+  are counted from `/sys`. On a host with more than about ten CPUs that
+  numbers those of one socket first, intp saw a single socket, so `llcocc`
+  read double and the `mbw` ceiling could be half. On AMD EPYC it counted
+  one L3 per socket. The new count is tested on simulated `/sys` trees, not
+  on such hosts.
+- When eBPF does not serve it, and for `--target-vm`, `netp` takes the
+  difference of each interface on its own. When one went away or came back,
+  as at the stop of a container, `netp` read 99 % for one sample. It also
+  read too high after samples in which its counters could not be read.
+- `netp` of `--target-vm` is unavailable while the counters of the tap cannot
+  be read. It read 0 or, without eBPF, the traffic of the host when that was
+  so at the start.
+- When eBPF does not serve it, as by default for every process target,
+  `netp` of a target in network namespaces of its own adds up all of them,
+  as they are at each sample. It read the one of the first process, and
+  nothing after that process had ended. It read the traffic of the host when
+  that namespace had only `lo` or, without root, when the process belonged
+  to another user. `--iface` now gives the link speed there too, and for
+  `--target-vm` without eBPF; both used the interface of the default route.
+- `cpu` no longer reads 100 % for one sample when the cgroup is created
+  again, as at the restart of a service, nor 0 when one process of a list
+  ends.
+- The cache counters open on every online CPU, or their backend is not
+  used. With some of them missing, `llcmr` was wrong without a warning.
+- The first sample covers one interval. It read up to 6 % high for a process
+  with many threads, and more in a program that took its first sample long
+  after `intp_open()`.
+- The `diskstats` backend of `blk`, the `procfs` and `cgroup` backends of
+  `netp` and the fallback of `nets` read every disk and network interface.
+  They stopped after 64 lines of `/proc/diskstats`, which lists loop devices
+  and partitions too, or 32 interfaces. Without `--disk`, `blk` still
+  leaves out disks such as `rbd0` and `nbd0` when eBPF does not serve it.
+  METRICS now says so. For a partition in `--disk`, `blk` of a cgroup uses
+  the ceiling of its disk; it took 500 MB/s for any SATA or SAS disk.
+- `mbw` and `llcocc` of a cgroup count all its threads and no others. They
+  also counted what a member had started and had moved to another cgroup, so
+  `system.slice` included the login sessions of `sshd`, and they left out
+  the threads after the first 8192. On newer kernels they could count intp
+  itself, when threads of the cgroup ended. Of several large process trees
+  in `--pids` or `--comm` they left out a part.
+- `mbw` and `llcocc` do not use resctrl, and say so, for a target that has
+  a thread in a control group of its own (cache or memory bandwidth
+  allocation). The kernel does not let it join the group of intp, and they
+  read 0. `mbw` is then unavailable and `llcocc` is the `llcmr` proxy.
+- A target that does not exist is an error with exit status 1, and
+  `intp_open()` says which with `-ESRCH`, `-ENOENT` or `-ENODEV`. intp
+  measured the whole host instead, or read 0. The same goes for a `--comm`
+  without a match, `--iface`, which also takes an alternative name of up to
+  15 characters, and `--disk`, which also takes `/dev/NAME`. A missing
+  process of a `--pids` list is left out with a message.
+- A process that `/proc` hides from the user (`hidepid`) is an error too,
+  `-EACCES` in `intp_open()`. Its `cpu` read 0.
+- Values that are not numbers (`10G` was read as 10), bad items in
+  `--pids`, arguments that are not options and `--tap-iface` without
+  `--target-vm` are usage errors. So `intp -p $(pgrep -f app)` fails when
+  there are several processes; use `--pids "$(pgrep -d, -f app)"`.
+- `--pids` and `--comm` take up to 4096 processes. They took the first 256
+  and left out the others without a message. A process named twice, or by
+  the ID of a thread, counts once.
+- `--pids` and `--comm` give the target as `pid` in JSONL, Prometheus and
+  OTLP, with the PID when it is a single process. They gave `system`.
+- intp raises its limit of open files as far as the system allows, because
+  a process with hundreds of threads needs several per thread, and
+  `--serve` answers when more than 1024 are open. `intp.h` says what a
+  program that uses `libintp` needs. The library closes each cache counter
+  once; the second close could hit a file of another thread.
+- `--print-schema` gives the scope of `mbw`, `llcocc`, `llcmr` and the
+  `cgroup` backend of `netp` as that of the target, and no longer calls
+  itself a JSON Schema.
+- The OTLP output reports an answer that is not a success (HTTP 2xx), and
+  `OTEL_RESOURCE_ATTRIBUTES` replaces a value that intp also sets, such as
+  `service.name`. It sent both.
+- `pkg-config --cflags intp` works for an installation in any prefix.
+- The BPF object inside `libintp` no longer records the path of the
+  build directory.
+- `libintp-dev` depends on the development packages that `intp.pc`
+  requires, so `pkg-config intp` works with it alone.
+- The test suite passes under qemu-user, which has no bpf(2), so the
+  package also builds in an emulated chroot.
+- `intp --help` says that `--enable-plugin` loads only the named plugins;
+  it said that the option forces one to load.
+- The man page lists the plugin options, and the sample in the plugin
+  guide compiles.
+- PLUGINS, SECURITY and ADR-0004 match the plugin loader: only
+  `metric_provider` plugins load, BTF and paths are the requirements it
+  checks, and it trusts only certain directories.
+- BUILDING lists packages that Debian has and leaves out protobuf, gRPC
+  and pytest, which nothing uses. The documentation writes the build
+  options the way Meson takes them.
+- The man page and METRICS give the privileges, scopes, units, limits and
+  events that the code uses, and say which options do not reach the
+  portable metrics. Each ADR that was built differently says where.
 
 ## [0.10.2] — 2026-12-15
 

@@ -1,235 +1,104 @@
 # Integrations
 
-`intp` produces structured interference data; downstream tools turn
-that data into decisions, dashboards, and alerts. This document is
-the cookbook for wiring `intp` into the systems most users will reach
-for.
-
-For each integration, we cover *what to deploy*, *what it costs*, and
-*what it produces*. Code lives under [`integrations/`](../integrations/);
-each subdirectory has its own README with deployment specifics.
+How to feed `intp` data to other systems. The first part covers what
+works today. The second lists what is planned; none of that is in this
+repository yet.
 
 ---
 
-## Prometheus
+## Available now
 
-**Deploy as:** `intp` invoked in serve mode by systemd, scraped by
-your existing Prometheus instance.
+### Prometheus
 
-```ini
-# /etc/systemd/system/intp-collector.service
-[Unit]
-Description=intp interference profiler (Prometheus exposition)
-After=network.target
+`intp --serve` runs until it is stopped and answers `/metrics`. It
+listens on `127.0.0.1:9100`; the URI names another address:
 
-[Service]
-ExecStart=/usr/bin/intp serve --prometheus :9100 --interval 5s
-Restart=on-failure
-AmbientCapabilities=CAP_PERFMON CAP_DAC_READ_SEARCH
-
-[Install]
-WantedBy=multi-user.target
+```bash
+intp --serve                                # 127.0.0.1:9100
+intp --serve=prometheus://192.0.2.10:9100   # reachable from other hosts
 ```
+
+The endpoint has no authentication and no TLS. To scrape it from another
+host, prefer a reverse proxy to a routable address.
+
+[`packaging/systemd/intp-collector.service`](https://github.com/GGRV-PUCRS/intp/blob/main/packaging/systemd/intp-collector.service)
+is an example unit that runs it under its own account. No package
+installs it.
 
 ```yaml
 # scrape config
 - job_name: 'intp'
   static_configs:
-    - targets: ['<node>:9100']
-  scrape_interval: 5s
+    - targets: ['127.0.0.1:9100']
 ```
 
-**What you get:** the seven core metrics as Prometheus gauges, plus
-any plugin-defined metrics. Standard naming: `intp_<metric>_ratio`
-for percentages, `intp_<metric>_bytes` for sizes, `intp_info` for
-build/host metadata.
+The core metrics are gauges named `intp_<metric>_ratio`. One that the
+host cannot provide is left out, never exported as 0, and
+`intp_metrics_implemented` counts the ones that are there. Without RDT,
+`intp_llcocc_ratio` repeats `intp_llcmr_ratio`
+([METRICS.md](METRICS.md#semantic-models-adr-0010)).
+`intp_scrape_staleness_seconds` is the age of the sample, and
+`intp_build_info` carries the version and the schema.
 
-**Cost:** ~5 MB resident, < 1% CPU at 5 s cadence. eBPF-enabled mode
-is no costlier than disabled mode.
+### JSON Lines
 
----
+`intp --format jsonl`, the default, writes one object per sample to
+standard output, for a script or a log shipper. Every object has the
+schema version. `intp --print-schema` describes each metric and names the
+backend that serves it and, for the core metrics, why the others were not
+chosen. It does not list the metrics of plugins.
 
-## OpenTelemetry
+### OpenTelemetry
 
-**Deploy as:** `intp` configured to push OTLP to your OTel Collector,
-which then fans out to whatever your observability stack already
-consumes (Tempo, Loki, Datadog, New Relic, …).
+A build with `-Dwith_otel=true` adds `--format otlp`, which posts OTLP
+over HTTP, in JSON, to a collector
+([ADR-0011](design/0011-otlp-output-sink.md)). It reads the usual
+OpenTelemetry variables:
 
 ```bash
-intp serve --otlp grpc://otel-collector.observability:4317 \
-           --otlp-headers "x-tenant=cluster-a" \
-           --interval 1s
+OTEL_EXPORTER_OTLP_ENDPOINT=http://collector.example:4318 \
+    intp --format otlp -i 5s
 ```
 
-The OTLP semantic-convention mapping (in
-`integrations/opentelemetry/`) places the seven core metrics under
-`system.interference.*` and plugin-defined metrics under
-`system.interference.<plugin>.*`. Resource attributes carry host
-identity so multiple `intp` instances don't collide.
+The Debian package is built without it. There, let the collector scrape
+the Prometheus endpoint. Services that take their data from a collector,
+such as Datadog, New Relic and Dynatrace, need nothing specific in
+`intp`.
 
-**What you get:** correlation. An interference spike measured by
-`intp` can be linked to specific traces (Jaeger / Tempo) by trace ID
-when your application code propagates one.
+### IADA
 
-**Cost:** OTLP is heavier on the wire than Prometheus; expect ~10×
-the bytes per sample compared to Prometheus exposition. Use a longer
-interval (1–5 s) and OTLP-over-HTTP if gRPC is awkward.
-
----
-
-## Kubernetes
-
-Three pieces, deployable independently.
-
-### 1. DaemonSet — per-node `intp` collector
-
-`integrations/k8s/daemonset/` provides a Helm chart and raw YAML.
-Deploys `intp` as a DaemonSet with `hostPID: true`, mounts
-`/sys/fs/resctrl` and `/proc`, exposes Prometheus on port 9100, and
-optionally pushes OTLP.
+[IADA](https://doi.org/10.1016/j.jss.2022.111491) is the PUCRS
+interference-aware scheduler, which reads IntP profiles.
+`--format tsv-legacy-v1` writes the seven columns of the original IntP:
 
 ```bash
-helm install intp-collector ./integrations/k8s/daemonset \
-     --set otlp.endpoint=otel-collector:4317 \
-     --set ebpf.enabled=true
+intp --pids "$(pgrep -d, -f my-workload)" -i 1s -d 600s \
+     --format tsv-legacy-v1 > profiler.tsv
 ```
 
-The Pod runs with `securityContext.capabilities.add: ["PERFMON",
-"BPF", "DAC_READ_SEARCH"]` — *not* `privileged: true`. eBPF requires
-the host kernel ≥ 5.8 and BTF.
+[`convert-profiler-to-meyer.py`](https://github.com/GGRV-PUCRS/across-intp/blob/main/bench/convert-profiler-to-meyer.py)
+in across-intp turns such files into the CSV that IADA loads. It expects
+the name `profiler.tsv`; `--capture-name` sets another.
 
-### 2. Scheduler plugin — interference-aware pod placement
+### Your own program
 
-`integrations/k8s/kube-scheduler-plugin/` implements a
-[scheduler-plugins](https://github.com/kubernetes-sigs/scheduler-plugins)
-extension. The plugin subscribes to `intp` over gRPC, computes a
-per-node interference score, and biases the scoring phase against
-nodes whose `mbw + llcocc + cpu` composite is above a configurable
-threshold.
-
-This is an **opinionated choice** about which signals to weight; the
-default is the composite from the IntP paper, but the weights are
-exposed as configuration. Operators that want a different scheme can
-fork the plugin without touching `intp`.
-
-### 3. Descheduler strategy — rebalance under interference
-
-`integrations/k8s/descheduler-strategy/` adds a `HighInterference`
-strategy to [`descheduler`](https://github.com/kubernetes-sigs/descheduler)
-that evicts pods from nodes whose interference signature has been
-above a threshold for N consecutive evaluations.
-
-### 4. `InterferenceProfile` CRD (read-only)
-
-Deployed alongside the DaemonSet, the CRD exposes the current
-interference profile per node as a Kubernetes resource. Custom
-controllers (KEDA, autoscalers, alerting hooks) can `kubectl get
-interferenceprofiles` instead of scraping Prometheus.
+- Link with `libintp` and call `intp_subscribe()`, which passes every
+  sample to a callback (`intp/intp.h`).
+- To add metrics of your own to the output, write a plugin; see
+  [PLUGINS.md](PLUGINS.md).
 
 ---
 
-## SLURM
+## Planned
 
-**Deploy as:** prolog/epilog hook on each compute node.
+| Target        | Idea                                                                 |
+|---------------|----------------------------------------------------------------------|
+| Kubernetes    | A DaemonSet with a Helm chart, a scheduler plugin, a descheduler strategy and a per-node `InterferenceProfile` resource. |
+| SLURM         | Prolog and epilog scripts that profile the cgroup of each job, and a SPANK plugin. |
+| IADA online   | Samples streamed to the running scheduler.                           |
+| Grafana       | Dashboards for one host and for one tenant.                          |
+| Streaming     | A Unix socket and gRPC, deferred past 1.0 ([ADR-0005](design/0005-streaming-subscriber-api.md)). |
+| Output plugins | `--format <name>` served by a plugin. The interface is in `intp/plugin.h`, but the loader does not load this kind yet. |
 
-`integrations/slurm/intp-prolog.sh` runs `intp` for the duration of
-the job, attaches it to the job's cgroup (`/sys/fs/cgroup/slurm/.../`),
-writes the per-job profile to `${SLURM_SUBMIT_DIR}/intp.tsv`. The
-epilog shuts it down. Existing schedulers can read the resulting file
-or pipe `intp serve` output via Unix socket to a SPANK plugin.
-
-`integrations/slurm/spank-intp/` is a SPANK plugin stub for live
-integration; it requires building against the local SLURM headers and
-is not in v1.0 scope.
-
----
-
-## IADA
-
-[IADA](https://doi.org/10.1016/j.jss.2022.111491)
-is the PUCRS interference-aware scheduler that consumes the IntP
-profile directly. Two modes:
-
-### Offline (file-based)
-
-Run `intp` for each candidate workload, convert the TSV with
-`tools/convert-meyer.py` (ported from
-`across-intp/bench/convert-profiler-to-meyer.py`), feed the
-resulting CSV into IADA. This is bit-for-bit compatible with the
-original IADA pipeline.
-
-```bash
-intp -p $(pgrep -f my-workload) --interval 1s --duration 600 \
-     --format tsv-legacy-v1 > profile.tsv
-python3 tools/convert-meyer.py profile.tsv > my-workload.csv
-```
-
-### Online (streaming)
-
-`integrations/iada/iada-subscriber.py` subscribes to `intp serve`
-over the gRPC streaming API and feeds samples into IADA's runtime
-loop. This is post-1.0 scope and depends on IADA having a runtime-
-input interface.
-
----
-
-## Grafana
-
-`integrations/grafana/` ships:
-
-- **Dashboards** — `dashboards/intp-overview.json` (host-level
-  interference at a glance), `dashboards/intp-noisy-neighbour.json`
-  (per-PID, drills down).
-- **Loki/Tempo correlator panel** — a panel JSON that joins `intp`'s
-  metric spikes with Loki logs and Tempo spans by host + time
-  window. Requires OTel correlation IDs to flow end-to-end.
-
-Import via `Grafana → Dashboards → Import` or by HTTP API in your
-provisioning config.
-
----
-
-## APM (Datadog, New Relic, Dynatrace)
-
-These vendors all consume OTLP. The path is:
-
-1. `intp serve --otlp grpc://otel-collector:4317`
-2. OTel Collector → vendor exporter (each vendor has its own).
-
-There is no per-vendor code in `intp` itself; the OTel mapping in
-`integrations/opentelemetry/` is what makes this work uniformly.
-
-If a vendor wants tighter integration (e.g. a richer encoding, native
-correlation), they can write an `output_sink` plugin against the
-public ABI without touching the core. We will list it in
-[PLUGINS.md](PLUGINS.md) under *Community plugins*.
-
----
-
-## Service mesh & tracing (Istio, Linkerd, Jaeger)
-
-Service-mesh metrics correlate naturally with `intp` via OTLP — both
-publish into the same Collector, which joins them by trace ID, host,
-and time window. There is **no in-tree mesh code**: the integration
-is "configure your mesh and `intp` to talk to the same OTel
-Collector".
-
-A worked example with Istio + Tempo + the `intp` Helm chart lives in
-`integrations/grafana/correlator-example.md`.
-
----
-
-## Custom integrations
-
-The two extension points to consider, in order:
-
-1. **An `output_sink` plugin** — the cheapest path. Write a `.so`
-   against the public ABI; the format becomes available as `--format
-   <your-name>`. See [PLUGINS.md](PLUGINS.md).
-2. **A subscriber over the gRPC streaming API** — when you need
-   *live* data and the consumer doesn't sit in the same process. The
-   proto definition is in `integrations/grpc/intp.proto`.
-
-For one-off scripts, you can always parse JSON-Lines from `intp
---format jsonl` directly. It is a stable format from 1.0 onward and
-self-describes its schema.
+Until then, `intp -c` can profile the cgroup of a pod or a job directly.
+An adapter goes in `integrations/<target>/`; contributions are welcome.

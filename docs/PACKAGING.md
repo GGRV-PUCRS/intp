@@ -52,15 +52,15 @@ allows):
 | `intp`                  | The CLI binary and manpage. Depends on `libintp0`.              |
 | `libintp0`              | The shared library `libintp.so.0`. Runtime-linkable.            |
 | `libintp-dev`           | Public headers, `intp.pc`, static lib (if built).               |
-| `intp-doc`              | The `docs/` tree as installed `share/doc/intp/`.                |
-| `intp-plugin-gpu-nvml`  | NVIDIA GPU plugin (often a *contrib* / *non-free* repo).        |
-| `intp-plugin-gpu-rocm`  | AMD GPU plugin.                                                 |
-| `intp-plugin-gpu-zes`   | Intel GPU plugin.                                               |
-| `intp-plugin-db-*`      | Database plugins (one sub-package per database).                |
+| `intp-doc`              | The user and design documents, in `share/doc/intp/`.            |
 
-A static-binary release (`intp-static-x86_64.tar.gz`) is attached to
-each GitHub release as a fallback for users on distros where `intp`
-hasn't landed yet. It is not the recommended distribution path.
+Later plugins get one package each, `intp-plugin-<name>`, so that their
+dependencies stay out of the base package. There is none yet.
+
+A tarball with the binary is attached to each GitHub release, as a
+fallback for users on distros where `intp` hasn't landed yet (see
+[Static-binary release](#static-binary-release)). It is not the
+recommended distribution path.
 
 ---
 
@@ -76,20 +76,20 @@ packaging/debian/
 ├── changelog              # Debian changelog (separate from upstream CHANGELOG.md)
 ├── copyright              # DEP-5, lists vendored deps if any
 ├── rules                  # dh-based, very short
-├── source/format          # 3.0 (quilt) or (native), TBD
-├── intp.install
+├── README.source
+├── source/                # format (3.0 quilt) and dpkg-source options
+├── intp.install           # binary and manpage
 ├── libintp0.install
 ├── libintp-dev.install
-├── intp-doc.install
-├── intp.manpages
-├── intp-collector.service # NOT installed in 0.9.x — example only
-│                          # (packaging/systemd/; ship + harden at 1.0)
-├── intp.lintian-overrides # only with explicit justification
+├── intp-doc.docs
+├── watch                  # tracks the signed tags
+├── upstream/              # signing key and metadata
 └── tests/                 # autopkgtest entries
 ```
 
 `debian/rules` uses `dh $@ --buildsystem=meson`. No patches needed for
-the upstream tarball — it builds straight.
+the upstream tarball — it builds straight. The example service in
+`packaging/systemd/` is not installed; it ships, hardened, at 1.0.
 
 `packaging/debian/` targets Debian unstable. The `lintian` workflow
 builds it on trixie (amd64) and sid (amd64 and arm64), with the test
@@ -104,27 +104,23 @@ bpftrace plugin is still a stub, so it is not packaged.
 debhelper-compat (= 13),
 meson,
 ninja-build,
-pkg-config,
+pkgconf,
 clang,
-bpftool | linux-tools-generic,
-libbpf-dev (>= 0.8),
+bpftool,
+libbpf-dev,
 linux-bpf-dev [amd64 arm64 ppc64el riscv64 s390x],
-libelf-dev,
-zlib1g-dev,
 libmicrohttpd-dev,
-python3,
 ```
 
 `linux-bpf-dev` has the kernel types the BPF objects compile against
-([BUILDING.md](BUILDING.md#kernel-types-vmlinuxh)). On the architectures
-not listed (`EBPF_ARCHES` in `debian/rules`) its header holds only an
-`#error` or the package does not exist, and intp ships the pure-C engine
-only. The BPF objects were compiled once for all five and loaded on
-amd64 only.
+([BUILDING.md](BUILDING.md#kernel-types-vmlinuxh)). On loong64 its header
+holds only an `#error`, so intp ships the pure-C engine there
+(`EBPF_ARCHES` in `debian/rules`). The 32-bit architectures are left out
+because the code keeps byte rates in a `long`. The test suite passes on
+all six, natively on amd64 and under qemu-user on the others; the BPF
+objects were loaded on amd64 only.
 
-Optional builds (`gpu-nvml`, `otel`, etc.) get their own
-`Build-Depends:` lines under separate `Build-Profiles:` so they don't
-gate the base build.
+`-Dwith_otel` needs libcurl and stays off in the package.
 
 ### Lintian
 
@@ -132,13 +128,31 @@ We aim for **zero errors** and minimal, justified warnings. The
 acceptance bar for the personal PPA, mentors.debian.net, and the
 NEW-queue review.
 
-Common warnings we currently override:
+No override is in use. A tag gets one only if the maintainer is
+confident it is wrong, with a comment explaining why.
 
-- `package-contains-no-arch-dependent-files` for `intp-doc` (correct
-  for a `Architecture: all` doc package).
+### Debian upload
 
-Anything else gets an `intp.lintian-overrides` entry only if the
-maintainer is confident it is wrong, with a comment explaining why.
+The first upload closes the ITP,
+[Debian bug 1158791](https://bugs.debian.org/1158791). After the remote
+gate passes and the tag is on `main`:
+
+```bash
+# source package for unstable, version as committed in debian/changelog
+packaging/make-source-package.sh --series none --signed
+# with the lintian of sid; older ones do not know the current Policy
+lintian --profile debian -EvIL +pedantic ../intp_0.11.0-1_source.changes
+dput mentors ../intp_0.11.0-1_source.changes
+```
+
+[mentors.debian.net](https://mentors.debian.net) holds the package for
+review. Then file the Request For Sponsorship (RFS), a bug against
+`sponsorship-requests`; the package page on mentors has the template. A
+Debian Developer uploads the package to the archive.
+
+A change to the packaging alone keeps the orig tarball: branch from the
+tag, change only `packaging/debian/`, and build with that tarball in
+`../`.
 
 ### Personal PPA workflow
 
@@ -173,7 +187,7 @@ ln -s packaging/debian debian
 
 # binary build + lintian locally
 dpkg-buildpackage -us -uc
-lintian -EvIL +pedantic ../intp_0.10.0-1_amd64.changes
+lintian --profile debian -EvIL +pedantic ../intp_*_amd64.changes
 
 # source packages for jammy, noble and resolute from one orig tarball
 # (after the remote gate passes and the tag is stamped on main)
@@ -255,7 +269,7 @@ are the two binary tarballs and the `meson dist` source tarball, each
 with a `.sha256`. Before publishing the draft:
 
 ```bash
-# attach the orig tarball the PPA uploads were built from (see
+# attach the orig tarball the source packages were built from (see
 # "Tarball discipline") and detached signatures for the tarballs
 gpg --armor --detach-sign ../intp_0.10.0.orig.tar.gz
 gh release upload v0.10.0 ../intp_0.10.0.orig.tar.gz ../intp_0.10.0.orig.tar.gz.asc
@@ -264,9 +278,9 @@ gh release edit v0.10.0 --draft=false
 
 Publishing the release, not creating the draft, makes Zenodo archive
 it and mint a version DOI. A tag cannot carry its own DOI, so the
-`doi` and `identifiers` of `CITATION.cff` and the version DOI in the
-README's "Citation" section are updated after publication, in a
-`docs:` commit on `main`.
+`identifiers` of `CITATION.cff` and the version DOI in the README's
+"Citation" section are updated after publication, in a `docs:` commit on
+`main`. The top-level `doi` is the concept DOI and does not change.
 
 For a tag pushed while the workflow was broken, rebuild the draft with
 the current workflow: `gh workflow run release.yml -f tag=v0.10.0-beta1`.
@@ -276,8 +290,7 @@ Notes for the Launchpad build environment:
 - noble has `linux-bpf-dev` only in its updates and security pockets,
   which PPA builds use by default.
 - `jammy` (22.04) cannot build eBPF from its archive (libbpf 0.5 <
-  0.8, no standalone `bpftool`, and Launchpad resolves only the first
-  alternative of a Build-Depends entry). `make-source-package.sh`
+  0.8, no standalone `bpftool`). `make-source-package.sh`
   applies a jammy variant to its temporary `debian/` copy: no clang,
   bpftool, libbpf-dev or linux-bpf-dev, and an empty `EBPF_ARCHES`, so
   `-Dwith_ebpf=disabled`. The binary stays
@@ -287,7 +300,7 @@ Notes for the Launchpad build environment:
   which carry at most the `/usr/sbin/bpftool` wrapper. The noble variant
   names `linux-tools-generic` alone, which installs a versioned
   `/usr/lib/linux-tools/<kver>/bpftool` that the meson probe finds.
-  `packaging/debian/control` keeps `bpftool` first for Debian.
+  `packaging/debian/control` names `bpftool`, a real package in Debian.
 
 ---
 
@@ -295,7 +308,8 @@ Notes for the Launchpad build environment:
 
 ### Source layout
 
-`packaging/rpm/intp.spec` is a single-file spec.
+Not written yet. The plan is a single-file spec, `packaging/rpm/intp.spec`,
+along these lines:
 
 ```
 %global meson_options -Dwith_tests=true -Dwith_examples=false
@@ -341,7 +355,8 @@ package via the standard `fedpkg` workflow.
 
 ### Source layout
 
-`packaging/arch/PKGBUILD` is the standard PKGBUILD.
+Not written yet. The plan is a standard `packaging/arch/PKGBUILD`, along
+these lines:
 
 ```bash
 pkgname=intp
@@ -387,8 +402,8 @@ package() {
 
 ## Alpine
 
-`packaging/alpine/APKBUILD` follows Alpine conventions. Two
-gotchas:
+Not written yet. `packaging/alpine/APKBUILD` is to follow Alpine
+conventions. Two gotchas:
 
 - **musl-clean:** any glibc-only call site (e.g. `strlcpy` was
   glibc-only until recently) breaks here first. CI runs an Alpine
@@ -402,9 +417,10 @@ Submit via the standard `aports` workflow.
 
 ## Nix / NixOS
 
-`packaging/nix/default.nix` is a standard `mkDerivation`. A `flake.nix`
-lands post-1.0. The hermetic nature of Nix builds is a forcing
-function for build-determinism cleanups; we welcome bug reports here.
+Not written yet. The plan is a standard `mkDerivation` in
+`packaging/nix/default.nix`, and a `flake.nix` after 1.0. The hermetic
+nature of Nix builds is a forcing function for build-determinism
+cleanups; we welcome bug reports here.
 
 ---
 
@@ -454,8 +470,7 @@ in a way that breaks the distro package.
   capabilities, but the integration model with Flatpak's permission
   system is worth exploring.
 - **Container image** — a minimal `intp:latest` for use as a
-  Kubernetes DaemonSet image, mirroring the Helm chart in
-  `integrations/k8s/`.
+  Kubernetes DaemonSet image.
 
 These are not on the critical path; they will land as PRs from
 maintainers who care about a specific channel.

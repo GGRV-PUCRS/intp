@@ -6,12 +6,15 @@
  * Target resolution ported from across-intp:
  *   variants/v2.1-c-abi-cgroup/intp-hybrid.c @ 2e87b30fc762
  * (cgroup targets resolve their member PIDs from cgroup.procs at open
- * time; PID targets bind directly).
+ * time; PID targets bind directly). The origin accepted a target that did
+ * not exist: the backends that need it declined, those of the whole host
+ * took over, and the run looked valid. Such a target is refused here.
  */
 
 #include "core.h"
 
 #include <errno.h>
+#include <net/if.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -41,10 +44,10 @@ int intp_core_log_level(void)
 }
 
 static const char *const metric_descriptions[INTP_CORE_METRICS_COUNT] = {
-	"NIC-level network utilization (share of physical link bandwidth)",
+	"network utilization (traffic as a share of the link speed)",
 	"network stack utilization (CPU time in NET_TX/NET_RX softirq)",
 	"block I/O utilization (see per-backend semantic model)",
-	"memory bandwidth utilization (share of sustained DRAM bandwidth)",
+	"memory bandwidth utilization (share of the peak DRAM bandwidth)",
 	"last-level cache miss ratio (misses / references)",
 	"last-level cache occupancy (share of LLC capacity)",
 	"CPU utilization (busy share of total CPU time)",
@@ -67,9 +70,50 @@ static const char *const portable_descriptions[INTP_CORE_PORTABLE_COUNT] = {
 	"eBPF)",
 };
 
+/* Add the process that `id` names, once. The ID may be that of a thread,
+ * and a list may name one process twice, whose use then counted twice. */
+static int add_process(struct intp_core_target *t, pid_t id)
+{
+	pid_t pid = procutil_read_tgid(id);
+
+	if (pid <= 0)
+		return procutil_is_hidden(id) ? -EACCES : -ESRCH;
+	for (int i = 0; i < t->n_pids; i++)
+		if (t->pids[i] == pid)
+			return 0;
+	if (t->n_pids >= INTP_CORE_MAX_PIDS)
+		return -E2BIG;
+	t->pids[t->n_pids++] = pid;
+	return 0;
+}
+
+/* Bind a cgroup and the processes of its whole subtree: under the cgroup v2
+ * no-internal-processes rule a container cgroup (incus ".lxc", systemd
+ * init.scope) lists no PIDs at its top, and an empty set sends per-task
+ * backends such as llcmr perf_hwcache to system-wide counting. Same walk
+ * as v3.3 read_cgroup_pids_rec (across-intp D15). */
+static int bind_cgroup(struct intp_ctx *ctx, const char *path)
+{
+	struct intp_core_target *t = &ctx->target;
+	char procs[sizeof(ctx->cgroup_path_buf) + 16];
+	size_t len = strlen(path);
+
+	if (len >= sizeof(ctx->cgroup_path_buf))
+		return -ENAMETOOLONG;
+	memcpy(ctx->cgroup_path_buf, path, len + 1);
+	snprintf(procs, sizeof(procs), "%s/cgroup.procs", ctx->cgroup_path_buf);
+	if (access(procs, F_OK) != 0)
+		return -ENOENT;
+	t->cgroup_path = ctx->cgroup_path_buf;
+	t->n_pids = procutil_read_cgroup_procs_rec(t->cgroup_path, t->pids,
+						   INTP_CORE_MAX_PIDS);
+	return 0;
+}
+
 static int resolve_target(struct intp_ctx *ctx, const struct intp_options *opts)
 {
 	struct intp_core_target *t = &ctx->target;
+	int rc;
 
 	memset(t, 0, sizeof(*t));
 
@@ -79,42 +123,38 @@ static int resolve_target(struct intp_ctx *ctx, const struct intp_options *opts)
 	case INTP_TARGET_PID:
 		if (opts->target.pid <= 0)
 			return -EINVAL;
-		t->pids[0] = opts->target.pid;
-		t->n_pids = 1;
+		rc = add_process(t, opts->target.pid);
+		if (rc)
+			return rc;
+		ctx->opts.target.pid = t->pids[0];
 		break;
 	case INTP_TARGET_CGROUP:
 		if (!opts->target.cgroup_path)
 			return -EINVAL;
-		snprintf(ctx->cgroup_path_buf, sizeof(ctx->cgroup_path_buf),
-			 "%s", opts->target.cgroup_path);
-		t->cgroup_path = ctx->cgroup_path_buf;
+		rc = bind_cgroup(ctx, opts->target.cgroup_path);
+		if (rc)
+			return rc;
 		t->kind = INTP_CORE_TARGET_CONTAINER;
-		/* Read the whole subtree: under the cgroup v2
-		 * no-internal-processes rule a container cgroup (incus
-		 * ".lxc", systemd init.scope) lists no PIDs at its top,
-		 * and an empty set sends per-task backends such as
-		 * llcmr perf_hwcache to system-wide counting. Same walk
-		 * as v3.3 read_cgroup_pids_rec (across-intp D15). */
-		t->n_pids =
-			procutil_read_cgroup_procs_rec(t->cgroup_path, t->pids,
-						       INTP_CORE_MAX_PIDS);
 		break;
 	case INTP_TARGET_VM:
 		/* VM netp comes from the host-side tap iface; the other
-		 * six metrics are scoped by the VM's qemu-scope cgroup
-		 * when cgroup_path is set in the union alongside (ported
-		 * v2.1 --target-vm semantics). */
+		 * metrics, except nets, are scoped by the VM's qemu-scope
+		 * cgroup when cgroup_path is set in the union alongside
+		 * (ported v2.1 --target-vm semantics). */
 		if (!opts->target.tap_iface || !opts->target.tap_iface[0])
 			return -EINVAL;
-		t->tap_iface = opts->target.tap_iface;
+		/* Its name in sysfs: an alternative name is valid too. musl
+		 * cuts a longer one, which may be another's. */
+		if (strlen(opts->target.tap_iface) >= IF_NAMESIZE ||
+		    !if_indextoname(if_nametoindex(opts->target.tap_iface),
+				    ctx->tap_iface_buf))
+			return -ENODEV;
+		t->tap_iface = ctx->tap_iface_buf;
 		t->kind = INTP_CORE_TARGET_VM;
 		if (opts->target.cgroup_path) {
-			snprintf(ctx->cgroup_path_buf,
-				 sizeof(ctx->cgroup_path_buf), "%s",
-				 opts->target.cgroup_path);
-			t->cgroup_path = ctx->cgroup_path_buf;
-			t->n_pids = procutil_read_cgroup_procs_rec(
-				t->cgroup_path, t->pids, INTP_CORE_MAX_PIDS);
+			rc = bind_cgroup(ctx, opts->target.cgroup_path);
+			if (rc)
+				return rc;
 		}
 		break;
 	default:
@@ -181,13 +221,33 @@ int intp_core_open_ex(const struct intp_options *opts,
 		/* Multi-PID targets (--pids/--comm) OVERRIDE the single
 		 * -p pid from the public options. */
 		if (extras->pids && extras->n_pids > 0) {
-			int n = extras->n_pids;
+			struct intp_core_target *t = &ctx->target;
 
-			if (n > INTP_CORE_MAX_PIDS)
-				n = INTP_CORE_MAX_PIDS;
-			for (int i = 0; i < n; i++)
-				ctx->target.pids[i] = extras->pids[i];
-			ctx->target.n_pids = n;
+			t->n_pids = 0;
+			for (int i = 0; i < extras->n_pids; i++) {
+				rc = add_process(t, extras->pids[i]);
+				if (rc && rc != -ESRCH)
+					break;
+				/* One that just ended is no reason to refuse
+				 * the others. */
+				if (rc)
+					fprintf(stderr,
+						"intp: no such process: %d\n",
+						(int)extras->pids[i]);
+			}
+			if (t->n_pids == 0 || (rc && rc != -ESRCH)) {
+				free(ctx);
+				return rc;
+			}
+			/* The output names what is measured: a set of
+			 * processes, not the whole system or the -p pid
+			 * that the list replaced. */
+			if (!t->cgroup_path &&
+			    ctx->opts.target.kind != INTP_TARGET_VM) {
+				ctx->opts.target.kind = INTP_TARGET_PID;
+				ctx->opts.target.pid =
+					t->n_pids == 1 ? t->pids[0] : 0;
+			}
 		}
 		ctx->portable_enabled =
 			ctx->opts.experimental && extras->portable_metrics;
@@ -361,6 +421,14 @@ static void json_escape(FILE *f, const char *s)
  * when the uncore IMC backend is not active (ADR-0016). */
 extern const char *intp_mbw_event_encoding(void);
 
+/* --print-schema: what a backend without a scope of its own measures. */
+static const char *target_scope(const struct intp_core_target *t)
+{
+	if (t->cgroup_path)
+		return "cgroup";
+	return t->n_pids > 0 ? "pid" : "system";
+}
+
 /* --print-schema: the mbw normalization ceiling and where it came from,
  * so a fallback ceiling (across-intp C34) is visible up front. */
 static void print_mbw_ceiling(FILE *f, const struct intp_ctx *ctx)
@@ -485,8 +553,6 @@ int intp_core_print_schema(struct intp_ctx *ctx, int fd)
 	}
 
 	fprintf(f, "{\n");
-	fprintf(f, "  \"$schema\": "
-		   "\"https://json-schema.org/draft/2020-12/schema\",\n");
 	fprintf(f, "  \"intp_version\": \"%s\",\n", intp_version_string());
 	fprintf(f, "  \"schema_version\": \"%s\",\n", INTP_SCHEMA_VERSION_STR);
 	fprintf(f, "  \"host\": \"");
@@ -494,7 +560,8 @@ int intp_core_print_schema(struct intp_ctx *ctx, int fd)
 	fprintf(f, "\",\n");
 
 	fprintf(f, "  \"target\": { \"kind\": \"%s\"", target_kind_str(ctx));
-	if (ctx->opts.target.kind == INTP_TARGET_PID)
+	if (ctx->opts.target.kind == INTP_TARGET_PID &&
+	    ctx->opts.target.pid > 0)
 		fprintf(f, ", \"pid\": %d", (int)ctx->opts.target.pid);
 	if (ctx->opts.target.kind == INTP_TARGET_CGROUP) {
 		fprintf(f, ", \"cgroup\": \"");
@@ -530,7 +597,8 @@ int intp_core_print_schema(struct intp_ctx *ctx, int fd)
 			fprintf(f, "      \"model\": \"%s\",\n",
 				b->model ? b->model : "unspecified");
 			fprintf(f, "      \"scope\": \"%s\",\n",
-				b->scope ? b->scope : "system");
+				b->scope ? b->scope
+					 : target_scope(&ctx->target));
 			const char *metric = intp_core_metric_short_names[m];
 			const char *family = intp_llcmr_event_family();
 

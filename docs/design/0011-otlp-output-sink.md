@@ -4,6 +4,7 @@
 - **Date:** 2026-06-16
 - **Deciders:** Lead maintainer
 - **Supersedes:** —
+- **As built:** the last section says where 0.11.0 differs
 - **Related:** [ADR-0002](0002-output-schema-and-versioning.md), [ADR-0004](0004-plugin-abi.md), [ADR-0007](0007-extension-domains-gpu-db-app.md), [INTEGRATIONS.md](../INTEGRATIONS.md)
 
 ## Context
@@ -102,3 +103,16 @@ collector degrades to dropped exports, never a crash.
   the Prometheus `--serve` endpoint or tailing JSONL. This remains the
   zero-dependency fallback for builds that decline the plugin, and is the
   recommended path today.
+
+## As built in 0.11.0
+
+- Each sample is one POST with a limit of 5 s. A failed one is dropped,
+  and the first error is reported. There is no batch, retry or counter of
+  dropped points.
+- The environment variables are the only configuration.
+- The resource attributes are `host.name`, `service.name`,
+  `service.version`, `intp.target.kind`, `intp.target.cgroup` and
+  `process.pid`, plus those of `OTEL_RESOURCE_ATTRIBUTES`, which replace a
+  value of the same name. There is no `intp.target.vm`.
+- An integer above the range of `asInt` is limited to its maximum without
+  a message.

@@ -4,6 +4,7 @@
 - **Date:** 2026-06-09
 - **Deciders:** Lead maintainer
 - **Supersedes:** —
+- **As built:** the last section says where 0.11.0 differs
 - **Related:** [ADR-0001](0001-backend-registry.md), [ADR-0002](0002-output-schema-and-versioning.md), [ADR-0003](0003-ebpf-acceleration.md), `across-intp/METRICS-ALIGNMENT.md`
 
 ## Context
@@ -131,3 +132,14 @@ measure; both are now selection-time properties in `--print-schema`:
   pure-C fallback (breaking the no-eBPF envelope) or ban the
   canonical eBPF model (breaking fidelity). Declared models keep both
   honest.
+
+## As built in 0.11.0
+
+- The status and the notes of a reading stay inside the library: no
+  output, `--print-schema` included, shows them, and there is no banner.
+  What a consumer can read in `--print-schema` includes `backend`, `model`,
+  `scope`, `attribution`, `normalization`, `event_family`,
+  `event_encoding` and the ceiling of `mbw` with its source.
+- `svctm_busy_fraction` is limited to 1.
+- The ceiling of `cgroup_io_throughput` is a fixed value for the kind of
+  disk, or `--disk-bw-max-bps`.

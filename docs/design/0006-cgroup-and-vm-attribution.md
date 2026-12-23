@@ -3,6 +3,7 @@
 - **Status:** Accepted
 - **Date:** 2026-06-10
 - **Deciders:** Lead maintainer
+- **As built:** the last section says where 0.11.0 differs
 - **Related:** [ADR-0001](0001-backend-registry.md), [ADR-0010](0010-metric-semantic-models.md), across-intp `docs/DECISIONS-container.md` (C1–C15), `variants/v2.1-c-abi-cgroup/DESIGN.md`, `variants/v3.3-ebpf-core-cgroup/DESIGN.md`
 
 ## Context
@@ -66,3 +67,12 @@ hygiene (75 % budget, stale-group reaping) applies unchanged.
   with `scope=system` so consumers are never silently misled.
 - VM `nets` is N/A (guest softirq cost is not host-observable as a
   cgroup signal, C8 upstream).
+
+## As built in 0.11.0
+
+- Both the PID set and the resctrl group cover the whole subtree of the
+  cgroup ([ADR-0012](0012-resync-across-intp.md)), and the threads that the
+  group lacks are added at every sample
+  ([ADR-0017](0017-resync-across-intp-v0.2.3.md)).
+- For a VM target `nets` is published, but it is the value of the whole
+  host. Under `--engine=ebpf` with `-c` it is unavailable.

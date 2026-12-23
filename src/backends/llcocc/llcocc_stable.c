@@ -42,9 +42,10 @@ static long resolve_llc_bytes(void)
 	if (t && t->llc_size_bytes_override > 0)
 		return t->llc_size_bytes_override;
 
-	long b = detect_cached()->llc_size_bytes;
-
-	return b > 0 ? b * detect_cached()->num_sockets : 0;
+	/* The occupancy is a sum over every L3 domain, so the capacity is the
+	 * sum over every L3. The origin took the L3 of CPU 0 times the number
+	 * of sockets, but a socket of an AMD EPYC has several. */
+	return detect_cached()->llc_size_bytes;
 }
 
 /* ---- backend 1: resctrl llc_occupancy ---------------------------------- */
@@ -95,7 +96,9 @@ static int resctrl_read_(struct intp_core_sample *out, double interval_sec)
 
 	/* Re-sync the shared mon_group with the cgroup's live members
 	 * (cadence-gated; no-op for pid/system targets). */
-	resctrl_target_group_rescan(intp_core_target_get()->cgroup_path);
+	if (resctrl_target_group_rescan(intp_core_target_get()->cgroup_path) !=
+	    0)
+		return -1;
 
 	long b = resctrl_read_llc_occupancy(st.group);
 
@@ -178,7 +181,6 @@ static const struct intp_core_backend b_resctrl = {
 	.id = "resctrl",
 	.description = "resctrl llc_occupancy summed across L3 domains",
 	.model = "occupancy_share",
-	.scope = "pid",
 	.requires = "requires resctrl occupancy monitoring (CMT/AMD QoS/MPAM) "
 		    "and a known LLC size",
 	.priority = INTP_PRIORITY_MEDIUM,
@@ -194,7 +196,6 @@ static const struct intp_core_backend b_proxy = {
 	.id = "proxy_from_miss_ratio",
 	.description = "directional-only proxy: llcmr percentage",
 	.model = "proxy_from_miss_ratio",
-	.scope = "system",
 	.requires = "requires usable perf events (llcmr miss-ratio source)",
 	.priority = INTP_PRIORITY_LOWEST,
 	.probe = proxy_probe,

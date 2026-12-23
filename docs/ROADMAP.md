@@ -11,7 +11,7 @@
 This document traces the path from where this repository started — a
 public name reservation — to the long-term goal of `intp` being
 available as `sudo apt install intp` on mainstream Linux
-distributions. Today it carries the working profiler, and 0.10.1
+distributions. Today it carries the working profiler, and 0.10.2
 installs from the PPA (Stage 4).
 
 It is written in stages. Each stage has a **gate** (what must be true
@@ -91,7 +91,7 @@ choice.
 **Artefact:** the chosen variant's code lives at the root of *this*
 repository, with:
 
-- A versioned, documented CLI surface (`intp --help`, `intp(8)`
+- A versioned, documented CLI surface (`intp --help`, `intp(1)`
   manpage, machine-readable output formats).
 - A minimum-viable test suite, including at least one
   workload-pair-based interference smoke test.
@@ -111,8 +111,9 @@ matching the dissertation's evaluated configuration.
 > **Status: complete, in the 0.x series.** Lintian-clean binary and
 > source packages, install/remove smoke-tested. The gate below was
 > written for a `v1.0.0` release with `debian/changelog` starting at
-> `1.0.0-1`; the packaging was finished before that, and
-> `debian/changelog` starts at the packaging-only `0.1.0~placeholder-1`.
+> `1.0.0-1`; the packaging was finished before that.
+> `debian/changelog` starts at `0.11.0-1`, the first version for Debian;
+> the PPA versions before it are in the tag `v0.10.2`.
 > `1.0.0` stays tied to the frozen CLI surface (Stage 2). v0.9.0 passed
 > the remote RDT-testbed gate (steps 1–6) on 2026-06-12 but was never
 > uploaded; the 0.10.0 betas are the first builds with the measurement
@@ -160,7 +161,7 @@ it. This is one reason variant selection in Stage 1 matters.
 > 24.04 and 26.04 containers (amd64), 0.10.1 passes the three
 > autopkgtest smoke commands, samples a process with the metrics an
 > unprivileged container can read, and purges without leftovers.
-> Workflow: [PACKAGING.md](PACKAGING.md).
+> Workflow: [PACKAGING.md](https://github.com/GGRV-PUCRS/intp/blob/main/docs/PACKAGING.md).
 
 **Gate:** Stage 3 produces a `.deb` that installs cleanly on Ubuntu
 LTS releases (22.04, 24.04 and 26.04).
@@ -189,7 +190,8 @@ the development machine does not exercise (typically `arm64` and
 ## Stage 5 — Debian sponsorship
 
 > **Status: in progress, ahead of the gate below.** `packaging/debian/`
-> targets Debian unstable; the ITP is not filed yet.
+> targets Debian unstable. The ITP is
+> [Debian bug 1158791](https://bugs.debian.org/1158791), filed on 2026-12-22.
 
 **Gate:** Stage 4 has been live long enough to surface real-world
 packaging issues, and the package has been used by at least a small
@@ -204,9 +206,11 @@ unstable via [`mentors.debian.net`](https://mentors.debian.net).
 
 1. File an ITP bug describing the package and its license.
 2. Upload the package to `mentors.debian.net` for community review.
-3. Find a Debian Developer (DD) willing to sponsor the upload —
-   typically by participating in the relevant `debian-mentors` mailing
-   list discussions and addressing review feedback.
+3. File a Request For Sponsorship (RFS) bug against
+   `sponsorship-requests` and find a Debian Developer (DD) willing to
+   sponsor the upload — typically by participating in the relevant
+   `debian-mentors` mailing list discussions and addressing review
+   feedback.
 4. After sponsored upload, the package enters the NEW queue, where
    the FTP team reviews license and packaging hygiene.
 5. Once accepted, the package is in Debian unstable and starts its
@@ -312,18 +316,18 @@ in `across-intp` is the source of truth for citing this work.
 ### Naming and namespace
 
 The string `intp` is short and intuitive but also collision-prone.
-Before Stage 4, a sweep of namespaces will be needed: Debian
-(`apt-cache search intp`), Ubuntu, Launchpad, AUR, COPR, nixpkgs,
-PyPI, crates.io, npm, GitHub. The fallback name is `intp-profiler`,
-held in reserve.
+Before the first upload to an archive, check that the name is free
+there: Debian (`apt-cache search intp`), Ubuntu, Launchpad, AUR, COPR,
+nixpkgs, PyPI, crates.io, npm, GitHub. The fallback name is
+`intp-profiler`, held in reserve.
 
 ### Honest scope
 
 Each stage adds new scope only where it serves the goal of an
 installable, maintainable utility. Features that exist only in the
-research repository (the seven-way comparison harness, the historical
+research repository (the comparison harness, the historical
 SystemTap variants) stay there. The shipped `intp` is the minimum
-that delivers the seven metrics reliably.
+that delivers the seven core metrics reliably.
 
 ---
 

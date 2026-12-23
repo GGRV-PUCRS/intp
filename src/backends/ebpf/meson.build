@@ -68,7 +68,9 @@ endif
 # plus -target bpf -D__TARGET_ARCH_$(BPF_ARCH) and the include paths).
 # The object is embedded in libintp with its debug information, so the
 # prefix maps keep the build path out of the library. The target names
-# the byte order because plain "bpf" takes the build machine's.
+# the byte order because plain "bpf" takes the build machine's. The
+# vmlinux.h of newer kernels has unnamed members of a named struct, a
+# Microsoft extension that the kernel is built with.
 ebpf_bpf_obj = custom_target(
         'intp_agg.bpf.o',
         input: 'intp_agg.bpf.c',
@@ -77,6 +79,7 @@ ebpf_bpf_obj = custom_target(
         depends: ebpf_vmlinux_h,
         command: [
                 bpf_clang, '-g', '-O2', '-Wall',
+                '-fms-extensions', '-Wno-microsoft-anon-tag',
                 '-target', host_machine.endian() == 'big' ? 'bpfeb' : 'bpfel',
                 '-D__TARGET_ARCH_' + bpf_arch,
                 '-ffile-prefix-map=' + meson.project_build_root() + '=.',

@@ -51,11 +51,8 @@ if get_option('with_examples')
         )
 endif
 
-# Live tests (require root + real kernel) live under live/ and are
-# opted into with `meson test --suite live`. They are intentionally
-# *not* added to the default suite. Until live/ has cases this is
-# a placeholder.
-# subdir('live')
+# The live tests (root + real kernel) are in tests/regression/ and are
+# registered in tests/meson.build, outside the default suite.
 
 # Graceful degradation: on a host WITHOUT resctrl, the RDT-backed
 # metrics must be (a) absent from the JSONL stream — never zero — and
@@ -154,6 +151,7 @@ test('cli/cpu-norm-schema-declares-basis',
         BIN=@0@
         T=$(mktemp -d) || exit 1
         trap 'rm -rf "$T"' EXIT
+        : > "$T/cgroup.procs"
         printf 'usage_usec 1000\n' > "$T/cpu.stat"
         printf '0-3\n' > "$T/cpuset.cpus.effective"
         printf '150000 100000\n' > "$T/cpu.max"
@@ -163,6 +161,42 @@ test('cli/cpu-norm-schema-declares-basis',
         echo "$S" | grep -q '"normalization": "cgroup"' || exit 1
         echo "$S" | grep -q '"normalization_cpus": 1.50' || exit 1
         exit 0
+     '''.format(meson.project_build_root() / 'src/cli/intp')],
+     suite: 'integration',
+     depends: intp_exe,
+)
+
+# What does not exist, or is not a number, is refused (exit 1 and 2). Up to
+# 0.10.2 intp measured the whole host instead, or took the 10 of "10G".
+test('cli/refuses-bad-targets-and-values',
+     find_program('sh'),
+     args: ['-c', '''
+        BIN=@0@
+        refuse() {
+                want=$1
+                shift
+                out=$($BIN -i 20ms -d 20ms "$@" 2>/dev/null)
+                rc=$?
+                [ $rc -eq $want ] && [ -z "$out" ] && return
+                echo "exit $rc, expected $want: intp $*"
+                exit 1
+        }
+        refuse 1 -p 999999999
+        refuse 1 --pids 999999999
+        refuse 1 --comm no-such-comm
+        refuse 1 -c /sys/fs/cgroup/no-such-cgroup
+        refuse 1 --experimental --target-vm no-such-tap
+        refuse 1 --iface no-such-iface
+        refuse 1 --disk no-such-disk
+        refuse 1 --disk /dev/null
+        refuse 1 --disk .
+        refuse 2 --pids $$,x
+        refuse 2 --nic-speed-bps 10G
+        refuse 2 --mem-bw-max-bps -1
+        refuse 2 --tap-iface lo
+        refuse 2 -d nan
+        refuse 2 unexpected
+        [ -n "$($BIN --pids $$,$$ --iface lo --nic-speed-bps 1000 -i 20ms -d 20ms 2>/dev/null)" ]
      '''.format(meson.project_build_root() / 'src/cli/intp')],
      suite: 'integration',
      depends: intp_exe,

@@ -173,8 +173,19 @@ static int otlp_emit(struct intp_plugin_ctx *ctx,
 		snprintf(pidbuf, sizeof(pidbuf), "%ld", ot.pid);
 		attrs[n++] = (struct otlp_kv){"process.pid", pidbuf};
 	}
-	for (size_t i = 0; i < g.n_env_attrs && n < OTLP_MAX_ATTRS; i++)
-		attrs[n++] = g.env_attrs[i];
+	/* A key of OTEL_RESOURCE_ATTRIBUTES that is already in the list, such
+	 * as service.name, replaces the value: OTLP allows each key once. */
+	for (size_t i = 0; i < g.n_env_attrs; i++) {
+		size_t k = 0;
+
+		while (k < n && strcmp(attrs[k].key, g.env_attrs[i].key) != 0)
+			k++;
+		if (k == OTLP_MAX_ATTRS)
+			break;
+		attrs[k] = g.env_attrs[i];
+		if (k == n)
+			n++;
+	}
 
 	char *body = otlp_json_build(sample, attrs, n);
 
@@ -185,18 +196,23 @@ static int otlp_emit(struct intp_plugin_ctx *ctx,
 	curl_easy_setopt(g.curl, CURLOPT_POSTFIELDSIZE, (long)strlen(body));
 
 	CURLcode rc = curl_easy_perform(g.curl);
+	const char *why = rc != CURLE_OK ? curl_easy_strerror(rc) : NULL;
+	char answer[32];
+	long http = 0;
 
-	if (rc != CURLE_OK) {
-		if (!g.fail_logged) {
-			fprintf(stderr,
-				"intp: otlp export to %s failed: %s "
-				"(further errors suppressed)\n",
-				g.endpoint, curl_easy_strerror(rc));
-			g.fail_logged = 1;
-		}
-	} else {
-		g.fail_logged = 0;
+	/* A collector that answers 404, or 301, has not taken the metrics. */
+	if (!why)
+		curl_easy_getinfo(g.curl, CURLINFO_RESPONSE_CODE, &http);
+	if (!why && http / 100 != 2) {
+		snprintf(answer, sizeof(answer), "HTTP status %ld", http);
+		why = answer;
 	}
+	if (why && !g.fail_logged)
+		fprintf(stderr,
+			"intp: otlp export to %s failed: %s "
+			"(further errors suppressed)\n",
+			g.endpoint, why);
+	g.fail_logged = why != NULL;
 	free(body);
 	/* A dead collector must never abort profiling. */
 	return 0;

@@ -27,10 +27,18 @@
  * Normalization: (rx+tx)/interval / nic_speed_bps * 100. NIC speed
  * unknown (link down or virtual iface) -> assume 1Gbps and mark
  * DEGRADED.
+ *
+ * The delta is taken interface by interface. The origin took it over the
+ * sum, so an interface that went away, such as the veth of a container
+ * that stopped, wrapped the subtraction and netp read 99 for one sample.
  */
 
+#include <sys/stat.h>
+
 #include <dirent.h>
+#include <errno.h>
 #include <math.h>
+#include <net/if.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -43,26 +51,135 @@
 #include "netp.h"
 
 #define DEFAULT_BPS (1000000000L / 8)
-#define MAX_IFACES  32
 
 static int iface_skip(const char *name)
 {
 	return name[0] == '.' || strcmp(name, "lo") == 0;
 }
 
-static unsigned long long read_ull(const char *path)
+/* What this process leaves out for lack of descriptors or memory would
+ * read as less traffic. */
+static int out_of_resources(void)
 {
-	FILE *f = fopen(path, "r");
+	return errno == EMFILE || errno == ENFILE || errno == ENOMEM;
+}
 
-	if (!f)
+int netp_ifaces_add(struct netp_ifaces *l, ino_t netns, unsigned int index,
+		    const char *name, unsigned long long bytes)
+{
+	if (l->n == l->cap) {
+		int cap = l->cap ? 2 * l->cap : 16;
+		struct netp_iface *v = realloc(l->v, (size_t)cap * sizeof(*v));
+
+		if (!v)
+			return -1;
+		l->v = v;
+		l->cap = cap;
+	}
+	l->v[l->n].netns = netns;
+	l->v[l->n].index = index;
+	snprintf(l->v[l->n].name, sizeof(l->v[l->n].name), "%s", name);
+	l->v[l->n++].bytes = bytes;
+	return 0;
+}
+
+void netp_ifaces_free(struct netp_ifaces *l)
+{
+	free(l->v);
+	memset(l, 0, sizeof(*l));
+}
+
+/* An interface can be renamed, and its name can pass to another one. */
+static int same_iface(const struct netp_iface *a, const struct netp_iface *b)
+{
+	if (a->netns != b->netns)
 		return 0;
+	if (a->index && b->index)
+		return a->index == b->index;
+	return strcmp(a->name, b->name) == 0;
+}
 
-	unsigned long long v = 0;
+long long netp_ifaces_advance(struct netp_ifaces *prev, struct netp_ifaces *cur)
+{
+	long long d = cur->n > 0 ? -1 : 0;
 
-	if (fscanf(f, "%llu", &v) != 1)
-		v = 0;
-	fclose(f);
-	return v;
+	for (int i = 0; i < cur->n; i++) {
+		const struct netp_iface *c = &cur->v[i];
+
+		/* The order seldom changes: try the same position first. */
+		for (int k = 0; k < prev->n; k++) {
+			const struct netp_iface *p =
+				&prev->v[(i + k) % prev->n];
+
+			if (!same_iface(p, c))
+				continue;
+			/* The count is lower while the kernel removes a veth,
+			 * and in a new namespace that got the number of an
+			 * old one. */
+			if (c->bytes >= p->bytes)
+				d = (d > 0 ? d : 0) +
+				    (long long)(c->bytes - p->bytes);
+			break;
+		}
+	}
+	netp_ifaces_free(prev);
+	*prev = *cur;
+	memset(cur, 0, sizeof(*cur));
+	return d;
+}
+
+double netp_link_share(struct netp_ifaces *prev, struct netp_ifaces *cur,
+		       long speed_bps)
+{
+	double sec = cur->at - prev->at;
+	long long d = netp_ifaces_advance(prev, cur);
+
+	if (d < 0 || sec <= 0)
+		return -1;
+
+	double v = (double)d / sec / (double)speed_bps * 100.0;
+
+	return v > 99.0 ? 99.0 : v;
+}
+
+static double now_sec(void)
+{
+	struct timespec ts;
+
+	clock_gettime(CLOCK_MONOTONIC, &ts);
+	return (double)ts.tv_sec + (double)ts.tv_nsec / 1e9;
+}
+
+/* Append the interfaces of a /proc/<pid>/net/dev: `only`, or every one but
+ * lo when it is empty. Returns -1 with errno set when the file cannot be
+ * read. */
+static int netdev_ifaces(const char *path, ino_t netns, const char *only,
+			 struct netp_ifaces *l)
+{
+	struct netdev_entry *e;
+	int n = procutil_read_all_netdev(path, &e);
+
+	for (int i = 0; i < n; i++) {
+		if (only && only[0] ? strcmp(e[i].iface, only) != 0
+				    : iface_skip(e[i].iface))
+			continue;
+		/* The file has no index. The name gives it in our own
+		 * namespace only. */
+		if (netp_ifaces_add(l, netns,
+				    netns ? 0 : if_nametoindex(e[i].iface),
+				    e[i].iface,
+				    e[i].rx_bytes + e[i].tx_bytes) != 0) {
+			errno = ENOMEM;
+			n = -1;
+			break;
+		}
+	}
+
+	int err = errno;
+
+	free(e);
+	errno = err;
+	return n < 0 ? -1 : 0;
 }
 
 long netp_resolve_speed(const char *iface, int *assumed_out)
@@ -86,6 +203,34 @@ long netp_resolve_speed(const char *iface, int *assumed_out)
 	return bps;
 }
 
+/* The interface whose speed traffic is a share of: --iface, or the one of
+ * the default route. */
+static const char *host_iface(const struct intp_core_target *t)
+{
+	return t && t->iface && t->iface[0] ? t->iface : detect_default_iface();
+}
+
+/* With --target-vm netp is the traffic of the tap. When that cannot be read,
+ * the backends that would count the host instead must not serve it. */
+static int vm_target(void)
+{
+	const struct intp_core_target *t = intp_core_target_get();
+
+	return t && t->tap_iface && t->tap_iface[0];
+}
+
+/* netp_link_share() for the interfaces of the host, where an empty list has
+ * no value. Its base goes too: an interface that is away, as in a container,
+ * can come back with what it carried there. */
+static double host_link_share(struct netp_ifaces *prev, struct netp_ifaces *cur,
+			      long speed_bps)
+{
+	int n = cur->n;
+	double v = netp_link_share(prev, cur, speed_bps);
+
+	return n > 0 ? v : -1;
+}
+
 /* ---- sysfs backend (multi-iface aware) ---------------------------------- */
 
 static struct {
@@ -93,67 +238,82 @@ static struct {
 	char iface_override[64]; /* empty = aggregate non-lo */
 	long nic_speed_bps;
 	int assumed_speed;
-	unsigned long long prev_total;
+	struct netp_ifaces prev;
 } sf;
 
-/* Sum tx_bytes+rx_bytes via sysfs. If iface_override is set, returns that
- * one interface's bytes; otherwise sums across all non-lo entries under
- * /sys/class/net/. Returns -1 if no interface produced a reading. */
-static int sysfs_total_bytes(const char *iface_override,
-			     unsigned long long *out_total)
+/* Append one interface from /sys/class/net. Returns -1 with errno set when
+ * it does not exist or cannot be read. */
+static int sysfs_iface(const char *name, struct netp_ifaces *l)
 {
-	if (iface_override && iface_override[0]) {
-		char p[256];
+	static const char *const file[] = {"ifindex", "statistics/tx_bytes",
+					   "statistics/rx_bytes"};
+	unsigned long long v[3] = {0};
 
-		snprintf(p, sizeof(p),
-			 "/sys/class/net/%.63s/statistics/tx_bytes",
-			 iface_override);
+	for (int i = 0; i < 3; i++) {
+		char p[128];
 
-		unsigned long long tx = read_ull(p);
+		snprintf(p, sizeof(p), "/sys/class/net/%.31s/%s", name,
+			 file[i]);
 
-		snprintf(p, sizeof(p),
-			 "/sys/class/net/%.63s/statistics/rx_bytes",
-			 iface_override);
+		FILE *f = fopen(p, "r");
 
-		unsigned long long rx = read_ull(p);
+		if (!f)
+			return -1;
 
-		*out_total = tx + rx;
-		return 0;
+		int ok = fscanf(f, "%llu", &v[i]) == 1;
+
+		fclose(f);
+		if (!ok) {
+			errno = ENODEV; /* removed while it was open */
+			return -1;
+		}
 	}
+	return netp_ifaces_add(l, 0, (unsigned int)v[0], name, v[1] + v[2]);
+}
+
+/* The interfaces to count: `only`, or every one but lo when it is empty.
+ * The list is empty when there is none. Returns -1 when it would be
+ * partial. */
+static int sysfs_ifaces(const char *only, struct netp_ifaces *l)
+{
+	l->at = now_sec();
+	if (only && only[0])
+		return sysfs_iface(only, l) != 0 && out_of_resources() ? -1 : 0;
 
 	DIR *d = opendir("/sys/class/net/");
 
 	if (!d)
 		return -1;
 
-	unsigned long long total = 0;
-	int counted = 0;
 	struct dirent *e;
+	int rc = 0;
 
-	while ((e = readdir(d)) != NULL) {
-		if (iface_skip(e->d_name))
-			continue;
-
-		char p[320];
-
-		snprintf(p, sizeof(p),
-			 "/sys/class/net/%.63s/statistics/tx_bytes", e->d_name);
-		total += read_ull(p);
-		snprintf(p, sizeof(p),
-			 "/sys/class/net/%.63s/statistics/rx_bytes", e->d_name);
-		total += read_ull(p);
-		counted++;
+	while (rc == 0 && (e = readdir(d)) != NULL) {
+		/* Any other error: the interface went away after readdir(),
+		 * or the entry is not one (bonding_masters). */
+		if (!iface_skip(e->d_name) && sysfs_iface(e->d_name, l) != 0 &&
+		    out_of_resources())
+			rc = -1;
 	}
 	closedir(d);
-	if (counted == 0)
+	if (rc != 0)
+		netp_ifaces_free(l);
+	return rc;
+}
+
+double netp_sysfs_share(const char *name, struct netp_ifaces *prev,
+			long speed_bps)
+{
+	struct netp_ifaces cur = {0};
+
+	if (sysfs_ifaces(name, &cur) != 0)
 		return -1;
-	*out_total = total;
-	return 0;
+	return host_link_share(prev, &cur, speed_bps);
 }
 
 static int sysfs_probe(void)
 {
-	DIR *d = opendir("/sys/class/net/");
+	DIR *d = vm_target() ? NULL : opendir("/sys/class/net/");
 
 	if (!d)
 		return -1;
@@ -170,12 +330,10 @@ static int sysfs_init(void)
 
 	/* Speed denominator: use the explicit interface if pinned, otherwise
 	 * the host's default-iface speed (matches v3's caps->nic_speed_bps). */
-	const char *speed_iface =
-		override[0] ? override : detect_default_iface();
+	sf.nic_speed_bps = netp_resolve_speed(host_iface(t), &sf.assumed_speed);
 
-	sf.nic_speed_bps = netp_resolve_speed(speed_iface, &sf.assumed_speed);
-
-	if (sysfs_total_bytes(sf.iface_override, &sf.prev_total) != 0)
+	netp_ifaces_free(&sf.prev);
+	if (sysfs_ifaces(sf.iface_override, &sf.prev) != 0 || sf.prev.n == 0)
 		return -1;
 	sf.valid = 1;
 	return 0;
@@ -186,22 +344,11 @@ static int sysfs_read(struct intp_core_sample *out, double interval_sec)
 	if (!sf.valid || interval_sec <= 0)
 		return -1;
 
-	unsigned long long total = 0;
+	double v =
+		netp_sysfs_share(sf.iface_override, &sf.prev, sf.nic_speed_bps);
 
-	if (sysfs_total_bytes(sf.iface_override, &total) != 0)
+	if (v < 0)
 		return -1;
-
-	unsigned long long d = total - sf.prev_total;
-
-	sf.prev_total = total;
-
-	double bps = (double)d / interval_sec;
-	double v = bps / (double)sf.nic_speed_bps * 100.0;
-
-	if (v < 0.0)
-		v = 0.0;
-	if (v > 99.0)
-		v = 99.0;
 
 	out->value = v;
 	out->backend_id = "sysfs";
@@ -217,6 +364,7 @@ static int sysfs_read(struct intp_core_sample *out, double interval_sec)
 
 static void sysfs_cleanup(void)
 {
+	netp_ifaces_free(&sf.prev);
 	sf.valid = 0;
 }
 
@@ -227,40 +375,21 @@ static struct {
 	char iface_override[64];
 	long nic_speed_bps;
 	int assumed_speed;
-	unsigned long long prev_total;
+	struct netp_ifaces prev;
 } pf;
 
-static int procfs_total_bytes(const char *iface_override,
-			      unsigned long long *out_total)
+static int procfs_ifaces(const char *only, struct netp_ifaces *l)
 {
-	struct netdev_entry entries[MAX_IFACES];
-	int n = procutil_read_netdev(entries, MAX_IFACES);
-
-	if (n <= 0)
-		return -1;
-
-	unsigned long long total = 0;
-	int counted = 0;
-
-	for (int i = 0; i < n; i++) {
-		if (iface_override && iface_override[0]) {
-			if (strcmp(entries[i].iface, iface_override) != 0)
-				continue;
-		} else if (iface_skip(entries[i].iface)) {
-			continue;
-		}
-		total += entries[i].rx_bytes + entries[i].tx_bytes;
-		counted++;
-	}
-	if (counted == 0)
-		return -1;
-	*out_total = total;
-	return 0;
+	l->at = now_sec();
+	if (netdev_ifaces("/proc/net/dev", 0, only, l) == 0)
+		return 0;
+	netp_ifaces_free(l);
+	return -1;
 }
 
 static int procfs_probe(void)
 {
-	FILE *f = fopen("/proc/net/dev", "r");
+	FILE *f = vm_target() ? NULL : fopen("/proc/net/dev", "r");
 
 	if (!f)
 		return -1;
@@ -275,12 +404,10 @@ static int procfs_init(void)
 
 	snprintf(pf.iface_override, sizeof(pf.iface_override), "%s", override);
 
-	const char *speed_iface =
-		override[0] ? override : detect_default_iface();
+	pf.nic_speed_bps = netp_resolve_speed(host_iface(t), &pf.assumed_speed);
 
-	pf.nic_speed_bps = netp_resolve_speed(speed_iface, &pf.assumed_speed);
-
-	if (procfs_total_bytes(pf.iface_override, &pf.prev_total) != 0)
+	netp_ifaces_free(&pf.prev);
+	if (procfs_ifaces(pf.iface_override, &pf.prev) != 0 || pf.prev.n == 0)
 		return -1;
 	pf.valid = 1;
 	return 0;
@@ -291,22 +418,15 @@ static int procfs_read(struct intp_core_sample *out, double interval_sec)
 	if (!pf.valid || interval_sec <= 0)
 		return -1;
 
-	unsigned long long total = 0;
+	struct netp_ifaces cur = {0};
 
-	if (procfs_total_bytes(pf.iface_override, &total) != 0)
+	if (procfs_ifaces(pf.iface_override, &cur) != 0)
 		return -1;
 
-	unsigned long long d = total - pf.prev_total;
+	double v = host_link_share(&pf.prev, &cur, pf.nic_speed_bps);
 
-	pf.prev_total = total;
-
-	double bps = (double)d / interval_sec;
-	double v = bps / (double)pf.nic_speed_bps * 100.0;
-
-	if (v < 0.0)
-		v = 0.0;
-	if (v > 99.0)
-		v = 99.0;
+	if (v < 0)
+		return -1;
 
 	out->value = v;
 	out->backend_id = "procfs";
@@ -322,6 +442,7 @@ static int procfs_read(struct intp_core_sample *out, double interval_sec)
 
 static void procfs_cleanup(void)
 {
+	netp_ifaces_free(&pf.prev);
 	pf.valid = 0;
 }
 
@@ -335,74 +456,101 @@ static void procfs_cleanup(void)
  * interference-relevant quantity under consolidation. Falls back to the
  * system-wide backends when the target shares the profiler's netns
  * (--net=host containers, bare colocated processes): per-process netp inside a
- * shared netns needs eBPF socket-cgroup attribution (v3.3). */
+ * shared netns needs eBPF socket-cgroup attribution (v3.3).
+ *
+ * The origin read the namespace of the first pid only, so a target with
+ * several containers read the traffic of one of them. */
 static struct {
 	int valid;
-	char path[64]; /* /proc/<pid>/net/dev */
 	long nic_speed_bps;
 	int assumed_speed;
-	unsigned long long prev_total;
+	struct netp_ifaces prev;
 } cg;
 
-/* 1 if <pid> is in a different network namespace than the profiler itself. */
-static int netns_isolated(pid_t pid)
+/* The network namespace of a process, as the inode of its net/dev file.
+ * Unlike /proc/<pid>/ns/net, any user can read it: with that link, a
+ * process of another user looked as if it shared our namespace and got the
+ * traffic of the host. Returns 0 when the process is gone. */
+static ino_t netns_of(const char *pid)
 {
-	char ap[64], la[128], lb[128];
+	char p[64];
+	struct stat sb;
 
-	snprintf(ap, sizeof(ap), "/proc/%d/ns/net", (int)pid);
-
-	ssize_t na = readlink(ap, la, sizeof(la) - 1);
-	ssize_t nb = readlink("/proc/self/ns/net", lb, sizeof(lb) - 1);
-
-	if (na <= 0 || nb <= 0)
-		return 0;
-	la[na] = '\0';
-	lb[nb] = '\0';
-	return strcmp(la, lb) != 0;
+	snprintf(p, sizeof(p), "/proc/%s/net/dev", pid);
+	return stat(p, &sb) == 0 ? sb.st_ino : 0;
 }
 
-static int cg_total_bytes(unsigned long long *out_total)
+/* The interfaces of every network namespace of the target, looked up at each
+ * reading: a process may end while others go on in its namespace, and a
+ * container that restarts gets a new one. A namespace may hold nothing but
+ * lo; its traffic is then 0. Returns -1 when no process is left, when one
+ * shares our namespace (its traffic cannot be told from the host's), or when
+ * the list would be partial. */
+static int cgroup_ifaces(struct netp_ifaces *l)
 {
-	struct netdev_entry entries[MAX_IFACES];
-	int n = procutil_read_netdev_at(cg.path, entries, MAX_IFACES);
+	const struct intp_core_target *t = intp_core_target_get();
+	int n_pids = t->n_pids, n = 0;
+	pid_t *members = NULL;
 
-	if (n <= 0)
-		return -1;
+	l->at = now_sec();
+	if (t->cgroup_path)
+		n_pids = procutil_read_all_cgroup_procs(t->cgroup_path,
+							&members);
 
-	unsigned long long total = 0;
-	int counted = 0;
+	const pid_t *pids = t->cgroup_path ? members : t->pids;
+	ino_t self = netns_of("self");
+	ino_t *seen = n_pids > 0 ? calloc((size_t)n_pids, sizeof(*seen)) : NULL;
+	int rc = self && seen ? 0 : -1;
 
-	for (int i = 0; i < n; i++) {
-		if (iface_skip(entries[i].iface))
-			continue;
-		total += entries[i].rx_bytes + entries[i].tx_bytes;
-		counted++;
+	for (int i = 0; rc == 0 && i < n_pids; i++) {
+		char pid[16], path[64];
+		int k = 0;
+
+		snprintf(pid, sizeof(pid), "%d", (int)pids[i]);
+		snprintf(path, sizeof(path), "/proc/%s/net/dev", pid);
+
+		ino_t ns = netns_of(pid);
+
+		while (k < n && seen[k] != ns)
+			k++;
+		if (k < n)
+			continue; /* its namespace is in the list */
+		if (ns == self || (!ns && procutil_is_hidden(pids[i])))
+			rc = -1;
+		else if (ns && netdev_ifaces(path, ns, NULL, l) == 0)
+			seen[n++] = ns;
+		else if (ns && out_of_resources())
+			rc = -1;
+		/* Else it ended, and the next process of its namespace is
+		 * tried. */
 	}
-	if (counted == 0)
+	free(seen);
+	free(members);
+	if (rc != 0 || n == 0) {
+		netp_ifaces_free(l);
 		return -1;
-	*out_total = total;
+	}
 	return 0;
 }
 
 static int cgroup_probe(void)
 {
 	const struct intp_core_target *t = intp_core_target_get();
+	struct netp_ifaces l = {0};
 
-	if (!t || t->n_pids <= 0)
+	if (!t || t->n_pids <= 0 || vm_target())
 		return -1; /* needs a pid (seeded from --cgroup) */
-	if (!netns_isolated(t->pids[0]))
-		return -1; /* shared netns -> system-wide backends */
 
-	char p[64];
+	int rc = cgroup_ifaces(&l);
 
-	snprintf(p, sizeof(p), "/proc/%d/net/dev", (int)t->pids[0]);
+	netp_ifaces_free(&l);
+	return rc; /* shared netns -> system-wide backends */
+}
 
-	FILE *f = fopen(p, "r");
-
-	if (!f)
-		return -1;
-	fclose(f);
-	return 0;
+static void cgroup_cleanup(void)
+{
+	netp_ifaces_free(&cg.prev);
+	memset(&cg, 0, sizeof(cg));
 }
 
 static int cgroup_init(void)
@@ -411,12 +559,11 @@ static int cgroup_init(void)
 
 	if (!t || t->n_pids <= 0)
 		return -1;
-	snprintf(cg.path, sizeof(cg.path), "/proc/%d/net/dev", (int)t->pids[0]);
+	cgroup_cleanup();
 	/* Normalize by the HOST physical NIC (the shared resource), not the
 	 * container's veth -- a veth has no meaningful line rate. */
-	cg.nic_speed_bps =
-		netp_resolve_speed(detect_default_iface(), &cg.assumed_speed);
-	if (cg_total_bytes(&cg.prev_total) != 0)
+	cg.nic_speed_bps = netp_resolve_speed(host_iface(t), &cg.assumed_speed);
+	if (cgroup_ifaces(&cg.prev) != 0)
 		return -1;
 	cg.valid = 1;
 	return 0;
@@ -427,33 +574,21 @@ static int cgroup_read(struct intp_core_sample *out, double interval_sec)
 	if (!cg.valid || interval_sec <= 0)
 		return -1;
 
-	unsigned long long total = 0;
+	struct netp_ifaces cur = {0};
 
-	if (cg_total_bytes(&total) != 0)
+	if (cgroup_ifaces(&cur) != 0)
 		return -1;
 
-	unsigned long long d = total - cg.prev_total;
+	double v = netp_link_share(&cg.prev, &cur, cg.nic_speed_bps);
 
-	cg.prev_total = total;
-
-	double bps = (double)d / interval_sec;
-	double v = bps / (double)cg.nic_speed_bps * 100.0;
-
-	if (v < 0.0)
-		v = 0.0;
-	if (v > 99.0)
-		v = 99.0;
+	if (v < 0)
+		return -1;
 
 	out->value = v;
 	out->backend_id = "cgroup";
 	out->status = cg.assumed_speed ? INTP_CORE_DEGRADED : INTP_CORE_OK;
 	out->note = cg.assumed_speed ? "assumed_1gbps" : "netns_per_cgroup";
 	return 0;
-}
-
-static void cgroup_cleanup(void)
-{
-	cg.valid = 0;
 }
 
 /* ---- tap backend (VM netp via host-side tap/vnet iface) ----------------- *
@@ -472,7 +607,7 @@ static struct {
 	char tap[64];
 	long nic_speed_bps;
 	int assumed_speed;
-	unsigned long long prev_total;
+	struct netp_ifaces prev;
 } tp;
 
 static int tap_probe(void)
@@ -504,9 +639,9 @@ static int tap_init(void)
 	snprintf(tp.tap, sizeof(tp.tap), "%s", t->tap_iface);
 	/* Normalize by the host physical NIC (the shared resource), not the
 	 * tap. */
-	tp.nic_speed_bps =
-		netp_resolve_speed(detect_default_iface(), &tp.assumed_speed);
-	if (sysfs_total_bytes(tp.tap, &tp.prev_total) != 0)
+	tp.nic_speed_bps = netp_resolve_speed(host_iface(t), &tp.assumed_speed);
+	netp_ifaces_free(&tp.prev);
+	if (sysfs_ifaces(tp.tap, &tp.prev) != 0 || tp.prev.n == 0)
 		return -1;
 	tp.valid = 1;
 	return 0;
@@ -517,22 +652,10 @@ static int tap_read(struct intp_core_sample *out, double interval_sec)
 	if (!tp.valid || interval_sec <= 0)
 		return -1;
 
-	unsigned long long total = 0;
+	double v = netp_sysfs_share(tp.tap, &tp.prev, tp.nic_speed_bps);
 
-	if (sysfs_total_bytes(tp.tap, &total) != 0)
+	if (v < 0)
 		return -1;
-
-	unsigned long long d = total - tp.prev_total;
-
-	tp.prev_total = total;
-
-	double bps = (double)d / interval_sec;
-	double v = bps / (double)tp.nic_speed_bps * 100.0;
-
-	if (v < 0.0)
-		v = 0.0;
-	if (v > 99.0)
-		v = 99.0;
 
 	out->value = v;
 	out->backend_id = "tap";
@@ -543,6 +666,7 @@ static int tap_read(struct intp_core_sample *out, double interval_sec)
 
 static void tap_cleanup(void)
 {
+	netp_ifaces_free(&tp.prev);
 	tp.valid = 0;
 }
 
@@ -568,9 +692,8 @@ static const struct intp_core_backend netp_cgroup_backend = {
 	.description = "per-container netns /proc/<pid>/net/dev (host "
 		       "NIC-speed normalized)",
 	.model = "link_share_bytes",
-	.scope = "cgroup",
 	.requires = "requires a PID target in an isolated netns with readable "
-		    "/proc/<pid>/net/dev",
+		    "/proc/<pid>/net/dev, and no VM target",
 	.priority = INTP_PRIORITY_LOW,
 	.chain_order = 0,
 	.probe = cgroup_probe,
@@ -585,7 +708,7 @@ static const struct intp_core_backend netp_sysfs_backend = {
 	.description = "/sys/class/net/<iface>/statistics/{rx,tx}_bytes",
 	.model = "link_share_bytes",
 	.scope = "system",
-	.requires = "requires readable /sys/class/net",
+	.requires = "requires readable /sys/class/net, and no VM target",
 	.priority = INTP_PRIORITY_LOW,
 	.chain_order = 1,
 	.probe = sysfs_probe,
@@ -600,7 +723,7 @@ static const struct intp_core_backend netp_procfs_backend = {
 	.description = "/proc/net/dev",
 	.model = "link_share_bytes",
 	.scope = "system",
-	.requires = "requires readable /proc/net/dev",
+	.requires = "requires readable /proc/net/dev, and no VM target",
 	.priority = INTP_PRIORITY_LOWEST,
 	.probe = procfs_probe,
 	.init = procfs_init,

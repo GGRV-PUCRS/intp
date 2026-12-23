@@ -21,7 +21,7 @@
  *
  * Why these: inside a stock KVM guest the RDT metrics (mbw/llcocc) are
  * structurally absent (resctrl is host-only) and the LL-read PMU events
- * that back llcmr are <not supported> by the vPMU. The six portable
+ * that back llcmr are <not supported> by the vPMU. The portable
  * metrics here are computed by the GUEST'S OWN kernel and therefore
  * survive in-guest; psp and idle_preempt are the scheduling-regime pair:
  *
@@ -414,9 +414,10 @@ static long online_cpus(void)
  *
  * The loader already attaches v3.3's tp_sched_wakeup{,_new} and
  * tp_schedlat programs and sums their per-cgroup / host-wide counters
- * (schedlat_wait_ns_sum, psp_count, idle_preempt_count) together with the
- * perf LLC miss counter (llc_misses). These backends read them exactly as
- * v3.3's intp_agg.c main loop does under --portable-metrics:
+ * (schedlat_wait_ns_sum, psp_count, idle_preempt_count). It opens the perf
+ * LLC miss counter (llc_misses) when membw_est or llcmr asks for it. These
+ * backends read them exactly as v3.3's intp_agg.c main loop does under
+ * --portable-metrics:
  *
  *   schedlat     = wait_ns / (interval_ns x num_cores) x 100
  *   psp          = psp_count / interval           (events/s)
@@ -451,7 +452,8 @@ static int pebpf_init(struct pebpf_state *ps, int prog_bit)
 {
 	if (intp_ebpf_acquire() != 0)
 		return -1;
-	if (!intp_ebpf_program_ok(prog_bit)) {
+	if (prog_bit == INTP_EBPF_LLC ? !intp_ebpf_open_llc()
+				      : !intp_ebpf_program_ok(prog_bit)) {
 		intp_ebpf_release();
 		return -1;
 	}
@@ -1150,82 +1152,100 @@ static int mb_cg_init(void)
 
 	if (cgfd < 0)
 		return -1;
-	long ncpu = online_cpus();
 
-	if (mb_alloc((int)ncpu) != 0) {
-		close(cgfd);
-		return -1;
-	}
+	int *cpus, opened = 0;
+	int n = perfev_online_cpus(&cpus);
+
+	if (n <= 0 || mb_alloc(n) != 0)
+		goto fail;
 	mb.bid = "membw_cgroup";
-	int opened = 0;
-
-	for (int cpu = 0; cpu < (int)ncpu; cpu++) {
+	for (int i = 0; i < n; i++) {
 		int loads = -1, miss = -1;
 
-		int rc = perfev_open_llc_cache_cgroup(cgfd, cpu, &loads, &miss);
-
-		if (rc < 0) {
-			mb.fd_miss[cpu] = -1;
-			continue;
+		if (perfev_open_llc_cache_cgroup(cgfd, cpus[i], &loads, &miss) <
+		    0) {
+			/* As in mb_hw_init(): only a CPU that went offline
+			 * may be left out. */
+			if (errno == ENODEV)
+				continue;
+			goto fail;
 		}
 		perfev_close(loads); /* membw_est needs misses only */
-		mb.fd_miss[cpu] = miss;
-		perfev_read(miss, &mb.prev_miss[cpu]);
+		mb.fd_miss[i] = miss;
+		perfev_read(miss, &mb.prev_miss[i]);
 		opened++;
 	}
+	if (opened == 0)
+		goto fail;
+	free(cpus);
 	close(cgfd);
-	if (opened == 0) {
-		mb_free();
-		return -1;
-	}
 	mb.valid = 1;
 	return 0;
+
+fail:
+	free(cpus);
+	close(cgfd);
+	mb_free();
+	return -1;
 }
 
-/* hwcache: one miss counter per PID or, system-wide, per online CPU (the
- * origin opened CPU 0 only, so a system-wide membw_est saw CPU 0 alone). */
+/* hwcache: one miss counter per thread of the target's processes or,
+ * system-wide, per online CPU (the origin opened one per PID, which counts
+ * the main thread only, and CPU 0 only for the whole system). */
 static int mb_hw_probe(void)
 {
 	const struct intp_core_target *t = intp_core_target_get();
-	int need_sys = (t->n_pids == 0);
 
-	return mb_perf_ok(need_sys);
+	return mb_perf_ok(t->n_pids == 0 && !t->cgroup_path);
 }
 static int mb_hw_init(void)
 {
 	const struct intp_core_target *t = intp_core_target_get();
-	int *cpus = NULL;
-	int n = t->n_pids > 0 ? t->n_pids : perfev_online_cpus(&cpus);
+	int *cpus = NULL, opened = 0;
+	pid_t *tids = NULL;
+	int n = t->cgroup_path
+			? procutil_read_all_cgroup_threads(t->cgroup_path,
+							   &tids)
+		: t->n_pids > 0
+			? perfev_target_threads(t->pids, t->n_pids, &tids)
+			: perfev_online_cpus(&cpus);
 
-	if (n <= 0 || mb_alloc(n) != 0) {
-		free(cpus);
-		return -1;
-	}
+	if (n <= 0 || mb_alloc(n) != 0)
+		goto fail;
 	mb.bid = "perf_hwcache";
 	for (int i = 0; i < n; i++) {
-		pid_t pid = cpus ? -1 : t->pids[i];
+		pid_t pid = cpus ? -1 : tids[i];
 		int cpu = cpus ? cpus[i] : -1;
 		int loads = -1, miss = -1;
 
 		if (perfev_open_llc_cache(pid, cpu, &loads, &miss) < 0) {
-			/* A CPU that went offline since the list was read
-			 * stays empty; any other failure rejects the
-			 * backend rather than count a subset of CPUs. */
-			if (cpus && errno == ENODEV) {
+			/* A CPU that went offline, or a thread that ended,
+			 * since the list was read stays empty; any other
+			 * failure rejects the backend rather than count a
+			 * subset of the target. */
+			if (errno == (cpus ? ENODEV : ESRCH)) {
 				mb.fd_miss[i] = -1;
 				continue;
 			}
-			free(cpus);
-			mb_free();
-			return -1;
+			goto fail;
 		}
 		perfev_close(loads);
 		mb.fd_miss[i] = miss;
 		perfev_read(miss, &mb.prev_miss[i]);
+		opened++;
 	}
+	if (opened == 0)
+		goto fail;
 	free(cpus);
+	free(tids);
 	mb.valid = 1;
 	return 0;
+
+fail:
+	free(cpus);
+	free(tids);
+	mb_free();
+	return -1;
 }
 
 static int mb_read(struct intp_core_sample *out, double iv)

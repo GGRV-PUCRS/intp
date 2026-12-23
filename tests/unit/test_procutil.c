@@ -45,6 +45,23 @@ static void write_cg_file(const char *dir, const char *name, const char *body)
 	}
 }
 
+/* Remove a directory and the files write_cg_file() made in it. */
+static void rm_cg_dir(const char *dir)
+{
+	static const char *const names[] = {
+		"cgroup.controllers",
+		"cpu.max",
+		"cpuset.cpus.effective",
+	};
+	char p[512];
+
+	for (size_t i = 0; i < sizeof(names) / sizeof(names[0]); i++) {
+		snprintf(p, sizeof(p), "%s/%s", dir, names[i]);
+		unlink(p);
+	}
+	INTP_EXPECT(rmdir(dir) == 0);
+}
+
 static int near(double a, double b)
 {
 	double d = a - b;
@@ -91,6 +108,10 @@ static void test_cpu_capacity(void)
 	INTP_EXPECT(near(procutil_cgroup_cpu_capacity(leaf), 1.0));
 
 	INTP_EXPECT(procutil_cgroup_cpu_capacity(NULL) <= 0.0);
+
+	rm_cg_dir(leaf);
+	rm_cg_dir(child);
+	rm_cg_dir(top);
 }
 
 /* eBPF per-cgroup blk decides by request owner only when the target has
@@ -132,6 +153,9 @@ static void test_has_controller(void)
 	snprintf(missing, sizeof(missing), "%s/absent", top);
 	INTP_EXPECT_EQ(procutil_cgroup_has_controller(missing, "io"), -1);
 	INTP_EXPECT_EQ(procutil_cgroup_has_controller(NULL, "io"), -1);
+
+	rm_cg_dir(child);
+	rm_cg_dir(top);
 }
 
 /* Build a fake nested cgroup tree (top has NO direct procs, the payload
@@ -183,7 +207,68 @@ static void test_cgroup_procs_recursion(void)
 	}
 	INTP_EXPECT(got1001 && got1003 && got1004);
 
-	char rmpath[160];
+	/* However many there are. */
+	char many[5001];
+	pid_t *all;
+
+	for (int i = 0; i < 1000; i++)
+		snprintf(many + (size_t)i * 5, 6, "%d\n", 2000 + i);
+	write_procs(leaf, many);
+	rec = procutil_read_all_cgroup_procs(top, &all);
+	INTP_EXPECT_EQ(rec, 1002);
+	free(all);
+
+	/* A 0 that stays is a task of another PID namespace, and the caller
+	 * has to see it. */
+	write_procs(dotlxc, "0\n");
+	rec = procutil_read_all_cgroup_procs(top, &all);
+	INTP_EXPECT_EQ(rec, 1002);
+
+	int zeros = 0;
+
+	for (int i = 0; i < rec; i++)
+		zeros += all[i] == 0;
+	INTP_EXPECT_EQ(zeros, 1);
+	free(all);
+
+	/* cgroup v1 has the threads in "tasks". */
+	char rmpath[1024];
+
+	snprintf(rmpath, sizeof(rmpath), "%s/tasks", leaf);
+	FILE *f = fopen(rmpath, "w");
+
+	if (f) {
+		fputs(many, f);
+		fclose(f);
+	}
+	INTP_EXPECT_EQ(procutil_read_all_cgroup_threads(top, &all), 1000);
+	free(all);
+	INTP_EXPECT_EQ(procutil_read_all_ids(rmpath, &all), 1000);
+	INTP_EXPECT_EQ((int)all[999], 2999);
+	free(all);
+	unlink(rmpath);
+	INTP_EXPECT_EQ(procutil_read_all_ids(rmpath, &all), -1);
+
+	/* A subtree that cannot be read is not left out without a word: here
+	 * its path is too long. */
+	char deep[700];
+	size_t at[3], len = strlen(top);
+
+	memcpy(deep, top, len + 1);
+	for (int i = 0; i < 3; i++) {
+		at[i] = len;
+		memset(deep + len, 'd', 201);
+		deep[len] = '/';
+		len += 201;
+		deep[len] = '\0';
+		INTP_EXPECT(mkdir(deep, 0755) == 0);
+	}
+	INTP_EXPECT_EQ(procutil_read_all_cgroup_procs(top, &all), -1);
+	INTP_EXPECT_EQ(procutil_read_cgroup_procs_rec(top, pids, 16), 16);
+	for (int i = 2; i >= 0; i--) {
+		rmdir(deep);
+		deep[at[i]] = '\0';
+	}
 
 	snprintf(rmpath, sizeof(rmpath), "%s/cgroup.procs", sub);
 	unlink(rmpath);
@@ -282,11 +367,10 @@ static void test_ids_missing(void)
 		fclose(f);
 	}
 
-	pid_t have[8], miss[8];
-	int n_have = procutil_read_id_file(path, have, 8);
+	pid_t *have, miss[8];
 
-	INTP_EXPECT_EQ(n_have, 3);
-	INTP_EXPECT_EQ(procutil_read_id_file("/nonexistent/tasks", have, 8), 0);
+	INTP_EXPECT_EQ(procutil_read_all_ids(path, &have), 3);
+	free(have);
 	unlink(path);
 
 	pid_t held[] = {3007, 3001, 3005};

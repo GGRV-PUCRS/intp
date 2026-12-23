@@ -1,7 +1,7 @@
 project(
         'intp',
         'c',
-        version: '0.10.2',
+        version: '0.11.0',
         license: 'MIT',
         meson_version: '>= 0.61.0',
         default_options: [
@@ -214,7 +214,9 @@ pkg.generate(
         description: 'Linux interference profiler — public C API',
         version: meson.project_version(),
         url: 'https://github.com/GGRV-PUCRS/intp',
-        subdirs: ['intp'],
+        # The headers are included as <intp/intp.h> and include each other
+        # the same way.
+        subdirs: ['.', 'intp'],
 )
 
 # ---------------------------------------------------------------------------

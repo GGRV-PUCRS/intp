@@ -1,3 +1,5 @@
 # Integrations
 
-This directory is intended for downstream integration adapters and deployment assets referenced by the IntP documentation, such as Prometheus, OpenTelemetry, Kubernetes, SLURM, IADA, and Grafana integrations.
+Adapters for other systems go here, one directory per target. There is
+none yet. [docs/INTEGRATIONS.md](../docs/INTEGRATIONS.md) says what works
+without one and what is planned.

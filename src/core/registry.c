@@ -15,6 +15,7 @@
 
 #include <dirent.h>
 #include <errno.h>
+#include <limits.h>
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -39,28 +40,28 @@ const struct intp_core_target *intp_core_target_get(void)
 	return &g_target;
 }
 
-/* Target-spec helpers ported VERBATIM from across-intp:
+/* Target-spec helpers ported from across-intp:
  *   variants/v2.1-c-abi-cgroup/src/backend_registry.c @ 2e87b30fc762
- * (intp_parse_pid_list / intp_find_pids_by_comm). */
+ * (intp_parse_pid_list / intp_find_pids_by_comm). The origin dropped the
+ * rest of a list from the first bad item on; here the list is refused. */
 
 int intp_parse_pid_list(const char *spec, pid_t *out, int max)
 {
 	if (!spec || !out || max <= 0)
 		return 0;
+	static const char sep[] = ", \t\n";
+	const char *p = spec + strspn(spec, sep);
 	int n = 0;
-	const char *p = spec;
 
 	while (*p && n < max) {
 		char *end;
 		long v = strtol(p, &end, 10);
 
-		if (end == p || v <= 0)
-			break;
+		if (end == p || v <= 0 || v > INT_MAX ||
+		    (*end && !strchr(sep, *end)))
+			return 0;
 		out[n++] = (pid_t)v;
-		if (*end == ',')
-			p = end + 1;
-		else
-			p = end;
+		p = end + strspn(end, sep);
 	}
 	return n;
 }

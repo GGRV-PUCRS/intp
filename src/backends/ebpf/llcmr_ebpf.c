@@ -67,7 +67,7 @@ static int llcmr_ebpf_init(void)
 {
 	if (intp_ebpf_acquire() != 0)
 		return -1;
-	if (!intp_ebpf_program_ok(INTP_EBPF_LLC)) {
+	if (!intp_ebpf_open_llc()) {
 		intp_ebpf_release();
 		return -1;
 	}

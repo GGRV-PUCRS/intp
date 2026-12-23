@@ -71,7 +71,7 @@ reproduce v2.1 and v3.3 without those rules, except where noted below.
 
 Recorded in ADR-0014: the `--cpu-norm` basis is reported by
 `--print-schema` instead of a `# cpu normalization:` line in the TSV,
-which keeps its legacy header.
+which has no header.
 
 Recorded in ADR-0017: under `--engine=auto` the eBPF `cpu` backend
 steps aside outside KVM guests too, so intp reads `cpu.stat` or
@@ -91,6 +91,48 @@ ported to across-intp v3.2 and v3.3 in
 Known and not changed (ADR-0018): `llcocc` is clamped at 99, as in
 v2.1; v3.2 and v3.3 clamp at 100.
 
+Fixed in intp 0.11.0 and not yet in across-intp. The code came from v2.1,
+which has all of these defects. The other C and eBPF variants have some,
+the count of sockets and L3 caches among them:
+
+- For a process target, `llcmr` and `membw_est` open their counters on
+  every thread of the process. v2 and v2.1 open them on each PID given,
+  which counts the main thread and what it creates later, so a process
+  whose worker threads were already running reads low, or 0. The same
+  happens with a cgroup read without root, process by process.
+- The sockets are counted from `/sys/devices/system/cpu`, not from the
+  first 16 KiB of `/proc/cpuinfo`, and `llcocc` divides by the sum of the
+  last-level caches, not by that of CPU 0 times the sockets. The value
+  changes on hosts that number the CPUs of one socket first and on those
+  with several L3 caches per socket.
+- `netp` takes the difference per interface, and reads every network
+  namespace that the target has at each sample, also one that has only `lo`
+  or belongs to another user. It is unavailable while the counters cannot be
+  read. With `--target-vm`, v2.1 and v3.3 read 0 then, and too high in the
+  sample after; v2.1 reads the traffic of the host instead when the tap
+  cannot be read at the start. `--iface` gives the link speed also for a
+  target in network namespaces of its own and for a tap; v2.1 uses the
+  interface of the default route.
+- `cpu` survives a cgroup that is created again, and a process of a list
+  that ends.
+- The cache counters open on every online CPU or the backend is refused.
+- The first interval starts when every counter is open.
+- A target that does not exist, or that `/proc` hides from the user, is
+  refused, and a process that a list names twice counts once.
+- `--pids` and `--comm` take up to 4096 processes, and all of them join the
+  resctrl group. v2.1 takes the first 256.
+- The resctrl group of a cgroup target holds the threads of the cgroup and
+  no others. v2.1 leaves out those after the first 8192, and adds what a
+  member started and has moved to another cgroup. When the kernel refuses a
+  thread, which is then in another control group, `mbw` and `llcocc` do not
+  use resctrl. v2.1 reads 0. Newer kernels list a thread that has just ended
+  as 0: intp reads the list again, and v2.1 adds itself to the group.
+- `blk` and the `procfs` and `cgroup` backends of `netp`, as well as the
+  fallback of `nets`, read every disk and interface. v2.1 stops after 64
+  lines of `/proc/diskstats` and 32 interfaces.
+- For a partition in `--disk`, `blk` of a cgroup takes the ceiling of its
+  disk. v2.1 takes 500 MB/s for any SATA or SAS disk.
+
 Fixed in intp 0.10.1 (ADR-0019) and ported to across-intp v2 and v2.1
 in [v0.2.5](https://github.com/GGRV-PUCRS/across-intp/releases/tag/v0.2.5)
 (D29): the `llcocc` proxy repeats the `llcmr` value of the same sample
@@ -102,8 +144,8 @@ the `netp` interface is the default-route interface, and the resctrl
 rescan of a cgroup target writes the TIDs the group lacks on every
 sample. intp made these in 0.10.0 and across-intp v2.1 and v3.3 now
 carry them. v3.3 also divides `llcocc` by the L3 size times the socket
-count, as intp and v2.1 do, and sums eBPF `cpu` from
-`sched_stat_runtime`, as intp's BPF program does.
+count, as v2.1 does and intp did before 0.11.0 (see above), and sums eBPF
+`cpu` from `sched_stat_runtime`, as intp's BPF program does.
 
 Closed at v0.2.3 (ADR-0017): per-cgroup eBPF `blk` by request owner,
 else submitter

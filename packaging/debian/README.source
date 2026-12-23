@@ -4,15 +4,19 @@ intp source package — packaging notes for distro maintainers
 Build system
 ------------
 
-intp uses Meson (>= 0.61) + Ninja. The dh-meson buildsystem driver
-handles configure / build / install transparently; debian/rules
-overrides only the configure step to set distro-appropriate options.
+intp uses Meson (>= 0.61) + Ninja. debhelper's meson build system
+handles configure / build / install; debian/rules overrides the
+configure step, to set the options below, and the test step, to print
+the log of a failed test.
+
+debian/ is a copy of packaging/debian/ in the upstream repository, made
+by packaging/make-source-package.sh.
 
 Optional features (controlled by Meson `-D...` flags) currently
 exercised by debian/rules:
 
   -Dwith_ebpf=enabled       Build the eBPF backends. Requires
-                            libbpf-dev (>= 0.8) and clang at build
+                            libbpf >= 0.8, bpftool and clang at build
                             time. Runtime falls back gracefully on
                             kernels < 5.8 or hosts without BTF.
                             Only on the EBPF_ARCHES of debian/rules,
@@ -46,18 +50,19 @@ The base build produces four binary packages:
   libintp-dev              Public headers + intp.pc.
   intp-doc                 Architecture-independent doc tree.
 
-Plugins live under /usr/lib/<triplet>/intp/plugins/ and are loaded
-at runtime by libintp's plugin loader. Out-of-tree plugins (third
-parties shipping intp-plugin-gpu-nvml, intp-plugin-db-postgres, …)
-follow the same install path and ABI version requirements.
+Plugins live under /usr/lib/intp/plugins/ and are loaded at runtime by
+libintp's plugin loader; the name of the file starts with
+"intp-plugin-". Out-of-tree plugins (third parties shipping
+intp-plugin-gpu-nvml, intp-plugin-db-postgres, …) follow the same
+install path and ABI version requirements.
 
 ABI stability
 -------------
 
 Pre-1.0 the libintp ABI is not stable; we bump SONAME freely.
 From intp 1.0 onwards the ABI freezes within a major version. The
-upstream CI runs abidiff on every PR; downstream packagers can
-trust SONAME bumps to mean what they say.
+upstream CI runs abidiff on pull requests that change the public
+headers or the library; before 1.0 it only reports.
 
 Tests during build
 ------------------
@@ -66,12 +71,11 @@ The test suite is hermetic and does not require root, network, or
 real hardware. It exercises:
 
   - libintp's public symbols (version, metric names, unit names).
-  - The plugin ABI contract (loads examples/plugin-hello-world via
-    dlopen and asserts descriptor fields).
+  - The parsers and metric rules, on recorded and generated input.
   - CLI smoke tests (--version / --help / --print-schema).
 
-Tests that *do* require a real kernel live under tests/integration/
-live/ and are gated behind the `live` Meson test suite; they are
-not run by debian/rules.
+Tests that *do* require a real kernel live under tests/regression/ and
+are gated behind the `live` Meson test suite; they are not run by
+debian/rules.
 
  -- André Sacilotto Santos <sacilotto.andre@gmail.com>

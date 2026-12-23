@@ -94,9 +94,8 @@ In scope:
 - The plugin loader (`src/core/`) — including how it validates plugin
   descriptors and handles malicious or malformed `.so` files.
 - The eBPF programs in `src/backends/ebpf/` and the verifier interaction.
-- The streaming subscriber API (`src/ipc/`) and its authentication
-  model.
-- The Debian / RPM / Arch packaging in `packaging/` — packaging bugs
+- The metrics server of `intp --serve`.
+- The Debian packaging in `packaging/` — packaging bugs
   with security impact (e.g. world-writable directories, dangerous
   default config) are in scope.
 - Out-of-tree plugins distributed via official `intp-plugin-*` packages
@@ -116,8 +115,6 @@ Out of scope (please report upstream):
 
 ## Threat model summary
 
-Full discussion lives in `docs/ARCHITECTURE.md` once written. In brief:
-
 - `intp` is a *measurement* tool, not a security boundary. Its job is
   to produce honest numbers; protecting the host is the kernel's job.
 - We assume the operator running `intp` has the capabilities they
@@ -125,11 +122,15 @@ Full discussion lives in `docs/ARCHITECTURE.md` once written. In brief:
   etc.). The plugin descriptor mechanism is a *clarity* tool, not a
   *containment* tool — a malicious plugin loaded by a privileged
   caller has the privileges of that caller.
-- Where we do harden: input parsing of `/proc` and `/sys` text files
-  (no fixed-size buffer assumptions), bounds checking on all eBPF
-  ring-buffer reads, refusing to load plugins with a mismatched
-  `INTP_PLUGIN_ABI_VERSION`, and rejecting plugin descriptors whose
-  declared capabilities exceed the running process's actual capabilities.
+- Where we do harden: `/proc` and `/sys` text is parsed with bounded
+  reads. A plugin is loaded only if its directory belongs to root, or to
+  the user for the directories the user names (`--plugin-dir`,
+  `$INTP_PLUGIN_DIR`, `$XDG_DATA_HOME`), and its file to root or to the
+  owner of the directory. Neither may be writable by everyone, nor, in the
+  system directories, by a group. A setuid `intp` ignores the user's
+  directories. Plugins built for a newer plugin ABI are refused. The
+  metrics server listens on loopback unless `--serve` names another
+  address.
 
 ---
 

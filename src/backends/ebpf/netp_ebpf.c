@@ -4,10 +4,10 @@
  *
  * Ported from across-intp:
  *   variants/v3.3-ebpf-core-cgroup/src/intp_agg.c @ 2e87b30fc762
- * compute_sample()'s canonical-netp slice (cgroup_skb bytes / VM tap
- * override) plus the device-level rate v3.3 computes as netp_dev,
- * which IS the system-wide canonical source here (v3.2 behaviour);
- * tap_total_bytes() ported verbatim. Formula and clamps preserved.
+ * compute_sample()'s canonical-netp slice (cgroup_skb bytes) plus the
+ * device-level rate v3.3 computes as netp_dev, which IS the system-wide
+ * canonical source here (v3.2 behaviour). Formula and clamps preserved.
+ * The tap of a VM is read as the stable tap backend does (SYNC.md).
  *
  * Scope follows the target, like v3.3 itself:
  *   cgroup target : canonical bytes from the cgroup_skb counters.
@@ -41,42 +41,8 @@ static struct {
 	long nic_speed_bps;
 	int assumed_speed;
 	char tap[64];
-	unsigned long long tap_prev;
-	int tap_ok;
+	struct netp_ifaces tap_prev;
 } ne;
-
-/* VM mode netp source — ported verbatim from v3.3 intp_agg.c (itself a
- * mirror of v2.1's b_tap path): read the host tap/vnet iface byte
- * counters from /sys/class/net/<tap>/statistics. */
-static int tap_total_bytes(const char *tap, unsigned long long *out_total)
-{
-	char p[160];
-	unsigned long long tx = 0, rx = 0;
-	FILE *f;
-
-	snprintf(p, sizeof(p), "/sys/class/net/%.63s/statistics/tx_bytes", tap);
-	f = fopen(p, "r");
-	if (!f)
-		return -1;
-	if (fscanf(f, "%llu", &tx) != 1) {
-		fclose(f);
-		return -1;
-	}
-	fclose(f);
-
-	snprintf(p, sizeof(p), "/sys/class/net/%.63s/statistics/rx_bytes", tap);
-	f = fopen(p, "r");
-	if (!f)
-		return -1;
-	if (fscanf(f, "%llu", &rx) != 1) {
-		fclose(f);
-		return -1;
-	}
-	fclose(f);
-
-	*out_total = tx + rx;
-	return 0;
-}
 
 static struct intp_core_backend netp_ebpf_backend;
 
@@ -140,11 +106,12 @@ static int netp_ebpf_init(void)
 	ne.nic_speed_bps = netp_resolve_speed(speed_iface, &ne.assumed_speed);
 
 	if (ne.mode == NETP_EBPF_VM) {
-		ne.tap_ok = (tap_total_bytes(ne.tap, &ne.tap_prev) == 0);
-		if (!ne.tap_ok)
+		/* The base; there is nothing to compare it with yet. */
+		netp_sysfs_share(ne.tap, &ne.tap_prev, ne.nic_speed_bps);
+		if (ne.tap_prev.n == 0)
 			fprintf(stderr,
 				"warn: cannot read tap iface '%s' statistics "
-				"-- VM netp will read 0\n",
+				"-- VM netp is unavailable until it can\n",
 				ne.tap);
 	}
 
@@ -166,23 +133,12 @@ static int netp_ebpf_read(struct intp_core_sample *out, double interval_sec)
 	const char *note = NULL;
 
 	switch (ne.mode) {
-	case NETP_EBPF_VM: {
-		/* v3.3 main loop's tap path: delta over the interval,
-		 * host-NIC normalized; an unreadable tap reads 0. */
-		v = 0.0;
-		unsigned long long tap_cur = ne.tap_prev;
-
-		if (ne.tap_ok && tap_total_bytes(ne.tap, &tap_cur) == 0) {
-			unsigned long long d = (tap_cur >= ne.tap_prev)
-						       ? (tap_cur - ne.tap_prev)
-						       : 0;
-			v = intp_ebpf_safe_pct((double)d / interval_sec,
-					       (double)ne.nic_speed_bps);
-			ne.tap_prev = tap_cur;
-		}
+	case NETP_EBPF_VM:
+		v = netp_sysfs_share(ne.tap, &ne.tap_prev, ne.nic_speed_bps);
+		if (v < 0)
+			return -1;
 		note = "vm_tap";
 		break;
-	}
 	case NETP_EBPF_CG: {
 		/* Canonical per-cgroup bytes: cgroup_skb is attached
 		 * ONLY to the target cgroup, so agg_global.netp_* is
@@ -224,6 +180,7 @@ static void netp_ebpf_cleanup(void)
 		ne.valid = 0;
 		intp_ebpf_release();
 	}
+	netp_ifaces_free(&ne.tap_prev);
 	memset(&ne, 0, sizeof(ne));
 }
 

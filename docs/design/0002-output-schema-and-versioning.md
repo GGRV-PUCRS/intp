@@ -3,6 +3,7 @@
 - **Status:** Accepted
 - **Date:** 2026-05-08
 - **Deciders:** Lead maintainer
+- **As built:** the last section says where 0.11.0 differs
 - **Supersedes:** —
 - **Related:** [ARCHITECTURE.md](../ARCHITECTURE.md), [ADR-0004](0004-plugin-abi.md), [ADR-0007](0007-extension-domains-gpu-db-app.md)
 
@@ -77,15 +78,16 @@ not break `tsv-legacy-v1` to introduce it.
 
 Standard Prometheus text format. The seven core metrics live under
 `intp_<metric>_ratio` (gauges); plugin metrics under
-`intp_<plugin>_<metric>`. A `intp_info` gauge carries build/host
-metadata as labels.
+`intp_<plugin>_<metric>`. The `intp_build_info` gauge carries build and
+host metadata as labels.
 
 ### OpenTelemetry OTLP (`--format otlp`)
 
 Maps to OTel semantic conventions. Core metrics under
 `system.interference.*`; plugin metrics under
 `system.interference.<plugin>.*`. Resource attributes carry host
-identity. Both gRPC and HTTP transports supported.
+identity. The transport is HTTP with JSON
+([ADR-0011](0011-otlp-output-sink.md)).
 
 ### Schema discovery: `intp --print-schema`
 
@@ -144,11 +146,28 @@ catalogue.
 
 ## Implementation notes
 
-- The `# schema:` comment header in TSV (`tsv-v2`, post-1.0) and
-  Prometheus output is the same one-line schema descriptor in all
-  three text formats. Helpers in `src/output/schema_header.c`
-  produce it consistently.
-- Schema validation tests live in `tests/integration/schema/`. Every
-  output format is round-tripped through a validator on every PR.
-- The IADA / Meyer-CSV converter (`tools/convert-meyer.py`) consumes
-  `tsv-legacy-v1` exclusively.
+- `tsv-v2` is not written yet. JSONL carries the schema version in every
+  object, and Prometheus in the `intp_build_info` gauge.
+- Unit tests in `tests/unit/` pin the JSONL, TSV, Prometheus and OTLP
+  output.
+- The converter to IADA's CSV (`bench/convert-profiler-to-meyer.py` in
+  across-intp) consumes `tsv-legacy-v1` exclusively.
+
+## As built in 0.11.0
+
+- The `target` object of JSONL has `kind`, plus `pid` for a single process
+  and `cgroup` for a cgroup. Several processes and a VM give `kind` alone.
+  It has no `comm`.
+- A TSV column can be `100`, or `--` when the metric is unavailable
+  ([ADR-0010](0010-metric-semantic-models.md)).
+- Prometheus names a plugin metric `intp_<last part of its name>` plus the
+  suffix of its unit, so two plugins need different last parts. The host
+  is the `instance` label of every metric, except of `intp_build_info` with
+  `--format prometheus`, which has only the version and the schema.
+- OTLP sends the names of plugin metrics unchanged
+  ([ADR-0011](0011-otlp-output-sink.md)).
+- `--print-schema` writes a JSON description of the core and portable
+  metrics, with the selected backends. It is not a JSON Schema and does
+  not list the loaded plugins.
+- There is no Protobuf output: OTLP uses JSON, and the gRPC stream does
+  not exist ([ADR-0005](0005-streaming-subscriber-api.md)).

@@ -1,11 +1,11 @@
 /* SPDX-License-Identifier: MIT */
 /*
- * intp/schema.h — schema descriptors and JSON Schema dump helpers.
+ * intp/schema.h — schema descriptors of the metrics.
  *
  * Every metric — core or plugin-defined — declares a schema fragment
  * that records its name, unit, and description. The set of fragments
- * loaded into a libintp context is the *active schema*, retrievable
- * via intp_print_schema() (see intp.h).
+ * loaded into a libintp context is the *active schema*, read with
+ * intp_schema_size(), intp_schema_get() and intp_schema_find().
  *
  * Plugins use intp_metric_schema entries to declare the metrics they
  * publish; backends use them to describe the metrics they back.

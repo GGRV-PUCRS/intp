@@ -16,10 +16,7 @@ lives in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 ## Quick start
 
 ```bash
-# 1. Get the build deps (Debian/Ubuntu)
-sudo apt install -y meson ninja-build clang pkg-config \
-                    libbpf-dev bpftool linux-tools-generic \
-                    cppcheck shellcheck clang-format
+# 1. Get the build deps: see docs/BUILDING.md for your distribution
 
 # 2. Configure & build
 meson setup build
@@ -29,13 +26,13 @@ meson compile -C build
 meson test -C build
 
 # 4. Try the binary
-./build/intp --version
-./build/intp --help
-./build/intp --print-schema
+./build/src/cli/intp --version
+./build/src/cli/intp --help
+./build/src/cli/intp --print-schema
 ```
 
-For Fedora, Arch, Alpine, and Nix instructions, see
-[docs/BUILDING.md](docs/BUILDING.md).
+[docs/BUILDING.md](docs/BUILDING.md) lists the packages for Debian,
+Ubuntu, Fedora, Arch, Alpine and Nix.
 
 ---
 
@@ -95,7 +92,8 @@ asking up front.
 
 ## Tests
 
-Three tiers, all run by `meson test`:
+Three tiers, run by `meson test` (the third one only in a build configured
+with `-Dwith_examples=true`):
 
 - **Unit** (`tests/unit/`) — one test per backend; fixture-driven from
   canned `/proc`/`/sys` trees in `tests/fixtures/`. Fast, hermetic, no
@@ -103,14 +101,15 @@ Three tiers, all run by `meson test`:
 - **Integration** (`tests/integration/`) — end-to-end CLI runs against
   fixture trees. Verifies the output schema and exit codes.
 - **Plugin ABI** (`tests/plugin-abi/`) — loads the
-  `examples/plugin-hello-world/` plugin and asserts it registers,
-  publishes a sample, and appears in `intp --print-schema`. Every
-  ABI-touching PR runs `abidiff` against the previous tag.
+  `examples/plugin-hello-world/` plugin and checks its descriptor and
+  its self-test. Every ABI-touching PR runs `abidiff` against the
+  previous tag.
 
 Live-kernel tests (eBPF load, real `perf_event_open`, real `resctrl`)
-live in `tests/integration/live/` and are gated behind
+live in `tests/regression/` and are gated behind
 `meson test --suite live` because they need root and a recent kernel.
-CI runs them only on the eBPF-enabled job rows.
+CI does not run them; the release gate does
+(`tests/regression/run-remote-gate.sh`).
 
 A pull request that changes only documentation, images or repository
 metadata (`*.md`, `docs/` except the man page, `LICENSE`,
@@ -160,9 +159,8 @@ open a public issue for kernel-adjacent vulnerabilities.
 ## Plugin authors
 
 Writing an out-of-tree plugin? Read [docs/PLUGINS.md](docs/PLUGINS.md)
-first. The plugin ABI is versioned and (post-1.0) stable. The
-`tools/intp-plugin-skel/` scaffolder generates a buildable starter
-project.
+first. The plugin ABI is versioned and (post-1.0) stable.
+`examples/plugin-hello-world/` is a buildable starting point.
 
 We welcome plugins under any OSI-approved license. Plugins do **not**
 need to live in this repository — that's the point of the ABI. If you

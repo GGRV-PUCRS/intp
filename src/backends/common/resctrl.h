@@ -31,8 +31,9 @@ int resctrl_ensure_mounted(void);
  * Idempotent: returns 0 if it already exists. */
 int resctrl_create_mongroup(const char *name);
 
-/* Append PIDs to <group>/tasks. Returns 0 if at least one PID was
- * accepted (kernel rejects exited PIDs with ESRCH). */
+/* Append PIDs, with their threads and descendants, to <group>/tasks. Returns
+ * 0, or -1 when they all ended or when the kernel refuses one that is there
+ * (a thread of another control group, or of another user). */
 int resctrl_assign_pids(const char *name, const pid_t *pids, size_t n_pids);
 
 /* Sum a counter file (e.g. "llc_occupancy", "mbm_total_bytes",
@@ -63,12 +64,13 @@ int resctrl_enumerate_domains(const char *group_name, const char *filename,
 			      char paths[][RESCTRL_PATH_MAX], int max_domains);
 long resctrl_sum_paths(char paths[][RESCTRL_PATH_MAX], int n_paths);
 
-/* Write to the mon_group <name> every TID of the <cgroup_path> subtree
- * (cgroup.threads, recursive) that the group does not hold yet. Picks up
- * tasks that joined the cgroup after init (an exec into a container, a
- * cgroup migration) that RMID fork-inheritance alone would miss. Runs on
- * every call; <sample_idx> is unused. No-op when cgroup_path is NULL or
- * <name> is the root group. Returns 0, or -1 when out of memory. */
+/* Make the mon_group <name> hold the TIDs of the <cgroup_path> subtree
+ * (cgroup.threads, recursive) and no others. Picks up tasks that joined the
+ * cgroup after init (an exec into a container, a cgroup migration) that RMID
+ * fork-inheritance alone would miss, and gives back those that left it. Runs
+ * on every call; <sample_idx> is unused. No-op when cgroup_path is NULL or
+ * <name> is the root group. Returns 0, or -1 when a thread of the cgroup is
+ * not in the group: one of another control group cannot join it. */
 int resctrl_rescan_cgroup(const char *name, const char *cgroup_path,
 			  int sample_idx);
 
@@ -84,17 +86,19 @@ int resctrl_rescan_cgroup(const char *name, const char *cgroup_path,
  * when the last releases.
  *
  *   acquire()  writes the group name to <out> and returns 0, or -1 if
- *              over the RMID budget / the group can't be created. With
+ *              over the RMID budget / the group can't be created / a
+ *              thread of the target cannot join it. With
  *              no pids and no cgroup it yields the root group (no RMID
  *              cost). Backends pass their target's pids/cgroup so this
  *              module stays decoupled from the core target type.
- *   rescan()   re-syncs a cgroup target's live members every sample;
- *              no-op for pid/system targets.
+ *   rescan()   re-syncs a cgroup target's live members every sample, and
+ *              returns -1 when one is left out; no-op for pid/system
+ *              targets.
  *   release()  drops the refcount; removes the group at zero. */
 int resctrl_target_group_acquire(const pid_t *pids, size_t n_pids,
 				 const char *cgroup_path, char *out,
 				 size_t out_sz);
-void resctrl_target_group_rescan(const char *cgroup_path);
+int resctrl_target_group_rescan(const char *cgroup_path);
 void resctrl_target_group_release(void);
 
 #endif /* INTP_RESCTRL_H */

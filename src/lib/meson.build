@@ -5,7 +5,7 @@ libintp_sources = files(
 )
 
 # Conditional link deps: libbpf for the eBPF runtime probe, libmicrohttpd
-# for the Prometheus exposition server. Both populate libintp1's runtime
+# for the Prometheus exposition server. Both populate libintp0's runtime
 # Depends automatically via dh_shlibdeps when the corresponding option
 # is enabled.
 libintp_deps = []

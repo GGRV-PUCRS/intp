@@ -3,6 +3,7 @@
 - **Status:** Accepted; pin superseded by [ADR-0019](0019-guest-llc-readings.md) (across-intp `v0.2.6`)
 - **Date:** 2026-12-14
 - **Deciders:** Lead maintainer
+- **As built:** the last section says where 0.11.0 differs
 - **Supersedes:** [ADR-0017](0017-resync-across-intp-v0.2.3.md) as the current pin (its audit stays the baseline for the v0.2.3 sync)
 - **Amends:** ADR-0017 §4: the divergences intp 0.10.0 opened, to be ported, are closed at this pin, and so is the `llcocc` denominator
 - **Related:** [SYNC.md](../../SYNC.md), across-intp `DECISIONS.md` D26, D27 and D28, `docs/DECISIONS-container.md` C42 to C45
@@ -91,3 +92,13 @@ documented in METRICS.md, the man page's CAVEATS and SYNC.md.
 - Validation: the release gate (`run-remote-gate.sh`) on the 2x Xeon
   Silver 4514Y host runs on the head of the 0.10.0 release branch that
   carries this ADR.
+
+## As built in 0.11.0
+
+- intp divides `llcocc` by the sum of every last-level cache, not by the L3
+  of CPU 0 times the sockets, and counts the sockets from
+  `/sys/devices/system/cpu`. v2.1 and v3.3 keep the rule above, which gives
+  the same value on hosts with one L3 per socket whose sockets
+  `/proc/cpuinfo` shows in its first 16 KiB (SYNC.md).
+- The resctrl rescan of a cgroup target also gives back to the default group
+  the threads that left the cgroup.

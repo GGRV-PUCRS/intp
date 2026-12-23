@@ -18,7 +18,7 @@ research-repo checkout.
 
 | What | How | Needs |
 |------|-----|-------|
-| eBPF live suite (load-attach + ctxsw amplification gate ≤ 1.10, ADR-0020) | `meson test -C build --setup= --suite live` | root, BTF, stress-ng; `INTP_AMPL_SECONDS` shortens the 90 s windows, `SWITCH_FREQ=0` drops the switch pair |
+| Live suite (load-attach, threads of a process target, ctxsw amplification gate ≤ 1.10, ADR-0020) | `meson test -C build --setup= --suite live` | root, BTF, stress-ng; `INTP_AMPL_SECONDS` shortens the 90 s windows, `SWITCH_FREQ=0` drops the switch pair |
 | Self-parity: default engine vs `--engine=stable` (and `--engine=ebpf` as root) of the same binary | `tests/regression/xval.sh --self ./build/src/cli/intp` | stress-ng; `INTP_XVAL_SECONDS`, `INTP_XVAL_TOL` (15 pp) |
 | Per-cgroup attribution validation | `sudo tests/regression/validate-attribution.sh ./build/src/cli/intp` | root + cgroup v2 (SKIPs 77 otherwise) |
 | Host capability matrix | `tests/regression/preflight.sh` | nothing (exit 0 all-present / 2 missing) |

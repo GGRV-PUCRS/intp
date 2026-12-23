@@ -219,18 +219,14 @@ static struct {
 
 static unsigned long sum_io_ticks(const char *target)
 {
-	struct diskstats_entry entries[64];
-	int n = procutil_read_diskstats(entries, 64);
-
-	if (n <= 0)
-		return 0;
-
+	struct diskstats_entry *entries;
+	int n = procutil_read_all_diskstats(&entries);
 	unsigned long sum = 0;
 
 	for (int i = 0; i < n; i++) {
 		if (target[0]) {
 			if (strcmp(entries[i].name, target) == 0)
-				return entries[i].io_ticks;
+				sum = entries[i].io_ticks;
 			continue;
 		}
 		if (is_virtual(entries[i].name) ||
@@ -238,6 +234,7 @@ static unsigned long sum_io_ticks(const char *target)
 			continue;
 		sum += entries[i].io_ticks;
 	}
+	free(entries);
 	return sum;
 }
 
@@ -311,7 +308,8 @@ static int sysfs_probe(void)
 
 	char p[128];
 
-	snprintf(p, sizeof(p), "/sys/block/%s/stat", dev);
+	if (detect_disk_path(p, sizeof(p), dev, "stat") < 0)
+		return -1;
 
 	FILE *f = fopen(p, "r");
 
@@ -346,7 +344,8 @@ static int sysfs_init(void)
 	else if (detect_default_disk(dev, sizeof(dev)) != 0)
 		return -1;
 
-	snprintf(sb.path, sizeof(sb.path), "/sys/block/%s/stat", dev);
+	if (detect_disk_path(sb.path, sizeof(sb.path), dev, "stat") < 0)
+		return -1;
 	sb.prev_io_ticks = read_sysfs_io_ticks(sb.path);
 	sb.valid = 1;
 	return 0;

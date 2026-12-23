@@ -78,7 +78,7 @@ specific blind spot:
   still saturate the memory bus.
 - **llcmr** — LLC miss ratio. The probability that a given memory
   reference paid the full DRAM round-trip.
-- **llcocc** — LLC occupancy in bytes. *Who is sitting in the cache
+- **llcocc** — Share of the LLC in use. *Who is sitting in the cache
   right now*, measured directly via Intel RDT (or the equivalent on
   other vendors as support matures).
 - **cpu** — Plain CPU utilization, used as the baseline against which
