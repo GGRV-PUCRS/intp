@@ -107,6 +107,19 @@ test('backends/procutil-parsers',
      suite: 'unit',
 )
 
+test_unit_netp_ifaces = executable(
+        'test-unit-netp-ifaces',
+        'test_netp_ifaces.c',
+        include_directories: [test_common_inc],
+        dependencies: intp_internal_dep,
+        install: false,
+)
+
+test('backends/netp-interfaces',
+     test_unit_netp_ifaces,
+     suite: 'unit',
+)
+
 test_unit_detect = executable(
         'test-unit-detect',
         'test_detect.c',

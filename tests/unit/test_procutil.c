@@ -207,6 +207,38 @@ static void test_cgroup_procs_recursion(void)
 	}
 	INTP_EXPECT(got1001 && got1003 && got1004);
 
+	/* However many there are. */
+	char many[5001];
+	pid_t *all;
+
+	for (int i = 0; i < 1000; i++)
+		snprintf(many + (size_t)i * 5, 6, "%d\n", 2000 + i);
+	write_procs(leaf, many);
+	rec = procutil_read_all_cgroup_procs(top, &all);
+	INTP_EXPECT_EQ(rec, 1002);
+	free(all);
+
+	/* A subtree that cannot be read is not left out without a word: here
+	 * its path is too long. */
+	char deep[700];
+	size_t at[3], len = strlen(top);
+
+	memcpy(deep, top, len + 1);
+	for (int i = 0; i < 3; i++) {
+		at[i] = len;
+		memset(deep + len, 'd', 201);
+		deep[len] = '/';
+		len += 201;
+		deep[len] = '\0';
+		INTP_EXPECT(mkdir(deep, 0755) == 0);
+	}
+	INTP_EXPECT_EQ(procutil_read_all_cgroup_procs(top, &all), -1);
+	INTP_EXPECT_EQ(procutil_read_cgroup_procs_rec(top, pids, 16), 16);
+	for (int i = 2; i >= 0; i--) {
+		rmdir(deep);
+		deep[at[i]] = '\0';
+	}
+
 	char rmpath[160];
 
 	snprintf(rmpath, sizeof(rmpath), "%s/cgroup.procs", sub);
