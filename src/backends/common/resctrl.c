@@ -562,6 +562,8 @@ static int lock_groups(void)
 	while ((fd = lock_dir(RESCTRL_ROOT, LOCK_EX)) < 0 &&
 	       errno == EWOULDBLOCK && ++tries < 50)
 		nanosleep(&ms, NULL);
+	if (fd < 0 && errno == EWOULDBLOCK)
+		errno = EBUSY;
 	return fd;
 }
 
@@ -963,9 +965,9 @@ static int moved_processes(const struct pid_list *in, struct pid_list *procs)
  * cgroup, no others, and move those that are in the wrong place. For a process
  * target it looks for the threads of `procs`, and of what these started; none
  * means those that somebody has moved, whose processes it adds there. Returns
- * how many threads joined, or -1 with errno when one that is there cannot, and
- * adds them and those that went back to *changed. *moved: whether one that
- * joined was in the groups the last time. */
+ * whether to look again, or -1 with errno when a thread that is there cannot
+ * join, and adds those that joined and those that went back to *changed.
+ * *moved: whether one that joined was in the groups the last time. */
 static int sync_once(struct pid_list *procs, int *changed, bool *moved)
 {
 	struct pid_list in = {0};
@@ -1002,6 +1004,13 @@ static int sync_once(struct pid_list *procs, int *changed, bool *moved)
 	rc = left > 0 || g_tgt.ctrl.n == 0 ? enrol(want, left) : 0;
 	*moved |= rc > 0 && n_new < left;
 	*changed += back + (rc > 0 ? rc : 0);
+	/* A thread can start others before it joins, and these are not in the
+	 * groups. One that went back may have been about to enter the cgroup:
+	 * a new thread is in its group first. And one of the cgroup that has
+	 * started and ended since the last time may have been in no group,
+	 * and may have left others. */
+	rc = rc < 0 ? -1
+		    : rc > 0 || back > 0 || (g_tgt.cgroup_path && n_new > 0);
 	free(g_tgt.last.v);
 	g_tgt.last = in;
 	g_tgt.last_at = ticks_since_boot();
@@ -1020,11 +1029,14 @@ out:
  * cgroup from outside (an exec into a container, a shell that writes
  * cgroup.procs) does not, and mbm_total_bytes and llc_occupancy miss it until
  * it is written. Writes only the TIDs that changed. Returns how many these
- * were, or -1 with errno, and with no group if they never had all of them. */
+ * were, or -1 with errno: EAGAIN when it cannot tell whether they have all of
+ * them. What they have stays in them: a new group each time would use up the
+ * RMIDs. But one that waits for another intp to end leaves the threads to it,
+ * since they can be of its target, too. */
 static int sync_groups(void)
 {
 	struct pid_list procs = {0}, none = {0};
-	int joined = 0, changed = 0, tries = 0;
+	int again = 0, changed = 0, tries = 0;
 	bool moved = false;
 	static bool told;
 
@@ -1032,28 +1044,22 @@ static int sync_groups(void)
 	/* A process target is looked for by its ID once. While it waits for a
 	 * group, that is what it had then and has started since. */
 	if (!g_tgt.started && !g_tgt.cgroup_path)
-		joined = g_tgt.last.n == 0 ? pid_list_append(&procs, g_tgt.pids,
-							     g_tgt.n_pids)
-					   : moved_processes(&none, &procs);
-	/* A thread can start others before it is in a group, and these are not
-	 * in one: until there is none left. */
-	if (joined == 0)
+		again = g_tgt.last.n == 0 ? pid_list_append(&procs, g_tgt.pids,
+							    g_tgt.n_pids)
+					  : moved_processes(&none, &procs);
+	if (again == 0)
 		do
-			joined = sync_once(&procs, &changed, &moved);
-		while (joined > 0 && ++tries < SYNC_TRIES);
+			again = sync_once(&procs, &changed, &moved);
+		while (again > 0 && ++tries < SYNC_TRIES);
 	free(procs.v);
-	if (joined > 0 && !g_tgt.cgroup_path) {
+	if (again > 0)
 		errno = EAGAIN;
-		joined = -1;
+	if (again != 0 && *g_tgt.holder && !g_tgt.started) {
+		remove_groups();
+		errno = EBUSY;
 	}
-	if (joined < 0) {
-		int err = errno;
-
-		if (!g_tgt.started)
-			remove_groups();
-		errno = err;
+	if (again != 0)
 		return -1;
-	}
 	if (moved && g_tgt.started && !told) {
 		fprintf(stderr,
 			"intp: a thread of the target was taken out of its "
@@ -1065,28 +1071,31 @@ static int sync_groups(void)
 	return changed;
 }
 
-/* Say once why resctrl does not count the target. */
+/* Say why resctrl does not count the target, each reason once. */
 static void tell(int err)
 {
-	static bool told, told_held;
+	enum { HELD, TOO_FAST, REFUSED, N_REASONS };
+	static bool told[N_REASONS];
+	int why = *g_tgt.holder ? HELD : err == EAGAIN ? TOO_FAST : REFUSED;
 
-	if (*g_tgt.holder && !told_held)
+	if (told[why])
+		return;
+	told[why] = true;
+	if (why == HELD)
 		fprintf(stderr,
 			"intp: another intp measures a thread of the target "
 			"(resctrl monitoring group %s); mbw and llcocc have no "
 			"value as long as it does\n",
 			g_tgt.holder);
-	else if (!*g_tgt.holder && !told)
+	else
 		fprintf(stderr,
 			"intp: the threads of the target cannot be kept in a "
 			"resctrl monitoring group (%s); mbw and llcocc %s\n",
-			strerror(err),
+			why == TOO_FAST ? "they start and end faster than intp "
+					  "can look"
+					: strerror(err),
 			g_tgt.left_out ? "have no value until they can"
 				       : "do not use resctrl");
-	if (*g_tgt.holder)
-		told_held = true;
-	else
-		told = true;
 }
 
 /* Several intps can have the same PID, each in a container of its own. */

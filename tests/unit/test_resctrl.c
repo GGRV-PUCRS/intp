@@ -34,13 +34,19 @@
 
 /* ---- the kernel --------------------------------------------------------- */
 
-#define MAX_CACHES 40
+#define MAX_CACHES	  40
+#define FIRST_SHORT_LIVED 1000000
 
 static struct {
 	int caches;
 	const char *count[MAX_CACHES]; /* of a new group, in each cache */
 	const char *tasks; /* what the tasks of a new group are a link to */
 	int lock;	   /* a descriptor that is closed once someone waits */
+	int short_lived;   /* so many times the cgroup has a new thread, which
+			    * ends before it can join a group */
+	const char *threads; /* of the cgroup after that */
+	const char *ended;   /* another thread that can join none */
+	const char *busy;    /* a control group that gets no other group yet */
 } fake;
 
 static bool is_group(const char *path)
@@ -57,8 +63,14 @@ static bool is_group(const char *path)
 int mkdir(const char *path, mode_t mode)
 {
 	static const char *const events[] = {MBM, OCCUPANCY};
-	int rc = mkdirat(AT_FDCWD, path, mode);
 	char group[256], p[256], link[256];
+
+	if (fake.busy && is_group(path) && strstr(path, fake.busy)) {
+		errno = EBUSY;
+		return -1;
+	}
+
+	int rc = mkdirat(AT_FDCWD, path, mode);
 
 	if (rc != 0 || !is_group(path))
 		return rc;
@@ -118,6 +130,12 @@ static void remove_id(const char *tasks, const char *id)
 	fclose(f);
 }
 
+#ifdef __GLIBC__
+#define WRITE_FAILS 0
+#else
+#define WRITE_FAILS -1 /* musl takes 0 for a short write, and no error */
+#endif
+
 static ssize_t write_tasks(void *path, const char *buf, size_t size)
 {
 	static const char *const tasks[] = {
@@ -128,6 +146,11 @@ static ssize_t write_tasks(void *path, const char *buf, size_t size)
 	char id[16];
 
 	snprintf(id, sizeof(id), "%.*s", (int)size, buf);
+	if (atoi(id) / FIRST_SHORT_LIVED == 1 ||
+	    (fake.ended && strcmp(id, fake.ended) == 0)) {
+		errno = ESRCH;
+		return WRITE_FAILS;
+	}
 	for (int i = 0; i < 2; i++)
 		glob(in_root(tasks[i]), i ? GLOB_APPEND : 0, NULL, &g);
 	for (size_t i = 0; i < g.gl_pathc; i++)
@@ -168,10 +191,24 @@ static void put_next(const char *path, FILE *now)
 	INTP_EXPECT(unlink(next) == 0);
 }
 
+static void put_threads(void)
+{
+	if (fake.short_lived > 0) {
+		put(CGROUP_THREADS, "100\n102\n%d\n",
+		    FIRST_SHORT_LIVED + fake.short_lived--);
+	} else {
+		put(CGROUP_THREADS, "%s", fake.threads);
+		fake.threads = NULL;
+	}
+}
+
 FILE *fopen(const char *path, const char *mode)
 {
 	const cookie_io_functions_t tasks = {.write = write_tasks,
 					     .close = close_tasks};
+
+	if (fake.threads && *mode == 'r' && strstr(path, CGROUP_THREADS))
+		put_threads();
 
 	if (strcmp(path, "/proc/cpuinfo") == 0)
 		path = in_root(path); /* detect.c does not know of the root */
@@ -495,14 +532,15 @@ static void put_state(int tid, char state, unsigned int flags)
 static void test_newborn(void)
 {
 	const struct intp_core_backend *b = backend("mbw", "resctrl_mbm");
-	char tasks[256];
+	char group[128], tasks[256];
 
 	put_resctrl(1);
 	put_state(105, 'S', 0x400040);
 	put_state(106, 'Z', 0x40004c);
 	put_state(107, 'R', 0x400044); /* it ends, and is no zombie yet */
 	INTP_EXPECT_EQ(b->init(), 0);
-	snprintf(tasks, sizeof(tasks), "%s", in_root(in_group(".", "tasks")));
+	snprintf(group, sizeof(group), "%s", in_group(".", "tasks"));
+	snprintf(tasks, sizeof(tasks), "%s", in_root(group));
 	INTP_EXPECT(unlink(tasks) == 0 && mkfifo(tasks, 0644) == 0);
 
 	pid_t kernel = fork();
@@ -510,7 +548,12 @@ static void test_newborn(void)
 	if (kernel == 0) {
 		FILE *f = fopen(tasks, "w");
 
-		put(CGROUP_THREADS, "100\n102\n");
+		put(CGROUP_THREADS, "100\n102\n102\n");
+		/* 105 was about to enter the cgroup. intp sees that when it
+		 * looks again. */
+		put(CGROUP_THREADS ".next", "100\n102\n105\n");
+		(void)unlink(tasks);
+		put(group, "100\n102\n106\n");
 		if (f) {
 			fputs("100\n102\n106\n107\n105\n", f);
 			fclose(f);
@@ -522,13 +565,68 @@ static void test_newborn(void)
 		EXPECT_SAMPLE(b, 1, REBASED);
 		waitpid(kernel, NULL, 0);
 		INTP_EXPECT_STREQ(content("/sys/fs/resctrl/tasks"), "105\n");
+		INTP_EXPECT_STREQ(content(group), "100\n102\n106\n105\n");
 	}
-	INTP_EXPECT(unlink(tasks) == 0);
-	put(in_group(".", "tasks"), "100\n102\n106\n");
 	put_l3(".", 0, MBM, "30");
 	EXPECT_SAMPLE(b, 1, 3);
 	b->cleanup();
 	remove_tree(in_root("/proc"));
+	take_resctrl();
+}
+
+/* A new thread of the cgroup that ends before it can join a group may have
+ * been in none, and may have started others that are in none either. intp
+ * looks until it has seen where all of them are, ten times at most. */
+static void test_short_lived(void)
+{
+	const struct intp_core_backend *b = backend("mbw", "resctrl_mbm");
+
+	put_resctrl(1);
+	put(CGROUP_THREADS, "100\n102\n");
+	INTP_EXPECT_EQ(b->init(), 0);
+	put_l3(".", 0, MBM, "10");
+	fake.short_lived = 9;
+	fake.threads = "100\n102\n";
+	listen_to_intp();
+	EXPECT_SAMPLE(b, 1, 1);
+	INTP_EXPECT_STREQ(heard(), "");
+
+	for (int i = 0; i < 2; i++) {
+		put_l3(".", 0, MBM, i ? "40" : "20");
+		fake.short_lived = 10;
+		fake.threads = "100\n102\n";
+		listen_to_intp();
+		EXPECT_SAMPLE(b, 1, REBASED);
+		INTP_EXPECT_EQ(strstr(heard(), "start and end faster") != NULL,
+			       i == 0);
+		EXPECT_SAMPLE(b, 1, REBASED);
+		put_l3(".", 0, MBM, i ? "60" : "30");
+		EXPECT_SAMPLE(b, 1, i ? 2 : 1);
+	}
+
+	/* It has left one. */
+	fake.short_lived = 1;
+	fake.threads = "100\n102\n103\n";
+	listen_to_intp();
+	EXPECT_SAMPLE(b, 1, REBASED);
+	INTP_EXPECT_STREQ(heard(), "");
+	INTP_EXPECT_STREQ(content(in_group(".", "tasks")), "100\n102\n103\n");
+
+	/* One that was in the group, as had to be what it started. */
+	put(in_group(".", "tasks"), "100\n102\n");
+	fake.ended = "103\n";
+	put_l3(".", 0, MBM, "80");
+	EXPECT_SAMPLE(b, 1, 2);
+
+	/* One that left the cgroup. */
+	fake.ended = NULL;
+	put(CGROUP_THREADS, "100\n102\n");
+	put(in_group(".", "tasks"), "100\n102\n104\n");
+	EXPECT_SAMPLE(b, 1, REBASED);
+	INTP_EXPECT_STREQ(content("/sys/fs/resctrl/tasks"), "104\n");
+	INTP_EXPECT_STREQ(content(in_group(".", "tasks")), "100\n102\n");
+	EXPECT_SAMPLE(b, 1, 0);
+	b->cleanup();
 	take_resctrl();
 }
 
@@ -866,18 +964,17 @@ static void test_births(void)
 		    strstr(tasks, "102\n"));
 	b->cleanup();
 
-	/* It takes long to end. Until then there is no group. */
+	/* It takes long to end. No sample has a value before that. */
 	put(fake.tasks, "%s", "");
 	for (int i = 1; i < 50; i++) {
 		put_thread(PID + i, PID + i, 5);
 		put_thread(PID + i, PID + i + 1, 5);
 	}
 	INTP_EXPECT_EQ(b->init(), 0);
-	INTP_EXPECT(!is_there(in_group(".", "")));
-	EXPECT_SAMPLE(b, 1, REBASED);
-	INTP_EXPECT(!is_there(in_group(".", "")));
-	for (int i = 0; i < 5 && !is_there(in_group(".", "")); i++)
+	for (int i = 0; i < 5; i++) {
+		INTP_EXPECT(is_there(in_group(".", "")));
 		EXPECT_SAMPLE(b, 1, REBASED);
+	}
 	EXPECT_SAMPLE(b, 1, 0);
 	INTP_EXPECT_EQ(strlen(content(fake.tasks)), 255);
 	b->cleanup();
@@ -902,6 +999,21 @@ static void test_no_group(void)
 	INTP_EXPECT(!is_there(in_group("web", "")));
 	put("/sys/fs/resctrl/info/L3_MON/num_rmids", "64\n");
 
+	/* The kernel still counts what former groups have in the cache, and
+	 * has no RMID for the second of the two. */
+	fake.busy = "/web/";
+	INTP_EXPECT_EQ(b->init(), 0);
+	EXPECT_SAMPLE(b, 1, REBASED);
+	INTP_EXPECT_STREQ(content(in_group(".", "tasks")), "100\n");
+	fake.busy = NULL;
+	EXPECT_SAMPLE(b, 1, REBASED);
+	INTP_EXPECT_STREQ(content(in_group("web", "tasks")), "101\n");
+	put_l3(".", 0, MBM, "10");
+	put_l3("web", 0, MBM, "20");
+	EXPECT_SAMPLE(b, 1, 3);
+	b->cleanup();
+	INTP_EXPECT(!is_there(in_group(".", "")));
+
 	/* A thread of another PID namespace has no ID to write, and 0 would
 	 * be intp itself. */
 	put(CGROUP_THREADS, "100\n0\n");
@@ -911,8 +1023,10 @@ static void test_no_group(void)
 	/* Another program looks at the groups, or makes one. */
 	int lock = lock_dir("/sys/fs/resctrl");
 
+	listen_to_intp();
 	INTP_EXPECT_EQ(b->init(), 0);
 	EXPECT_SAMPLE(b, 1, REBASED);
+	INTP_EXPECT_STREQ(heard(), ""); /* it said once that it cannot */
 	INTP_EXPECT(!is_there(in_group(".", "")));
 	close(lock);
 	EXPECT_SAMPLE(b, 1, REBASED);
@@ -1206,6 +1320,21 @@ static void test_other_intp(void)
 	close(lock);
 	remove_tree(in_root("/sys/fs/resctrl/web"));
 
+	/* It gets a thread before this one has all of them. This one gives
+	 * back what it has, since the other one can want that, too. */
+	put_control_group("web", "7\n");
+	put(CGROUP_THREADS, "100\n7\n");
+	fake.busy = "/web/";
+	INTP_EXPECT_EQ(b->init(), 0);
+	INTP_EXPECT_STREQ(content(in_group(".", "tasks")), "100\n");
+	fake.busy = NULL;
+	lock = put_other(OTHER_WEB, "7\n");
+	EXPECT_SAMPLE(b, 1, REBASED);
+	INTP_EXPECT(!is_there(in_group(".", "")));
+	b->cleanup();
+	close(lock);
+	remove_tree(in_root("/sys/fs/resctrl/web"));
+
 	/* It runs, but measures something else. */
 	put(CGROUP_THREADS, "100\n");
 	put(OLD "/tasks", "8\n");
@@ -1295,8 +1424,9 @@ int main(void)
 	test_host_parts();
 	test_host_part_without_counter();
 	test_control_groups();
-	test_births();
 	test_no_group();
+	test_short_lived();
+	test_births();
 	test_stale();
 	test_thread_moved();
 	test_process_moved();
