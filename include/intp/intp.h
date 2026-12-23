@@ -68,15 +68,17 @@ const char *intp_version_string(void);
  * enum intp_target_kind — what to profile.
  *
  * INTP_TARGET_SYSTEM	 - the whole host (no PID/cgroup attachment).
- * INTP_TARGET_PID	 - a single process. Use intp_target_set_pid().
- * INTP_TARGET_CGROUP	 - a cgroup-v2 path.
+ * INTP_TARGET_PID	 - a single process, all its threads. Set
+ *			   target.pid.
+ * INTP_TARGET_CGROUP	 - a cgroup-v2 path. Set target.cgroup_path.
  * INTP_TARGET_VM	 - a KVM/QEMU virtual machine. EXPERIMENTAL
  *			   (ADR-0008): requires opts.experimental;
  *			   intp_open() returns -EPERM otherwise. Set
  *			   tap_iface to the host-side tap/vnet interface
  *			   (drives netp); optionally set cgroup_path in
  *			   the union to the VM's qemu scope so the other
- *			   six metrics attribute to the VM's cgroup.
+ *			   metrics, except nets, attribute to the VM's
+ *			   cgroup.
  */
 enum intp_target_kind {
 	INTP_TARGET_SYSTEM = 0,
@@ -93,7 +95,7 @@ struct intp_target {
 	};
 	/** Host-side tap/vnet interface for INTP_TARGET_VM netp; used
 	 *  together with cgroup_path (in the union above) for the other
-	 *  six metrics. NULL for non-VM targets. Layout-append-only. */
+	 *  metrics. NULL for non-VM targets. Layout-append-only. */
 	const char *tap_iface;
 };
 
@@ -148,7 +150,18 @@ struct intp_ctx;
  * available for each metric. The result is recorded and visible via
  * intp_print_schema().
  *
- * Returns 0 on success; a negative errno-style code on failure.
+ * The cache counters take file descriptors until intp_close(): two for
+ * each thread of a process target, or of a cgroup read without root, and
+ * up to four for each CPU otherwise. When the process runs out of them,
+ * llcmr is unavailable. The library does not change RLIMIT_NOFILE. intp(1)
+ * raises the soft limit first, and a program that profiles processes with
+ * hundreds of threads, or runs on hundreds of CPUs, should too.
+ *
+ * Returns 0 on success; a negative errno-style code on failure, among
+ * them -ESRCH, -ENOENT and -ENODEV when the process, the cgroup or the
+ * tap interface of the target does not exist, -EACCES when /proc hides the
+ * process from the user, and -EBUSY when the program already has a context
+ * open.
  */
 int intp_open(const struct intp_options *opts, struct intp_ctx **out);
 
@@ -204,11 +217,11 @@ int intp_subscribe(struct intp_ctx *ctx, intp_sample_callback cb, void *user);
 /* ------------------------------------------------------------------------ */
 
 /**
- * intp_print_schema — write the active schema as JSON Schema to fd.
+ * intp_print_schema — write a JSON description of the metrics to fd.
  *
- * Includes the resolved backend selection per metric, the loaded
- * plugins, and the metric catalogue. Suitable for downstream code
- * generation and for human inspection.
+ * Includes the unit and the selected backend of each core metric and, when
+ * they are on, of each portable metric. It is not a JSON Schema and does
+ * not list the metrics of plugins.
  *
  * Returns 0 on success, negative errno on failure.
  */

@@ -138,9 +138,9 @@ static int resolve_target(struct intp_ctx *ctx, const struct intp_options *opts)
 		break;
 	case INTP_TARGET_VM:
 		/* VM netp comes from the host-side tap iface; the other
-		 * six metrics are scoped by the VM's qemu-scope cgroup
-		 * when cgroup_path is set in the union alongside (ported
-		 * v2.1 --target-vm semantics). */
+		 * metrics, except nets, are scoped by the VM's qemu-scope
+		 * cgroup when cgroup_path is set in the union alongside
+		 * (ported v2.1 --target-vm semantics). */
 		if (!opts->target.tap_iface || !opts->target.tap_iface[0])
 			return -EINVAL;
 		/* Its name in sysfs: an alternative name is valid too. musl

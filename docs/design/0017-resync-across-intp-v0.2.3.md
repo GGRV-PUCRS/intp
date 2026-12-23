@@ -3,6 +3,7 @@
 - **Status:** Accepted
 - **Date:** 2026-12-12
 - **Deciders:** Lead maintainer
+- **As built:** the last section says where 0.11.0 differs
 - **Supersedes:** [ADR-0014](0014-resync-v0.2.2-cpu-norm.md) as the current pin (its audit stays the baseline for the v0.2.2 sync), and the rule of [ADR-0012](0012-resync-across-intp.md) §6 that fixes found in intp stay in intp
 - **Amends:** [ADR-0015](0015-ebpf-blk-request-owner.md) and [ADR-0016](0016-imc-cas-encoding-from-sysfs.md): across-intp now carries both rules, so neither is a divergence at this pin
 - **Amended by:** [ADR-0018](0018-resync-across-intp-v0.2.4.md) (across-intp v0.2.4 ported the §4 changes opened by intp 0.10.0 and corrected the v3.3 `llcocc` denominator; they are no longer divergences)
@@ -177,3 +178,11 @@ remain possible and are recorded in SYNC.md.
   `-Dwerror=true`): the unit and integration suites pass, including the
   new CPU-list cases. The release gate (`run-remote-gate.sh`) on the
   2x Xeon Silver 4514Y host has not been run for this commit yet.
+
+## As built in 0.11.0
+
+- `llcocc` divides by the sum of every last-level cache that `/sys` shows,
+  so parts with several L3 instances per socket are no longer understated.
+  This is tested on simulated `/sys` trees, not on such hardware.
+- The sockets are counted from `/sys/devices/system/cpu`. across-intp still
+  counts them from `/proc/cpuinfo` (SYNC.md).

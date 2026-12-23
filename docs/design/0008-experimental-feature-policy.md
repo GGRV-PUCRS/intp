@@ -3,6 +3,7 @@
 - **Status:** Accepted
 - **Date:** 2026-06-10
 - **Deciders:** Lead maintainer
+- **As built:** the last section says where 0.11.0 differs
 - **Related:** [ADR-0002](0002-output-schema-and-versioning.md), [ADR-0009](0009-portable-metrics-plugin.md), across-intp `docs/DECISIONS-container.md` (C26/C27)
 
 ## Context
@@ -42,3 +43,10 @@ dissertation work actively exercises.
   demonstrated, not asserted" invariant.
 - Consumers scripting against experimental surfaces opted in
   explicitly and were told the risk.
+
+## As built in 0.11.0
+
+- Only metrics have a `stability` field in `--print-schema`. `--target-vm`
+  is marked by the fence and by the kind of its target, `vm`, in every
+  output but `tsv-legacy-v1`: with it, the seven core metrics still say
+  `stable`, and they enter `tsv-legacy-v1` as those of any other target.

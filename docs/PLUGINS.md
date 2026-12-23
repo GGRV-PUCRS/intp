@@ -32,8 +32,8 @@ A plugin is a `.so` (shared object) that:
 
 1. Declares the ABI version it was built against
    (`INTP_PLUGIN_ABI_VERSION`).
-2. Exports a single symbol — `intp_plugin_descriptor` — that returns
-   a `struct intp_plugin_descriptor *` describing the plugin.
+2. Exports one data symbol, `intp_plugin_descriptor`, of type
+   `struct intp_plugin_descriptor`, which describes the plugin.
 3. Implements the small vtable for its kind (init, sample / format,
    shutdown).
 4. Optionally exports `intp_plugin_self_test()` so the loader can
@@ -44,9 +44,8 @@ The descriptor includes:
 - **Identity**: name, vendor, license SPDX identifier, semantic
   version.
 - **Kind**: `backend` / `metric_provider` / `output_sink`.
-- **Schema**: a JSON Schema fragment for the metrics it publishes
-  (metric_provider only) or the metrics it claims to back (backend
-  only).
+- **Schema**: an array of `struct intp_metric_schema`, ended by an empty
+  entry, with the metrics it publishes (metric_provider only).
 - **Capabilities required**: file paths, sysfs nodes, kernel features
   (`CAP_PERFMON`, `CAP_BPF`), minimum kernel version, vendor
   constraints. See [Capability declarations](#capability-declarations)
@@ -70,16 +69,18 @@ In order:
 5. `$XDG_DATA_HOME/intp/plugins/` (defaulting to
    `~/.local/share/intp/plugins/`).
 
-Only files named `intp-plugin-<name>.so` are loaded. The directory and
-the file must belong to root, or to you for 1, 2 and 5, and must not be
-writable by everyone; in 3 and 4 they must not be writable by a group
-either. A setuid `intp` skips 1, 2 and 5.
+Only files named `intp-plugin-<name>.so` are loaded. The directory must
+belong to root, or to you for 1, 2 and 5, and the file to root or to the
+owner of the directory. Neither may be writable by everyone, nor, in 3 and
+4, by a group. A setuid `intp` skips 1, 2 and 5.
 
 If two directories have a plugin with the same name, the first one found
 is used. Disable a plugin without uninstalling it:
 `--disable-plugin=<name>`. Enable only specific plugins:
-`--enable-plugin=<name>,<name>`. `intp -v` says why a plugin was not
-loaded.
+`--enable-plugin=<name>,<name>`. `intp -v` says why it refused a plugin
+(owner or permissions, ABI, kind, requirements). It does not mention a
+plugin that these two options leave out, or a second one with the same
+name.
 
 A distribution package of a plugin is best named `intp-plugin-<name>`.
 
@@ -93,8 +94,8 @@ A distribution package of a plugin is best named `intp-plugin-<name>`.
   `INTP_PLUGIN_ABI_VERSION`.
 - From 1.0 onwards: the ABI freezes. We commit to source-and-binary
   compatibility within a major version. Plugins can declare a *range*
-  of supported ABI versions in their descriptor; the loader picks the
-  highest compatible one.
+  of supported ABI versions in their descriptor; the loader accepts them
+  when the range fits the ABI version of `libintp`.
 
 CI runs `abidiff` against the latest release tag on pull requests that
 change the public headers or the library. Before 1.0 it only reports;
@@ -172,7 +173,7 @@ Build it as a shared object named `intp-plugin-<name>.so` and drop it in
 one of the plugin directories above:
 
 ```bash
-gcc -shared -fPIC -o intp-plugin-hello-world.so hello_world.c \
+gcc -shared -fPIC -o intp-plugin-hello-world.so hello-world.c \
     $(pkg-config --cflags --libs intp)
 ```
 
@@ -309,10 +310,10 @@ metric has its own fallback chain mixing the two across-intp
 lineages: eBPF backends that read the v3.3 counters the shared loader
 collects, and the v2.1 stable-ABI readers, with `schedlat` and `psp`
 read per thread (ADR-0013). `--engine` and `--force-backend` apply to
-these chains as to the core ones; see
-[METRICS.md](METRICS.md#backend-selection-per-metric). The fence stays in 0.10.0 and lifts per metric once
-the validation verdicts are final (ADR-0012). These findings bound how
-to read them:
+these chains too; see
+[METRICS.md](METRICS.md#backend-selection-per-metric). The fence lifts
+per metric once the validation verdicts are final (ADR-0012). These
+findings bound how to read them:
 
 - **`psi_mem` is not a bandwidth signal.** PSI memory pressure tracks
   capacity stalls; it does not register memory-bandwidth saturation.
@@ -327,7 +328,10 @@ to read them:
   event. On a 2x Xeon Silver 4514Y host it read 5.4 GB/s for stress-ng
   `--stream` while the memory controllers moved 53 GB/s, and 6.1 GB/s for
   a sequential reader that moved 41 GB/s. Compare it between runs of one
-  workload, not between workloads; use `mbw` where RDT is available.
+  workload, not between workloads; use `mbw` where RDT is available. A
+  KVM guest does not have that event and counts the architectural
+  cache-misses instead, which on Intel include part of the writes and
+  prefetches, so its values are not comparable with those of a host.
 
 Magnitudes of the portable set inside a guest rank workloads but do not
 transfer to host readings.

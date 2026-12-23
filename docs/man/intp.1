@@ -12,8 +12,10 @@ core metrics at a fixed cadence and emits structured records on
 standard output:
 .TP
 .B netp
-NIC-level network utilization \(em share of the physical link
-bandwidth.
+Network utilization \(em traffic of every interface except
+.IR lo ,
+or of the target, as a share of the speed of the default-route
+interface (1 Gbit/s when the kernel reports none).
 .TP
 .B nets
 Network stack utilization \(em CPU time spent in NET_TX/NET_RX
@@ -25,8 +27,8 @@ backend (see
 .BR "SEMANTIC MODELS" ).
 .TP
 .B mbw
-Memory bandwidth utilization \(em share of the sustained DRAM
-bandwidth.
+Memory bandwidth utilization \(em share of the peak DRAM bandwidth
+(channels \(mu transfer rate \(mu 8 bytes).
 .TP
 .B llcmr
 Last-level cache miss ratio \(em misses per reference.
@@ -52,18 +54,28 @@ rejected.
 .SS Targeting
 .TP
 .BR \-p ", " \-\-pid " \fIPID\fR"
-Profile a specific process.
+Profile a specific process, with all its threads. Its child processes
+count in mbw and llcocc but not in cpu; to measure a process with its
+children, use \fB\-\-cgroup\fR. nets and blk have no
+per-process source and stay host-wide, and so does netp unless the process
+has a network namespace of its own.
 .TP
 .B \-\-pids \fILIST\fR
 Profile a comma-separated list of PIDs (e.g. \fB1234,1235\fR).
-Overrides \fB\-\-pid\fR.
+Overrides \fB\-\-pid\fR. A process that the list names twice, or by the ID
+of one of its threads, counts once. One that does not exist is left out
+with a message, and one that \fI/proc\fR hides from the user (its
+\fBhidepid\fR option) is an error.
 .TP
 .B \-\-comm \fINAME\fR
 Profile every process whose \fI/proc/<pid>/comm\fR equals \fINAME\fR.
-Warns when no process matches.
+\fB\-\-pids\fR and \fB\-\-comm\fR take up to 4096 processes; for more,
+use a cgroup.
 .TP
 .BR \-c ", " \-\-cgroup " \fIPATH\fR"
-Profile a cgroup-v2 path.
+Profile a cgroup-v2 path, with the cgroups below it. Without eBPF, nets
+stays host-wide, and so do netp, unless the cgroup has network namespaces of
+its own, and blk, when the cgroup has no io controller.
 .TP
 .B \-\-target\-container \fIPATH\fR
 Alias of \fB\-\-cgroup\fR with an explicit container-tenant intent.
@@ -72,20 +84,28 @@ Alias of \fB\-\-cgroup\fR with an explicit container-tenant intent.
 (Experimental; requires \fB\-\-experimental\fR.) Profile a KVM/QEMU
 virtual machine: network attribution (netp) comes from the host-side
 tap/vnet interface \fIIFACE\fR; pass \fB\-c\fR \fIQEMU_SCOPE\fR
-alongside so the other six metrics attribute to the VM's cgroup
-scope.
+alongside so the other metrics attribute to the VM's cgroup scope,
+except nets, which stays host-wide.
+netp is read from the interface of that name in \fI/sys/class/net\fR, and
+is unavailable while there is none. \fBnsenter \-n\fR keeps the old
+\fI/sys\fR, where another interface may have the same name;
+\fBip netns exec\fR mounts a new one.
 .TP
 .B \-\-tap\-iface \fINAME\fR
-Set the host tap/vnet interface for VM netp without changing the
-target kind.
+Use this host tap/vnet interface instead of the one given to
+\fB\-\-target\-vm\fR, which has to be there too.
 .TP
 .B \-\-exact
 Leaf-only cgroup matching: attribute only events of tasks in exactly
 the targeted cgroup, not its descendants (default: the whole
-subtree). Exception for eBPF \fBblk\fR: writeback of pages dirtied in a
-descendant that has no io controller of its own is charged to the
-target, because the kernel records the target as the owner of that
-I/O.
+subtree). Only the BPF programs that see one task at a time apply it:
+\fBblk\fR and the portable \fBschedlat\fR, \fBpsp\fR and
+\fBidle_preempt\fR, and with \fB\-\-engine=ebpf\fR also \fBcpu\fR.
+The other metrics always count the whole subtree, except
+\fBschedthr\fR, which reads the CPU limit of the target cgroup itself.
+Exception for \fBblk\fR: writeback of pages dirtied in a descendant that has no io
+controller of its own is charged to the target, because the kernel
+records the target as the owner of that I/O.
 .TP
 .B \-\-cpu\-norm \fIMODE\fR
 Divisor of the cpu metric for a cgroup target.
@@ -98,7 +118,8 @@ its cpuset.cpus.effective, capped by the tightest cpu.max quota on the
 path or an ancestor. The basis in use is reported by
 .BR \-\-print\-schema .
 .PP
-With none of these options, the whole system is profiled.
+With none of these options, the whole system is profiled. A target that
+does not exist is an error (exit status 1).
 .SS Sampling
 .TP
 .BR \-i ", " \-\-interval " \fIDURATION\fR"
@@ -106,7 +127,7 @@ Sampling interval (default 1s; accepts \fB2\fR, \fB2s\fR,
 \fB100ms\fR).
 .TP
 .BR \-d ", " \-\-duration " \fIDURATION\fR"
-Stop after this long (default: run until SIGINT).
+Stop at the first sample after this long (default: run until SIGINT).
 .SS Output
 .TP
 .BR \-f ", " \-\-format " \fIFORMAT\fR"
@@ -123,19 +144,21 @@ unavailable, no header.
 Prometheus text exposition written per tick.
 .TP
 .B \-\-print\-schema
-Dump the active schema as JSON Schema (metric catalogue, selected
-backend, semantic model, and rejection reasons per candidate), then
-exit.
+Print a JSON document that describes the metrics, then exit: unit,
+stability and selected backend of each one and, for the seven core
+metrics, the semantic model and why each other candidate was rejected.
 .TP
 .B \-\-serve\fR[=\fIURI\fR]
 Long-running Prometheus exposition endpoint (default
-\fBprometheus://:9100\fR). Requires a build with libmicrohttpd.
+\fBprometheus://127.0.0.1:9100\fR, reachable from this host only).
+Requires a build with libmicrohttpd.
 .SS Diagnostics
 .TP
 .B \-\-probe
-Check whether the eBPF backends can work here; the exit code
-distinguishes kernel-too-old (2), not-permitted (3), built-without-
-eBPF (4).
+Check whether the eBPF backends can work here by loading a small BPF
+program. The exit status is 0 when it loads, 2 when the kernel is too
+old, 3 when the caller lacks the permission, 4 when intp was built
+without eBPF and 5 for any other error.
 .TP
 .B \-\-list\-backends
 Print detected hardware capabilities, the selected backend per
@@ -143,7 +166,7 @@ metric, and the full ordered candidate lists with each candidate's
 lineage (\fBstable\fR, \fBebpf\fR or \fBboth\fR) and the reason any
 candidate was rejected, then exit. With
 \fB\-\-experimental \-\-portable\-metrics\fR it lists the
-\fBsystem.portable.*\fR chains too.
+\fBsystem.portable.*\fR chains too, without the reasons.
 .SS Backend control
 .TP
 .B \-\-engine \fIENGINE\fR
@@ -151,19 +174,23 @@ Which backend lineage may run.
 .B auto
 (the default) picks, per metric, the highest-priority backend whose
 probe passes: the eBPF backend where it works, the stable-ABI one
-otherwise. In this mode an eBPF backend also steps aside when it
-cannot keep the target's scope (a \fB\-p\fR/\fB\-\-pids\fR/\fB\-\-comm\fR
-target, which eBPF attributes only per cgroup or system-wide) and, inside
-a KVM guest, for \fBcpu\fR (its in-guest reading depends on the
-sampling interval).
+otherwise. In this mode an eBPF backend also steps aside for
+\fBcpu\fR, \fBllcmr\fR and \fBnetp\fR of a
+\fB\-p\fR/\fB\-\-pids\fR/\fB\-\-comm\fR target, which the BPF programs
+attribute only per cgroup or system-wide, always for \fBcpu\fR (cpu.stat
+and procfs read the same kernel accounting without a BPF program) and,
+inside a virtual machine, for \fBllcmr\fR (at a low rate of events the
+eBPF one reads 0 there).
 .B stable
 (alias \fBc\fR, \fBv2.1\fR) runs only the stable-ABI C backends,
 reproducing across-intp v2.1 as of v0.2.5 (earlier releases' \fBllcocc\fR
-proxy read only the microseconds between two counter reads).
+proxy read only the microseconds between two counter reads), except for
+the readings that intp has corrected since, listed in SYNC.md in the
+source.
 .B ebpf
 (alias \fBv3.3\fR) runs only the eBPF lineage plus the resctrl
-backends v3.3 shares, reproducing across-intp v3.3 as of v0.2.5
-(earlier v3.3 releases credit \fBcpu\fR at switch-out and divide
+backends v3.3 shares, reproducing across-intp v3.3 as of v0.2.4 with the
+same exception (earlier v3.3 releases credit \fBcpu\fR at switch-out and divide
 \fBllcocc\fR by one socket's L3, and releases before v0.2.3 charge
 per-cgroup \fBblk\fR to the task current at completion instead of the
 request's owner cgroup or its submitter);
@@ -172,28 +199,56 @@ that lineage cannot serve reads unavailable instead of borrowing from
 the other.
 .TP
 .B \-\-disable\-backend \fINAME\fR
-Skip a backend during selection. \fINAME\fR is a backend id
-(\fBresctrl\fR) or \fImetric\fR\fB:\fR\fIid\fR (\fBmbw:resctrl_mbm\fR).
+Skip a backend of a core metric during selection. \fINAME\fR is a
+backend id (\fBresctrl\fR) or \fImetric\fR\fB:\fR\fIid\fR
+(\fBmbw:resctrl_mbm\fR).
 .TP
 .B \-\-force\-backend \fIM\fR\fB:\fR\fIID\fR
 Force a specific backend for metric \fIM\fR, regardless of
 \fB\-\-engine\fR. \fIM\fR may be a core metric (\fBmbw:resctrl_mbm\fR) or,
 with \fB\-\-portable\-metrics\fR, a portable one
-(\fBschedlat:schedstat_pid\fR). Repeatable. Falls back to normal
-selection if the forced backend's probe or init rejects. Backend ids
-are listed by \fB\-\-list\-backends\fR.
+(\fBschedlat:schedstat_pid\fR). Repeatable. If the probe of the forced
+backend rejects it, intp falls back to the normal selection. If the
+backend then fails to start, only the candidates after it in the list
+are tried, or the whole list for a portable metric. With
+\fB\-\-engine=auto\fR, the eBPF backends of the portable metrics reject a
+process target. Backend ids are listed by \fB\-\-list\-backends\fR.
 .TP
 .B \-\-disable\-metric \fIM\fR
-Do not collect metric \fIM\fR at all.
+Do not collect the core metric \fIM\fR at all.
 .SS Hardware overrides
-Normalization constants are autodetected; override when detection is
-wrong or for cross-host comparability:
-.B \-\-nic\-speed\-bps\fR,
-.B \-\-mem\-bw\-max\-bps\fR,
-.B \-\-llc\-size\-bytes\fR,
-.B \-\-disk\-bw\-max\-bps\fR,
-.B \-\-iface\fR,
-.B \-\-disk\fR.
+Normalization constants are autodetected; override them when detection
+is wrong or to compare hosts. The rates are in bytes per second: a
+10 Gbit/s link is 1250000000.
+.TP
+.B \-\-nic\-speed\-bps \fIN\fR
+Link speed that netp is divided by.
+.TP
+.B \-\-mem\-bw\-max\-bps \fIN\fR
+Peak memory bandwidth of the host, for mbw.
+.TP
+.B \-\-llc\-size\-bytes \fIN\fR
+Size of the last-level caches of all sockets together, for llcocc.
+.TP
+.B \-\-disk\-bw\-max\-bps \fIN\fR
+Peak disk throughput, for the
+.B cgroup
+backend of blk. Without it, blk uses a fixed value for the kind of
+disk: 3500 MB/s for NVMe, 550 for another SSD, 180 for a hard disk and 500
+when the kind cannot be detected.
+.TP
+.B \-\-iface \fINAME\fR
+Network interface whose speed netp is divided by, also by an alternative
+name of up to 15 characters. For the whole host, the stable-ABI backends
+also count the traffic of this interface only.
+.TP
+.B \-\-disk \fINAME\fR
+Disk that the stable-ABI backends of blk read for the whole host. Without
+it they add up the busy time of every disk, so two disks that are each busy
+half of the time read 99\ %. They then leave out the disks whose name ends in
+a digit, except NVMe and MMC ones, so give \fIrbd0\fR or \fInbd0\fR
+here. For a cgroup it selects only the ceiling: the I/O on every disk
+counts. The eBPF backend counts the requests of every disk.
 .SS Experimental
 .TP
 .B \-\-experimental
@@ -278,11 +333,16 @@ field \(em
 for the seven core metrics,
 .B experimental
 for the portable set \(em so consumers can tell the trusted surface
-from the opt-in one. Experimental output never enters
+from the opt-in one. The portable metrics never enter
 .B tsv\-legacy\-v1
 or the frozen
 .B system.interference.*
-namespace, and may change or disappear in a minor release.
+namespace. A
+.B \-\-target\-vm
+run uses both, and only the kind of its target (\fBvm\fR) marks it, in every
+output but
+.BR tsv\-legacy\-v1 .
+Experimental output may change or disappear in a minor release.
 .SH SEMANTIC MODELS
 Two backends of the same metric may measure different latent
 quantities. The selected backend's model is declared in
@@ -293,18 +353,27 @@ the eBPF backend integrates per-request service time
 (\fBsvctm_busy_fraction\fR, queue-depth aware); the procfs fallback
 reads io_ticks (\fBio_ticks_util\fR, saturates on parallel NVMe);
 the cgroup backend normalizes io.stat throughput
-(\fBcgroup_io_throughput\fR). Compare values across hosts only within
-the same model.
+(\fBcgroup_io_throughput\fR). None of them goes past 100\ %.
+Compare values across hosts only within the same model.
 .SH PRIVILEGES
-netp, nets, blk and cpu collect unprivileged. llcmr needs
-perf_event access (root, CAP_PERFMON, or perf_event_paranoid \(<= 2
-depending on scope). mbw and llcocc need resctrl (root) or uncore PMU
-access. Missing privilege degrades the affected metric to
-.I unavailable
-with the reason recorded in the schema.
+netp, nets, blk and cpu collect unprivileged. llcmr needs root, or
+.I kernel.perf_event_paranoid
+\(<= 1 for a process, or for a cgroup process by process, and \(<= 0 for a
+cgroup as a whole or for the whole host. mbw and llcocc need root to mount
+resctrl and to measure a process or a cgroup; for the whole host a mounted
+resctrl is enough. mbw of the whole host can also come from an uncore PMU
+(root or
+.I kernel.perf_event_paranoid
+\-1). Without resctrl, llcocc repeats llcmr.
+Without the privilege a metric is
+.IR unavailable ,
+with the reason in
+.BR \-\-print\-schema .
 .SH EXIT STATUS
-0 on success; 1 on runtime failure; 2 on usage errors. \fB\-\-probe\fR
-uses 0/2/3/4/5 as described above.
+0 on success; 1 on runtime failure, also when the target, the interface or
+the disk does not exist; 2 on usage errors; 4 for \fB\-\-serve\fR in a
+build without libmicrohttpd. \fB\-\-probe\fR uses 0/2/3/4/5 as described
+above.
 .SH CAVEATS
 Settings outside intp change what it reads for a tenant that writes
 files or reaches its memory limit.
@@ -372,8 +441,8 @@ Profile one process, forcing the resctrl memory-bandwidth backend:
     sudo intp \-p 4242 \-\-force\-backend mbw:resctrl_mbm
 .fi
 .PP
-Reproduce the two across-intp variants on one container, with all
-fifteen metrics:
+Reproduce the two across-intp variants on one container, with the portable
+metrics (idle_preempt is unavailable under \fBstable\fR):
 .PP
 .nf
     sudo intp \-\-engine=stable \-\-experimental \-\-portable\-metrics \\

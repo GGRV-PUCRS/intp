@@ -3,6 +3,7 @@
 - **Status:** Accepted
 - **Date:** 2026-06-10
 - **Deciders:** Lead maintainer
+- **As built:** the last section says where 0.11.0 differs
 - **Related:** [ADR-0004](0004-plugin-abi.md), [ADR-0008](0008-experimental-feature-policy.md), across-intp `docs/reports/8th-metric-vm-portable-design.md` (C26/C27)
 
 ## Context
@@ -50,3 +51,12 @@ change.
 - **Out-of-tree repository.** Rejected for now: the code is small,
   shares procutil/detect, and the dissertation timeline needs it
   versioned with the engine.
+
+## As built in 0.11.0
+
+- The portable metrics are compiled into `libintp` and the CLI. The plugin
+  loader never sees them, and there is no separate package. They stay off
+  unless both `--experimental` and `--portable-metrics` are given.
+- They are published as ratios (`schedlat`, `psi_*`, `schedthr`,
+  `steal`), bytes per second (`membw_est`) and events per second (`psp`,
+  `idle_preempt`).

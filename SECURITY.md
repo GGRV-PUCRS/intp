@@ -123,11 +123,11 @@ Out of scope (please report upstream):
   *containment* tool — a malicious plugin loaded by a privileged
   caller has the privileges of that caller.
 - Where we do harden: `/proc` and `/sys` text is parsed with bounded
-  reads. A plugin is loaded only if its directory and its file belong to
-  root, or to the user for the directories the user names
-  (`--plugin-dir`, `$INTP_PLUGIN_DIR`, `$XDG_DATA_HOME`), and are not
-  writable by everyone; in the system directories they must not be
-  writable by a group either. A setuid `intp` ignores the user's
+  reads. A plugin is loaded only if its directory belongs to root, or to
+  the user for the directories the user names (`--plugin-dir`,
+  `$INTP_PLUGIN_DIR`, `$XDG_DATA_HOME`), and its file to root or to the
+  owner of the directory. Neither may be writable by everyone, nor, in the
+  system directories, by a group. A setuid `intp` ignores the user's
   directories. Plugins built for a newer plugin ABI are refused. The
   metrics server listens on loopback unless `--serve` names another
   address.

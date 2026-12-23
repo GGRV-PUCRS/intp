@@ -187,7 +187,7 @@ ln -s packaging/debian debian
 
 # binary build + lintian locally
 dpkg-buildpackage -us -uc
-lintian --profile debian -EvIL +pedantic ../intp_0.10.0-1_amd64.changes
+lintian --profile debian -EvIL +pedantic ../intp_*_amd64.changes
 
 # source packages for jammy, noble and resolute from one orig tarball
 # (after the remote gate passes and the tag is stamped on main)
@@ -278,9 +278,9 @@ gh release edit v0.10.0 --draft=false
 
 Publishing the release, not creating the draft, makes Zenodo archive
 it and mint a version DOI. A tag cannot carry its own DOI, so the
-`doi` and `identifiers` of `CITATION.cff` and the version DOI in the
-README's "Citation" section are updated after publication, in a
-`docs:` commit on `main`.
+`identifiers` of `CITATION.cff` and the version DOI in the README's
+"Citation" section are updated after publication, in a `docs:` commit on
+`main`. The top-level `doi` is the concept DOI and does not change.
 
 For a tag pushed while the workflow was broken, rebuild the draft with
 the current workflow: `gh workflow run release.yml -f tag=v0.10.0-beta1`.

@@ -3,6 +3,7 @@
 - **Status:** Accepted
 - **Date:** 2026-05-08
 - **Deciders:** Lead maintainer
+- **As built:** the last section says where 0.11.0 differs
 - **Supersedes:** —
 - **Related:** [ARCHITECTURE.md](../ARCHITECTURE.md), [ADR-0001](0001-backend-registry.md), `across-intp/v3-ebpf-libbpf/DESIGN.md`
 
@@ -118,3 +119,22 @@ following the layout established in v3 of the comparison repository.
   kernel version, and the relevant BTF probe; users filing
   kernel-compat issues can paste this into the
   [kernel-compat issue template](../../.github/ISSUE_TEMPLATE/kernel-compat.yml).
+
+## As built in 0.11.0
+
+- The probe of an eBPF backend loads a small BPF program and looks at
+  nothing else. A program that the verifier rejects later makes the
+  backend fail to start, and the next candidate is tried. libbpf's own
+  message is what reaches the terminal.
+- Under `--engine=auto`, an eBPF candidate that works is not always the one
+  used: `cpu` always comes from a C backend, and `llcmr` does inside a VM.
+  `mbw` and `llcocc` have no eBPF backend. The rules are in
+  [METRICS.md](../METRICS.md#how-a-backend-is-chosen).
+- With `auto`, Meson leaves the eBPF backends out when `libbpf` or a usable
+  `vmlinux.h` is missing. If both are there and `clang` or `bpftool` is
+  not, the configuration stops.
+- The eBPF backends of the core metrics are in `src/backends/ebpf/`, not
+  next to their C counterparts. Those of the portable metrics are in
+  `portable.c`, beside the C ones.
+- Debian and Ubuntu are the only packages so far. They leave eBPF out
+  where the archive lacks what it needs (Ubuntu 22.04, loong64).

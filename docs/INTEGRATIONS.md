@@ -34,7 +34,9 @@ installs it.
 
 The core metrics are gauges named `intp_<metric>_ratio`. One that the
 host cannot provide is left out, never exported as 0, and
-`intp_metrics_implemented` counts those with real values.
+`intp_metrics_implemented` counts the ones that are there. Without RDT,
+`intp_llcocc_ratio` repeats `intp_llcmr_ratio`
+([METRICS.md](METRICS.md#semantic-models-adr-0010)).
 `intp_scrape_staleness_seconds` is the age of the sample, and
 `intp_build_info` carries the version and the schema.
 
@@ -42,8 +44,9 @@ host cannot provide is left out, never exported as 0, and
 
 `intp --format jsonl`, the default, writes one object per sample to
 standard output, for a script or a log shipper. Every object has the
-schema version. `intp --print-schema` describes each metric, the backend
-that serves it and why the others were not chosen.
+schema version. `intp --print-schema` describes each metric and names the
+backend that serves it and, for the core metrics, why the others were not
+chosen. It does not list the metrics of plugins.
 
 ### OpenTelemetry
 
@@ -69,12 +72,13 @@ interference-aware scheduler, which reads IntP profiles.
 `--format tsv-legacy-v1` writes the seven columns of the original IntP:
 
 ```bash
-intp -p "$(pgrep -f my-workload)" -i 1s -d 600s \
-     --format tsv-legacy-v1 > profile.tsv
+intp --pids "$(pgrep -d, -f my-workload)" -i 1s -d 600s \
+     --format tsv-legacy-v1 > profiler.tsv
 ```
 
 [`convert-profiler-to-meyer.py`](https://github.com/GGRV-PUCRS/across-intp/blob/main/bench/convert-profiler-to-meyer.py)
-in across-intp turns such files into the CSV that IADA loads.
+in across-intp turns such files into the CSV that IADA loads. It expects
+the name `profiler.tsv`; `--capture-name` sets another.
 
 ### Your own program
 

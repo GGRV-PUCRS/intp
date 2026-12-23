@@ -240,12 +240,13 @@ suitable for local sanity checks before a release.
 sudo meson install -C build
 ```
 
-Default layout under `--prefix=/usr/local`:
+Default layout under `--prefix=/usr/local` (on Debian and Ubuntu, `lib/`
+is `lib/x86_64-linux-gnu/`, or that of the architecture):
 
 ```text
 /usr/local/bin/intp
 /usr/local/lib/libintp.so.0
-/usr/local/lib/libintp.so.0.<minor>
+/usr/local/lib/libintp.so.<version>
 /usr/local/include/intp/{intp,metrics,plugin,schema,version}.h
 /usr/local/lib/pkgconfig/intp.pc
 /usr/local/lib/intp/plugins/bpftrace.so            (with -Dwith_bpftrace=true)
@@ -324,6 +325,3 @@ options in `.clang-format`.
 
 **"CMake complains, not Meson"** — wrong build system. We use Meson.
 There is no `CMakeLists.txt`.
-
-**"systemd unit file not installed"** — only when
-`-Dwith_prometheus=true`. Check `meson configure build`.

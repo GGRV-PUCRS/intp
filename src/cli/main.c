@@ -2,8 +2,10 @@
 /*
  * intp(1) — Linux interference profiler CLI.
  *
- * A thin wrapper over libintp; everything the binary can do, a linked
- * program can also do via <intp/intp.h>. Sampling flow:
+ * A thin wrapper over libintp. A linked program can do most of it through
+ * <intp/intp.h>. The options that are not in the public API yet, such as PID
+ * lists, the engine and the portable metrics, are in struct intp_core_extras
+ * (src/core/core.h). Sampling flow:
  *
  *   parse args → intp_open (backend probe + selection) →
  *   sink->open → intp_sample loop → sink->close → intp_close
@@ -89,7 +91,8 @@ static const char usage_text[] =
 	"in\n"
 	"                             JSON, then exit\n"
 	"      --serve[=URI]          long-running exposition mode (Prometheus "
-	"on :9100)\n"
+	"on\n"
+	"                             127.0.0.1:9100)\n"
 	"                             URI examples: prometheus  "
 	"prometheus://:9090\n"
 	"                             (note: must use --serve=URI, not --serve "
@@ -749,9 +752,10 @@ int main(int argc, char *argv[])
 			break;
 		case OPT_TARGET_VM:
 			/* VM netp comes from the host-side tap iface; the
-			 * other six metrics are scoped by a separate
-			 * -c <qemu scope> passed alongside (the union then
-			 * carries cgroup_path while kind stays VM). */
+			 * other metrics, except nets, are scoped by a
+			 * separate -c <qemu scope> passed alongside (the
+			 * union then carries cgroup_path while kind stays
+			 * VM). */
 			vm_arg = optarg;
 			break;
 		case OPT_TAP_IFACE:

@@ -3,6 +3,7 @@
 - **Status:** Accepted; implemented for 0.10.0
 - **Date:** 2026-09-22
 - **Deciders:** Lead maintainer
+- **As built:** the last section says where 0.11.0 differs
 - **Supersedes:** the port-and-freeze contract of [SYNC.md](../../SYNC.md) (2026-06-10)
 - **Amended by:** [ADR-0019](0019-guest-llc-readings.md) (the guest `llcmr` and `llcocc` rows: AUTO counts `llcmr` in a guest, and the proxy repeats it)
 - **Related:** [ADR-0003](0003-ebpf-acceleration.md), [ADR-0008](0008-experimental-feature-policy.md), [ADR-0009](0009-portable-metrics-plugin.md), [ADR-0010](0010-metric-semantic-models.md), across-intp `DECISIONS.md` D10 to D15, across-intp `docs/DECISIONS-container.md` C25 to C37
@@ -87,3 +88,10 @@ in intp stay in intp; research-only work stays in across-intp.
 - Consumers keying on `llcmr` status see `degraded` in a guest.
 - Cross-variant parity in the release gate compares against v2.1 and
   v3.3 built at the pin.
+
+## As built in 0.11.0
+
+- The status (`degraded`, `proxy`) and the notes that this ADR names stay
+  inside the library. `--print-schema` shows the same facts as `backend`,
+  `event_family` and `ceiling_fallback`.
+- The fence of the portable metrics is still there.

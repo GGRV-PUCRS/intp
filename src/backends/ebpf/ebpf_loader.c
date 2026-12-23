@@ -6,15 +6,17 @@
  * Ported from across-intp:
  *   variants/v3.3-ebpf-core-cgroup/src/intp_agg.c @ 2e87b30fc762
  * The pieces of v3.3's main() live here as follows:
- *   - resolve_cgroup_identity, libbpf_quiet, open/close_cache_counters,
- *     accumulate_percpu, read_global_aggregate,
- *     read_per_cgroup_aggregate, counters_diff: ported VERBATIM.
+ *   - resolve_cgroup_identity, libbpf_quiet, accumulate_percpu,
+ *     read_global_aggregate, read_per_cgroup_aggregate, counters_diff:
+ *     ported VERBATIM.
  *   - skeleton open/load/config-push/attach + cgroup_skb cgroup-fd
- *     attach + perf LLC attach: reshaped from main()'s linear setup
- *     into intp_ebpf_acquire(), with PER-PROGRAM attach bookkeeping
+ *     attach: reshaped from main()'s linear setup into
+ *     intp_ebpf_acquire(), with PER-PROGRAM attach bookkeeping
  *     (v3.3 used the all-or-nothing skeleton attach; ADR-0003 wants a
  *     failing program to disable only its own shim, so programs are
  *     attached individually and tracked in a bitmask).
+ *   - open/close_cache_counters: the perf LLC attach, in
+ *     intp_ebpf_open_llc() because only llcmr and membw_est need it.
  *   - the main loop's per-interval "read maps, counters_diff" step:
  *     intp_ebpf_read() with a consumer mask so the maps are snapshot
  *     ONCE per dispatcher tick and all shims see the same diff.
@@ -131,7 +133,7 @@ static int resolve_cgroup_identity(const char *path, __u64 *out_cgid,
 	return 0;
 }
 
-/* ---- perf_event for llcmr (ported verbatim from v3.3 intp_agg.c) -------- */
+/* ---- perf_event for llcmr (ported from v3.3 intp_agg.c) ----------------- */
 
 typedef struct {
 	struct bpf_link **links; /* one per CPU; each owns its perf event */

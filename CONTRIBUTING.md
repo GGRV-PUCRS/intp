@@ -92,7 +92,8 @@ asking up front.
 
 ## Tests
 
-Three tiers, all run by `meson test`:
+Three tiers, run by `meson test` (the third one only in a build configured
+with `-Dwith_examples=true`):
 
 - **Unit** (`tests/unit/`) — one test per backend; fixture-driven from
   canned `/proc`/`/sys` trees in `tests/fixtures/`. Fast, hermetic, no
@@ -100,9 +101,9 @@ Three tiers, all run by `meson test`:
 - **Integration** (`tests/integration/`) — end-to-end CLI runs against
   fixture trees. Verifies the output schema and exit codes.
 - **Plugin ABI** (`tests/plugin-abi/`) — loads the
-  `examples/plugin-hello-world/` plugin and asserts it registers,
-  publishes a sample, and appears in `intp --print-schema`. Every
-  ABI-touching PR runs `abidiff` against the previous tag.
+  `examples/plugin-hello-world/` plugin and checks its descriptor and
+  its self-test. Every ABI-touching PR runs `abidiff` against the
+  previous tag.
 
 Live-kernel tests (eBPF load, real `perf_event_open`, real `resctrl`)
 live in `tests/regression/` and are gated behind

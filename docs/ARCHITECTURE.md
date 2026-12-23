@@ -36,15 +36,17 @@ behind individual decisions lives in the ADRs under
                 │ kernel & hardware   │   │ TSV / JSONL /   │
                 │ (procfs, sysfs,     │   │ Prometheus /    │
                 │  perf, resctrl,     │   │ OTLP            │
-                │  netlink, eBPF)     │   │                 │
+                │  cgroupfs, eBPF)    │   │                 │
                 └─────────────────────┘   └─────────────────┘
 ```
 
 Three layers, three boundaries:
 
 1. **CLI / library boundary** — `intp(1)` is a thin wrapper; all real
-   work happens in `libintp`. Anything `intp` can do, a linked program
-   can also do via the public C API.
+   work happens in `libintp`. The public C API opens a target, samples it
+   and prints the schema. The engine, forced backends, the portable
+   metrics and the hardware overrides are options of the CLI only for
+   now.
 2. **Core / extension boundary** — the seven core OS-level metrics
    live in `src/backends/`. New metrics, new data sources, new
    application-level signals live in `src/plugins/` (in-tree) or in
@@ -59,8 +61,8 @@ Three layers, three boundaries:
 
 ## The three plugin kinds
 
-`include/intp/plugin.h` defines a stable, versioned ABI for three
-distinct extension points. The kind is recorded in the plugin
+`include/intp/plugin.h` defines a versioned ABI, stable from 1.0, for
+three distinct extension points. The kind is recorded in the plugin
 descriptor; the loader uses it to wire the plugin into the right
 registry.
 
@@ -90,9 +92,8 @@ that:
 1. Builds successfully (some backends are compiled out by Meson
    options — e.g. `-Dwith_ebpf=disabled`).
 2. Probes successfully on the running system (capability check:
-   sysfs path exists, `perf_event_open` accepted, BTF available, …).
-3. Is not explicitly disabled via `--disable-backend=name` or the
-   environment.
+   sysfs path exists, `perf_event_open` accepted, a BPF program loads, …).
+3. Is not explicitly disabled via `--disable-backend=name`.
 4. Belongs to a lineage the `--engine` allows: `auto` (default) runs
    both, `stable` only the stable-ABI backends (across-intp v2.1),
    `ebpf` only the eBPF ones (v3.3). Resctrl belongs to both.
@@ -112,9 +113,10 @@ this avoids the "metric quietly returns 0 forever" trap that bit
 several across-intp variants.
 
 This is the same pattern v2 introduced in `across-intp/v2-c-stable-abi/`
-(see `DESIGN.md` there); the new contribution in `intp` is opening
-the list to plugins, so an out-of-tree eBPF backend or a vendor's
-ROCm SMI backend can register without rebuilding the binary.
+(see `DESIGN.md` there). The next step in `intp` is to open the list to
+plugins, so that an out-of-tree eBPF backend or a vendor's ROCm SMI
+backend can register without rebuilding the binary. The plugin ABI has
+the `backend` kind for this, but the loader does not accept it yet.
 
 See [docs/design/0001-backend-registry.md](design/0001-backend-registry.md).
 
@@ -123,17 +125,20 @@ See [docs/design/0001-backend-registry.md](design/0001-backend-registry.md).
 ## Capability model
 
 Each in-tree backend has a probe function that tests what it needs on the
-running host: a file it reads, a `perf_event_open(2)` type, BTF, resctrl.
+running host: a file it reads, a `perf_event_open(2)` type, resctrl,
+whether a small BPF program loads.
 The facts about the hardware (vendor, sockets, RDT, uncore PMUs, memory
 channels) come from `src/core/detect.c`; `intp --list-backends` prints
 them.
 
-If a probe fails, the backend is skipped and the next candidate in the
-metric's backend list is tried. `intp --print-schema` lists, for each
-metric, which backend was selected and why the others were rejected.
+If a probe fails, or the backend does not start, it is skipped and the
+next candidate in the metric's backend list is tried. `intp
+--print-schema` lists, for each core metric, which backend was selected
+and why the others were rejected.
 
 A plugin declares its needs in its descriptor. The loader checks
-`needs_btf` and `needs_paths` before it runs any function of the plugin.
+`needs_btf` and `needs_paths` before it calls the plugin's self-test or
+`init()`.
 `min_kernel`, `needs_capabilities` and `vendor_filter` are declared but
 not checked yet.
 
@@ -149,9 +154,9 @@ The output is **self-describing**: every JSONL object has a
 `schema_version` field, and Prometheus carries the version in the
 `intp_build_info` gauge.
 
-`intp --print-schema` dumps the active schema as JSON Schema. Code
-generators in downstream consumers (IADA, custom schedulers, exporter
-glue) are expected to consume that.
+`intp --print-schema` describes the core and portable metrics in JSON:
+the unit, the stability and the selected backend of each. It is not a
+JSON Schema and does not list the metrics of plugins.
 
 The seven core metrics live under the namespace `system.interference.*`
 and are stable from `intp 1.0`. Plugin-defined metrics live under
@@ -187,10 +192,10 @@ others at runtime (which compiled backend wins on this host).
 
 | Build-time (Meson option)              | Runtime (capability probe)                    |
 |----------------------------------------|------------------------------------------------|
-| `-Dwith_ebpf=auto/enabled/disabled`    | BTF availability, `CAP_BPF`, kernel ≥ 5.8     |
-| `-Dwith_bpftrace=true`                 | `bpftrace` binary on `PATH`                   |
-| `-Dwith_otel=true`                     | (none — pure formatter)                       |
-| `-Dwith_prometheus=true`               | (none — pure formatter)                       |
+| `-Dwith_ebpf=auto/enabled/disabled`    | Whether a small BPF program loads             |
+| `-Dwith_bpftrace=true`                 | (a stub for now; its self-test always fails)  |
+| `-Dwith_otel=true`                     | (none; links libcurl)                         |
+| `-Dwith_prometheus=true`               | (none; links libmicrohttpd)                   |
 
 The principle: if a feature can be turned on without growing the
 distro-packaged binary's `Depends:` list, prefer build-time inclusion.
@@ -228,10 +233,10 @@ A condensed map:
 | `include/intp/`           | Public C API and plugin ABI headers.                            |
 | `src/core/`               | Registry, dispatcher, plugin loader, capability probe.          |
 | `src/backends/<kind>/`    | In-tree backends for the 7 core metrics.                         |
-| `src/plugins/<name>/`     | In-tree reference plugins, each builds as its own `.so`.        |
-| `src/output/`             | In-tree output sinks (TSV, JSONL, Prometheus, OTLP).            |
+| `src/plugins/<name>/`     | The portable metrics (built into `libintp`) and the bpftrace stub (its own `.so`). |
+| `src/output/`             | In-tree output sinks (TSV, JSONL, Prometheus).                  |
 | `src/lib/`                | `libintp.c` — public API entry points.                          |
-| `src/cli/`                | `main.c` — argument parsing, output sink wiring.                |
+| `src/cli/`                | `main.c` — argument parsing, output sink wiring; the OTLP sink. |
 | `tests/`                  | Unit, integration, plugin-ABI, regression tests.                |
 | `bench/`                  | Release gates over a small campaign, ported from `across-intp`. |
 | `examples/`               | A buildable example plugin.                                     |
@@ -261,8 +266,8 @@ per-cgroup versions, v2.1 and v3.3, as this tree's two engines, with
 profiler overhead within ±3 % on CPU and memory reference loads. The
 deployment study that followed (containers and a KVM guest; JSA
 manuscript, in preparation) set the rules intp now applies inside guests:
-metrics that depend on RDT read unavailable, the `llcocc` miss-ratio
-proxy and the architectural-cache `llcmr` fallback are labelled as
+metrics that depend on RDT read unavailable, `--print-schema` labels the
+`llcocc` miss-ratio proxy and the architectural-cache `llcmr` fallback as
 such, and the portable set stays behind `--experimental` until its
 verdicts are final. The per-metric consequences are in
 [METRICS.md](METRICS.md); the sync with across-intp is in

@@ -21,7 +21,7 @@
  *
  * Why these: inside a stock KVM guest the RDT metrics (mbw/llcocc) are
  * structurally absent (resctrl is host-only) and the LL-read PMU events
- * that back llcmr are <not supported> by the vPMU. The six portable
+ * that back llcmr are <not supported> by the vPMU. The portable
  * metrics here are computed by the GUEST'S OWN kernel and therefore
  * survive in-guest; psp and idle_preempt are the scheduling-regime pair:
  *
@@ -414,9 +414,10 @@ static long online_cpus(void)
  *
  * The loader already attaches v3.3's tp_sched_wakeup{,_new} and
  * tp_schedlat programs and sums their per-cgroup / host-wide counters
- * (schedlat_wait_ns_sum, psp_count, idle_preempt_count) together with the
- * perf LLC miss counter (llc_misses). These backends read them exactly as
- * v3.3's intp_agg.c main loop does under --portable-metrics:
+ * (schedlat_wait_ns_sum, psp_count, idle_preempt_count). It opens the perf
+ * LLC miss counter (llc_misses) when membw_est or llcmr asks for it. These
+ * backends read them exactly as v3.3's intp_agg.c main loop does under
+ * --portable-metrics:
  *
  *   schedlat     = wait_ns / (interval_ns x num_cores) x 100
  *   psp          = psp_count / interval           (events/s)

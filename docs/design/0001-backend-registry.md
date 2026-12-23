@@ -3,6 +3,7 @@
 - **Status:** Accepted
 - **Date:** 2026-05-08
 - **Deciders:** Lead maintainer
+- **As built:** the last section says where 0.11.0 differs
 - **Supersedes:** —
 - **Related:** [ARCHITECTURE.md](../ARCHITECTURE.md), [ADR-0003](0003-ebpf-acceleration.md), [ADR-0004](0004-plugin-abi.md)
 
@@ -103,3 +104,16 @@ its `probe()` succeeds.
 - When eBPF backends are compiled in but verifier-rejected on the
   running kernel, the probe is responsible for catching that
   cleanly and falling through to the next candidate.
+
+## As built in 0.11.0
+
+- The option that picks a backend is `--force-backend metric:id`;
+  `--prefer-backend` was never added. The selection is kept in `struct
+  intp_core_selection`, inside the library.
+- A program that the verifier rejects is caught when the backend starts,
+  not by the probe ([ADR-0003](0003-ebpf-acceleration.md#as-built-in-0110)).
+- Backend plugins do not load yet
+  ([ADR-0004](0004-plugin-abi.md#implementation-notes)), so the lists hold
+  in-tree backends only.
+- `plugin.h` lists the priority values without a meaning for each. The
+  chains in [METRICS.md](../METRICS.md#chains) are the documented order.

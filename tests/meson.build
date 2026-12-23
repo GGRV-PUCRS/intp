@@ -1,10 +1,11 @@
 # tests/meson.build — top-level test orchestration.
 #
-# Three suites, all run by `meson test -C build` by default:
+# Three suites, run by `meson test -C build` by default:
 #
 #   - unit         hermetic, fast, no privileges, no real hardware.
 #   - plugin-abi   loads examples/plugin-hello-world via dlopen and
-#                  asserts the descriptor contract.
+#                  asserts the descriptor contract (only with
+#                  -Dwith_examples=true).
 #   - integration  CLI-level smoke tests that exercise the actual
 #                  intp binary against canned fixtures.
 #

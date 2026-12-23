@@ -3,6 +3,7 @@
 - **Status:** Accepted
 - **Date:** 2026-05-08
 - **Deciders:** Lead maintainer
+- **As built:** the last section says where 0.11.0 differs
 - **Supersedes:** —
 - **Related:** [ARCHITECTURE.md](../ARCHITECTURE.md), [ADR-0004](0004-plugin-abi.md), [ADR-0007](0007-extension-domains-gpu-db-app.md)
 
@@ -151,3 +152,22 @@ catalogue.
   output.
 - The converter to IADA's CSV (`bench/convert-profiler-to-meyer.py` in
   across-intp) consumes `tsv-legacy-v1` exclusively.
+
+## As built in 0.11.0
+
+- The `target` object of JSONL has `kind`, plus `pid` for a single process
+  and `cgroup` for a cgroup. Several processes and a VM give `kind` alone.
+  It has no `comm`.
+- A TSV column can be `100`, or `--` when the metric is unavailable
+  ([ADR-0010](0010-metric-semantic-models.md)).
+- Prometheus names a plugin metric `intp_<last part of its name>` plus the
+  suffix of its unit, so two plugins need different last parts. The host
+  is the `instance` label of every metric, except of `intp_build_info` with
+  `--format prometheus`, which has only the version and the schema.
+- OTLP sends the names of plugin metrics unchanged
+  ([ADR-0011](0011-otlp-output-sink.md)).
+- `--print-schema` writes a JSON description of the core and portable
+  metrics, with the selected backends. It is not a JSON Schema and does
+  not list the loaded plugins.
+- There is no Protobuf output: OTLP uses JSON, and the gRPC stream does
+  not exist ([ADR-0005](0005-streaming-subscriber-api.md)).

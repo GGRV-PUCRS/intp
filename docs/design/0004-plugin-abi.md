@@ -64,8 +64,9 @@ attribute, descriptor name, default ABI range).
 
 We considered separating "subscriber" (live consumer of the sample
 stream) into a fourth kind but concluded that subscribers are not
-plugins — they live on the *outside* of `libintp`, talking over the
-gRPC streaming API. Plugin = code that runs inside libintp.
+plugins — they live on the *outside* of `libintp` and take the samples
+from it ([ADR-0005](0005-streaming-subscriber-api.md)). Plugin = code that
+runs inside libintp.
 
 ### Capability declarations
 
@@ -100,9 +101,9 @@ exist today.)
   preserved across minor and patch releases. Breaking changes
   require a major-version bump and an ADR.
 - **`abi_min` / `abi_max`** lets a plugin built against e.g.
-  ABI v3 declare it also works under v2; the loader picks the
-  newest ABI in the intersection of plugin's range and libintp's
-  range.
+  ABI v3 declare it also works under v2; the loader accepts the plugin
+  when its range fits the ABI version of `libintp`. As of 0.11.0 it
+  compares `abi_min` only.
 
 CI runs `abidiff` against the latest release tag on pull requests that
 change the public headers or the library. Before 1.0 it only reports.
@@ -167,6 +168,6 @@ an ADR.
   with a given name is used. `--enable-plugin` and `--disable-plugin`
   choose among the plugins found.
 - A plugin descriptor whose `kind` is unknown is rejected with a
-  warning — this is the forward-compatibility hook for future
+  message under `-v` — this is the forward-compatibility hook for future
   kinds (we may eventually add `transform` plugins for sample
   preprocessing, but that is out of v1.0 scope).

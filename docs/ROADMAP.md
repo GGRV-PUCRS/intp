@@ -91,7 +91,7 @@ choice.
 **Artefact:** the chosen variant's code lives at the root of *this*
 repository, with:
 
-- A versioned, documented CLI surface (`intp --help`, `intp(8)`
+- A versioned, documented CLI surface (`intp --help`, `intp(1)`
   manpage, machine-readable output formats).
 - A minimum-viable test suite, including at least one
   workload-pair-based interference smoke test.
@@ -315,18 +315,18 @@ in `across-intp` is the source of truth for citing this work.
 ### Naming and namespace
 
 The string `intp` is short and intuitive but also collision-prone.
-Before Stage 4, a sweep of namespaces will be needed: Debian
-(`apt-cache search intp`), Ubuntu, Launchpad, AUR, COPR, nixpkgs,
-PyPI, crates.io, npm, GitHub. The fallback name is `intp-profiler`,
-held in reserve.
+Before the first upload to an archive, check that the name is free
+there: Debian (`apt-cache search intp`), Ubuntu, Launchpad, AUR, COPR,
+nixpkgs, PyPI, crates.io, npm, GitHub. The fallback name is
+`intp-profiler`, held in reserve.
 
 ### Honest scope
 
 Each stage adds new scope only where it serves the goal of an
 installable, maintainable utility. Features that exist only in the
-research repository (the seven-way comparison harness, the historical
+research repository (the comparison harness, the historical
 SystemTap variants) stay there. The shipped `intp` is the minimum
-that delivers the seven metrics reliably.
+that delivers the seven core metrics reliably.
 
 ---
 
