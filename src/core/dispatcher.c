@@ -117,6 +117,7 @@ static void start_first_interval(struct intp_ctx *ctx)
 	timespec_add_ns(&ctx->next_deadline,
 			(int64_t)ctx->opts.interval_ms * 1000000);
 	ctx->deadline_armed = true;
+	intp_core_next_tick();
 
 	for (size_t m = 0; m < INTP_CORE_METRICS_COUNT; m++)
 		intp_core_read_metric(&ctx->sel[m], &s);
@@ -147,6 +148,7 @@ int intp_core_sample(struct intp_ctx *ctx, struct intp_sample *out)
 	if (rc != 0)
 		return -rc;
 	advance_deadline(&ctx->next_deadline, ctx->opts.interval_ms);
+	intp_core_next_tick();
 
 	ctx->buf.len = 0;
 	for (size_t m = 0; m < INTP_CORE_METRICS_COUNT; m++) {

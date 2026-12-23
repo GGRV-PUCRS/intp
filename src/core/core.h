@@ -141,6 +141,11 @@ typedef int (*intp_core_read_fn)(struct intp_core_sample *out,
 /* CLOCK_MONOTONIC, in seconds. */
 double intp_core_now(void);
 
+/* The number of the sample being taken. What several backends share, such
+ * as the counters in the BPF maps, is read once for each. */
+unsigned int intp_core_tick(void);
+void intp_core_next_tick(void);
+
 /* Call a backend's read() with the time since *base_at, when it last took
  * its baseline, and move that when it takes a new one. A sample can cover
  * more than one interval: the reading before it failed, or intp was held

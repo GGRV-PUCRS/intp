@@ -58,18 +58,20 @@ static int blk_ebpf_init(void)
 
 static int blk_ebpf_read(struct intp_core_sample *out, double interval_sec)
 {
-	if (!bs.valid || interval_sec <= 0)
+	(void)interval_sec;
+	if (!bs.valid)
 		return -1;
 
 	struct intp_counters d_cg, d_g;
+	double sec;
 
-	if (intp_ebpf_read(INTP_EBPF_SHIM_BLK, interval_sec, &d_cg, &d_g) != 0)
+	if (intp_ebpf_read(&sec, &d_cg, &d_g) != 0)
 		return -1;
 
 	/* v3.3: per-cgroup delta with a target, host-wide otherwise
 	 * (agg_global accumulates svctm unconditionally). */
 	const struct intp_counters *d = bs.cgroup_mode ? &d_cg : &d_g;
-	double interval_ns = interval_sec * 1e9;
+	double interval_ns = sec * 1e9;
 
 	out->value =
 		intp_ebpf_safe_pct((double)d->blk_svctm_ns_sum, interval_ns);

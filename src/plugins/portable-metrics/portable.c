@@ -471,15 +471,14 @@ static void pebpf_cleanup(struct pebpf_state *ps)
 	memset(ps, 0, sizeof(*ps));
 }
 
-/* This tick's counter delta for the target scope, or NULL. */
-static const struct intp_counters *pebpf_delta(struct pebpf_state *ps, int shim,
-					       double iv,
+/* The counters of this sample for the target scope and the seconds that they
+ * cover, or NULL. */
+static const struct intp_counters *pebpf_delta(struct pebpf_state *ps,
+					       double *sec,
 					       struct intp_counters *d_cg,
 					       struct intp_counters *d_g)
 {
-	if (!ps->valid || iv <= 0.0)
-		return NULL;
-	if (intp_ebpf_read(shim, iv, d_cg, d_g) != 0)
+	if (!ps->valid || intp_ebpf_read(sec, d_cg, d_g) != 0)
 		return NULL;
 	return ps->cgroup_mode ? d_cg : d_g;
 }
@@ -493,15 +492,17 @@ static int ebpf_schedlat_init(void)
 static int ebpf_schedlat_read(struct intp_core_sample *out, double iv)
 {
 	struct intp_counters d_cg, d_g;
+	double sec;
 	const struct intp_counters *d =
-		pebpf_delta(&pe_schedlat, INTP_EBPF_SHIM_SCHEDLAT, iv, &d_cg,
-			    &d_g);
+		pebpf_delta(&pe_schedlat, &sec, &d_cg, &d_g);
+
+	(void)iv;
 
 	if (!d)
 		return -1;
 
 	double avail_ns =
-		iv * 1.0e9 *
+		sec * 1.0e9 *
 		(pe_schedlat.num_cores > 0 ? pe_schedlat.num_cores : 1);
 
 	out->value =
@@ -523,12 +524,14 @@ static int ebpf_psp_init(void)
 static int ebpf_psp_read(struct intp_core_sample *out, double iv)
 {
 	struct intp_counters d_cg, d_g;
-	const struct intp_counters *d =
-		pebpf_delta(&pe_psp, INTP_EBPF_SHIM_PSP, iv, &d_cg, &d_g);
+	double sec;
+	const struct intp_counters *d = pebpf_delta(&pe_psp, &sec, &d_cg, &d_g);
+
+	(void)iv;
 
 	if (!d)
 		return -1;
-	out->value = (double)d->psp_count / iv;
+	out->value = (double)d->psp_count / sec;
 	out->status = INTP_CORE_OK;
 	out->backend_id = "ebpf_psp";
 	out->note = NULL;
@@ -546,13 +549,15 @@ static int ebpf_idle_init(void)
 static int ebpf_idle_read(struct intp_core_sample *out, double iv)
 {
 	struct intp_counters d_cg, d_g;
+	double sec;
 	const struct intp_counters *d =
-		pebpf_delta(&pe_idle, INTP_EBPF_SHIM_IDLE_PREEMPT, iv, &d_cg,
-			    &d_g);
+		pebpf_delta(&pe_idle, &sec, &d_cg, &d_g);
+
+	(void)iv;
 
 	if (!d)
 		return -1;
-	out->value = (double)d->idle_preempt_count / iv;
+	out->value = (double)d->idle_preempt_count / sec;
 	out->status = INTP_CORE_OK;
 	out->backend_id = "ebpf_idle_preempt";
 	out->note = NULL;
@@ -575,13 +580,15 @@ static int ebpf_membw_init(void)
 static int ebpf_membw_read(struct intp_core_sample *out, double iv)
 {
 	struct intp_counters d_cg, d_g;
+	double sec;
 	const struct intp_counters *d =
-		pebpf_delta(&pe_membw, INTP_EBPF_SHIM_MEMBW_EST, iv, &d_cg,
-			    &d_g);
+		pebpf_delta(&pe_membw, &sec, &d_cg, &d_g);
+
+	(void)iv;
 
 	if (!d)
 		return -1;
-	out->value = ((double)d->llc_misses * 64.0 / iv) / 1.0e6; /* MB/s */
+	out->value = ((double)d->llc_misses * 64.0 / sec) / 1.0e6; /* MB/s */
 	out->status = INTP_CORE_OK;
 	out->backend_id = "ebpf_llc_misses";
 	out->note = NULL;

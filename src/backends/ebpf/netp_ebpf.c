@@ -121,16 +121,16 @@ static int netp_ebpf_init(void)
 
 static int netp_ebpf_read(struct intp_core_sample *out, double interval_sec)
 {
-	if (!ne.valid || interval_sec <= 0)
+	(void)interval_sec;
+	if (!ne.valid)
 		return -1;
 
 	struct intp_counters d_cg, d_g;
-
-	if (intp_ebpf_read(INTP_EBPF_SHIM_NETP, interval_sec, &d_cg, &d_g) != 0)
-		return -1;
-
-	double v;
+	double sec, v;
 	const char *note = NULL;
+
+	if (ne.mode != NETP_EBPF_VM && intp_ebpf_read(&sec, &d_cg, &d_g) != 0)
+		return -1;
 
 	switch (ne.mode) {
 	case NETP_EBPF_VM:
@@ -144,8 +144,7 @@ static int netp_ebpf_read(struct intp_core_sample *out, double interval_sec)
 		 * ONLY to the target cgroup, so agg_global.netp_* is
 		 * the target's bytes (v3.3 compute_sample). */
 		double cg_bps =
-			(double)(d_g.netp_tx_bytes + d_g.netp_rx_bytes) /
-			interval_sec;
+			(double)(d_g.netp_tx_bytes + d_g.netp_rx_bytes) / sec;
 		v = intp_ebpf_safe_pct(cg_bps, (double)ne.nic_speed_bps);
 		break;
 	}
@@ -156,7 +155,7 @@ static int netp_ebpf_read(struct intp_core_sample *out, double interval_sec)
 		 * canonical system-wide netp. */
 		double dev_bps = (double)(d_g.netp_dev_tx_bytes +
 					  d_g.netp_dev_rx_bytes) /
-				 interval_sec;
+				 sec;
 		v = intp_ebpf_safe_pct(dev_bps, (double)ne.nic_speed_bps);
 		break;
 	}

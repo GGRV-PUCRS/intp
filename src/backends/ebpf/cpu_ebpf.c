@@ -89,16 +89,18 @@ static int cpu_ebpf_init(void)
 
 static int cpu_ebpf_read(struct intp_core_sample *out, double interval_sec)
 {
-	if (!cs.valid || interval_sec <= 0)
+	(void)interval_sec;
+	if (!cs.valid)
 		return -1;
 
 	struct intp_counters d_cg, d_g;
+	double sec;
 
-	if (intp_ebpf_read(INTP_EBPF_SHIM_CPU, interval_sec, &d_cg, &d_g) != 0)
+	if (intp_ebpf_read(&sec, &d_cg, &d_g) != 0)
 		return -1;
 
 	const struct intp_counters *d = cs.cgroup_mode ? &d_cg : &d_g;
-	double interval_ns = interval_sec * 1e9;
+	double interval_ns = sec * 1e9;
 	double cpu_ns_available = interval_ns * cs.basis;
 
 	out->value =

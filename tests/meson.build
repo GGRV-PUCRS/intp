@@ -43,6 +43,13 @@ test('live/pid-threads',
      timeout: 120,
 )
 
+test('live/held-up',
+     find_program('regression/test-held-up.sh'),
+     args: [meson.project_build_root() / 'src/cli/intp'],
+     suite: 'live',
+     timeout: 120,
+)
+
 test('live/ebpf-no-ctxsw-amplification',
      find_program('regression/test-no-ctxsw-amplification.sh'),
      args: [meson.project_build_root() / 'src/cli/intp'],

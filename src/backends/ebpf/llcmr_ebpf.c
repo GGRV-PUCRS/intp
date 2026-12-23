@@ -80,13 +80,14 @@ static int llcmr_ebpf_init(void)
 
 static int llcmr_ebpf_read(struct intp_core_sample *out, double interval_sec)
 {
-	if (!ls.valid || interval_sec <= 0)
+	(void)interval_sec;
+	if (!ls.valid)
 		return -1;
 
 	struct intp_counters d_cg, d_g;
+	double sec;
 
-	if (intp_ebpf_read(INTP_EBPF_SHIM_LLCMR, interval_sec, &d_cg, &d_g) !=
-	    0)
+	if (intp_ebpf_read(&sec, &d_cg, &d_g) != 0)
 		return -1;
 
 	const struct intp_counters *d = ls.cgroup_mode ? &d_cg : &d_g;

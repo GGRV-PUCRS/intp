@@ -33,21 +33,6 @@ enum intp_ebpf_prog_bit {
 	INTP_EBPF_REGIME = 1 << 7,   /* tp_schedlat (psp + idle_preempt)  */
 };
 
-/* Shim identities for the once-per-tick snapshot consumer mask. */
-enum intp_ebpf_shim {
-	INTP_EBPF_SHIM_NETP = 0,
-	INTP_EBPF_SHIM_NETS,
-	INTP_EBPF_SHIM_BLK,
-	INTP_EBPF_SHIM_LLCMR,
-	INTP_EBPF_SHIM_CPU,
-	/* system.portable.* consumers (ADR-0013) */
-	INTP_EBPF_SHIM_SCHEDLAT,
-	INTP_EBPF_SHIM_PSP,
-	INTP_EBPF_SHIM_IDLE_PREEMPT,
-	INTP_EBPF_SHIM_MEMBW_EST,
-	INTP_EBPF_SHIM_COUNT
-};
-
 /* First acquire: open/load/attach the skeleton, resolve the cgroup
  * target, push struct intp_config, prime the snapshot baseline. The
  * cache counters are left out; see intp_ebpf_open_llc().
@@ -86,12 +71,12 @@ int intp_ebpf_llc_arch(void);
  * backend step aside (defer) so the PID attribution is kept. */
 int intp_ebpf_pid_target(void);
 
-/* Snapshot accessor: the dispatcher calls the shims sequentially each
- * tick; the loader snapshots the maps ONCE per tick (re-snapshot when a
- * shim_id repeats — consumer mask) and serves every shim the same
- * counters_diff. For system-wide runs *d_cg is all-zero. Returns 0 on
- * success. */
-int intp_ebpf_read(int shim_id, double interval_sec, struct intp_counters *d_cg,
+/* Snapshot accessor: the loader reads the maps ONCE per sample, for the
+ * first shim that asks (again for the next one when that fails), and serves
+ * every shim the same counters_diff. *sec is the time that it covers: the
+ * shims divide by it and not by the interval_sec that the core gives them.
+ * For system-wide runs *d_cg is all-zero. Returns 0 on success. */
+int intp_ebpf_read(double *sec, struct intp_counters *d_cg,
 		   struct intp_counters *d_global);
 
 /* safe_pct — ported VERBATIM from v3.3 intp_agg.c (compute_sample's

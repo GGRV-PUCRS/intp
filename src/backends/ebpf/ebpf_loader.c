@@ -18,8 +18,8 @@
  *   - open/close_cache_counters: the perf LLC attach, in
  *     intp_ebpf_open_llc() because only llcmr and membw_est need it.
  *   - the main loop's per-interval "read maps, counters_diff" step:
- *     intp_ebpf_read() with a consumer mask so the maps are snapshot
- *     ONCE per dispatcher tick and all shims see the same diff.
+ *     intp_ebpf_read(), which snapshots the maps ONCE per sample, so all
+ *     shims see the same diff.
  *
  * compute_sample() formula slices live in the per-metric shims.
  */
@@ -360,9 +360,11 @@ static struct {
 	perf_attach_t perf_refs;
 	perf_attach_t perf_miss;
 
-	/* once-per-tick snapshot (consumer mask) */
-	unsigned int consumed_mask;
+	/* the last snapshot, and its difference to the one before */
+	unsigned int tick; /* the sample that it was taken for */
+	double at;	   /* intp_core_now() */
 	struct intp_counters prev_g, prev_c;
+	double d_sec;
 	struct intp_counters d_g, d_c;
 } st = {.cgroup_fd = -1};
 
@@ -396,18 +398,16 @@ static int read_global_aggregate(struct intp_counters *out)
 }
 
 /* Read agg_per_cgroup[cgid] (a plain HASH, single struct per key) into
- * out. Returns 0 on success, -1 if the slot does not yet exist (no
- * events charged to the target cgroup this run -> caller treats as
- * all-zero). */
+ * out: all zero while the slot does not exist (no events charged to the
+ * target cgroup this run). Returns -1 when it cannot be read. */
 static int read_per_cgroup_aggregate(__u64 cgid, struct intp_counters *out)
 {
 	memset(out, 0, sizeof(*out));
 
 	int fd = bpf_map__fd(st.skel->maps.agg_per_cgroup);
 
-	if (bpf_map_lookup_elem(fd, &cgid, out) != 0)
-		return -1; /* not created yet; out already zeroed */
-	return 0;
+	return bpf_map_lookup_elem(fd, &cgid, out) == 0 || errno == ENOENT ? 0
+									   : -1;
 }
 
 /* libbpf log filter: warnings always reach stderr; INFO/DEBUG are gated
@@ -466,7 +466,6 @@ static void teardown(void)
 	st.llc_tried = 0;
 	st.have_cgroup = 0;
 	st.vm_mode = 0;
-	st.consumed_mask = 0;
 	memset(&st.cfg, 0, sizeof(st.cfg));
 	memset(&st.prev_g, 0, sizeof(st.prev_g));
 	memset(&st.prev_c, 0, sizeof(st.prev_c));
@@ -477,11 +476,15 @@ static void teardown(void)
 /* Prime the snapshot baseline (v3.3 pre-loop reads). */
 static int prime_baseline(void)
 {
+	st.tick = intp_core_tick();
+	st.at = intp_core_now();
+	st.d_sec = 0;
 	if (read_global_aggregate(&st.prev_g) != 0)
 		return -1;
-	memset(&st.prev_c, 0, sizeof(st.prev_c));
 	if (st.have_cgroup)
-		read_per_cgroup_aggregate(st.cfg.target_cgid, &st.prev_c);
+		return read_per_cgroup_aggregate(st.cfg.target_cgid,
+						 &st.prev_c);
+	memset(&st.prev_c, 0, sizeof(st.prev_c));
 	return 0;
 }
 
@@ -607,7 +610,6 @@ int intp_ebpf_acquire(void)
 	if (prime_baseline() != 0)
 		goto fail;
 
-	st.consumed_mask = 0;
 	st.refcnt = 1;
 	return 0;
 
@@ -648,9 +650,9 @@ int intp_ebpf_open_llc(void)
 	}
 	st.attached |= INTP_EBPF_LLC;
 	/* The references started counting before the misses. Start the
-	 * first interval after both, unless one was already read. */
-	if (st.consumed_mask == 0)
-		prime_baseline();
+	 * first interval after both, unless a sample was already taken. */
+	if (st.tick == intp_core_tick())
+		(void)prime_baseline();
 	return 1;
 }
 
@@ -687,51 +689,42 @@ int intp_ebpf_pid_target(void)
 	return t && !t->cgroup_path && t->n_pids > 0;
 }
 
-/* Snapshot the maps and diff against the previous tick (the per-tick
- * body of v3.3's main loop). */
+/* Snapshot the maps and diff against the previous one (the per-tick body
+ * of v3.3's main loop). */
 static int snapshot(void)
 {
 	struct intp_counters cur_g, cur_c;
+	double now = intp_core_now();
 
 	if (read_global_aggregate(&cur_g) != 0)
 		return -1;
 	memset(&cur_c, 0, sizeof(cur_c));
-	if (st.have_cgroup)
-		read_per_cgroup_aggregate(st.cfg.target_cgid, &cur_c);
+	if (st.have_cgroup &&
+	    read_per_cgroup_aggregate(st.cfg.target_cgid, &cur_c) != 0)
+		return -1;
 
 	counters_diff(&cur_g, &st.prev_g, &st.d_g);
 	counters_diff(&cur_c, &st.prev_c, &st.d_c);
 	st.prev_g = cur_g;
 	st.prev_c = cur_c;
+	st.d_sec = now - st.at;
+	st.at = now;
+	st.tick = intp_core_tick();
 	return 0;
 }
 
-int intp_ebpf_read(int shim_id, double interval_sec, struct intp_counters *d_cg,
+int intp_ebpf_read(double *sec, struct intp_counters *d_cg,
 		   struct intp_counters *d_global)
 {
-	(void)interval_sec; /* shims apply it in their formula slices */
-
 	if (st.refcnt <= 0 || !st.skel)
 		return -1;
-	if (shim_id < 0 || shim_id >= INTP_EBPF_SHIM_COUNT)
+	if (st.tick != intp_core_tick() && snapshot() != 0)
 		return -1;
+	if (st.d_sec <= 0)
+		return -1; /* only the baseline was read */
 
-	/* Consumer mask: the dispatcher calls the shims sequentially
-	 * once per tick, so a repeated shim_id means a new tick has
-	 * started — re-snapshot; every shim within one tick gets the
-	 * SAME diff. */
-	unsigned int bit = 1u << shim_id;
-
-	if (st.consumed_mask == 0 || (st.consumed_mask & bit)) {
-		if (snapshot() != 0)
-			return -1;
-		st.consumed_mask = 0;
-	}
-	st.consumed_mask |= bit;
-
-	if (d_cg)
-		*d_cg = st.d_c;
-	if (d_global)
-		*d_global = st.d_g;
+	*sec = st.d_sec;
+	*d_cg = st.d_c;
+	*d_global = st.d_g;
 	return 0;
 }

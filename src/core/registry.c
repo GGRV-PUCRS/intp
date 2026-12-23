@@ -132,6 +132,18 @@ double intp_core_now(void)
 	return (double)ts.tv_sec + (double)ts.tv_nsec / 1e9;
 }
 
+static unsigned int g_tick;
+
+unsigned int intp_core_tick(void)
+{
+	return g_tick;
+}
+
+void intp_core_next_tick(void)
+{
+	g_tick++;
+}
+
 int intp_core_timed_read(intp_core_read_fn read, double *base_at,
 			 struct intp_core_sample *out)
 {

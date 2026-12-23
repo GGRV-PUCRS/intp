@@ -73,15 +73,17 @@ static int nets_ebpf_init(void)
 
 static int nets_ebpf_read(struct intp_core_sample *out, double interval_sec)
 {
-	if (!ns.valid || interval_sec <= 0)
+	(void)interval_sec;
+	if (!ns.valid)
 		return -1;
 
 	struct intp_counters d_cg, d_g;
+	double sec;
 
-	if (intp_ebpf_read(INTP_EBPF_SHIM_NETS, interval_sec, &d_cg, &d_g) != 0)
+	if (intp_ebpf_read(&sec, &d_cg, &d_g) != 0)
 		return -1;
 
-	double interval_ns = interval_sec * 1e9;
+	double interval_ns = sec * 1e9;
 	double net_lat_total =
 		(double)(d_g.nets_tx_lat_ns_sum + d_g.nets_rx_lat_ns_sum);
 	double nets_sys_pct = intp_ebpf_safe_pct(net_lat_total, interval_ns);
