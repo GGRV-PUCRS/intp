@@ -35,7 +35,8 @@ const char *procutil_path(const char *path, char *buf, size_t size);
 
 /* Whether a failure to read a file of /proc, with errno set to 0 before it,
  * means that the process or the device is gone. Any other one, such as the
- * lack of descriptors, says nothing about it. */
+ * lack of descriptors, says nothing about it. A process that /proc hides can
+ * look like one that is gone: see procutil_is_hidden(). */
 int procutil_gone(void);
 
 int procutil_read_file(const char *path, char *buf, size_t bufsize);

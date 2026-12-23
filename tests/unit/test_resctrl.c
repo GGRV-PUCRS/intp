@@ -451,35 +451,38 @@ static void put_process(int pid, int tid1, int tid2)
 	}
 }
 
+/* Above the limit of the kernel, so that no process of the host has it. */
+#define PID 2147480100
+
 /* Threads that start others before they are in the group. The tasks of the
- * group are the children of thread 100 as well: whatever joins is a process
- * that 100 has started, and shows a second thread from then on. */
+ * group are the children of the first thread as well: whatever joins is a
+ * process that it has started, and shows a second thread from then on. */
 static void test_births(void)
 {
 	const struct intp_core_backend *b = backend("mbw", "resctrl_mbm");
 
 	put_resctrl(1);
 	target.cgroup_path = NULL;
-	target.pids[0] = 100;
+	target.pids[0] = PID;
 	target.n_pids = 1;
 	intp_core_target_set(&target);
-	fake.tasks = "/proc/100/task/100/children";
-	put_process(100, 100, 101);
-	put_process(101, 101, 102);
+	fake.tasks = "/proc/2147480100/task/2147480100/children";
+	put_process(PID, PID, PID + 1);
+	put_process(PID + 1, PID + 1, PID + 2);
 	INTP_EXPECT_EQ(b->init(), 0);
 
 	/* In the order of the directory, but each once. */
 	const char *tasks = content(fake.tasks);
 
-	INTP_EXPECT_EQ(strlen(tasks), strlen("100\n101\n102\n"));
+	INTP_EXPECT_EQ(strlen(tasks), 3 * strlen("2147480100\n"));
 	INTP_EXPECT(strstr(tasks, "100\n") && strstr(tasks, "101\n") &&
 		    strstr(tasks, "102\n"));
 	b->cleanup();
 
 	/* It never ends. */
 	put(fake.tasks, "%s", "");
-	for (int pid = 101; pid < 150; pid++)
-		put_process(pid, pid, pid + 1);
+	for (int i = 1; i < 50; i++)
+		put_process(PID + i, PID + i, PID + i + 1);
 	errno = 0;
 	INTP_EXPECT(b->init() < 0);
 	INTP_EXPECT_EQ(errno, EAGAIN);

@@ -325,7 +325,7 @@ static int tidacc_scan(struct tidacc *a, tid_reader_fn rd,
 
 		errno = 0;
 		if (rd(tid_buf[i], &v) != 0) {
-			if (!procutil_gone())
+			if (!procutil_gone() || procutil_is_hidden(tid_buf[i]))
 				return -1;
 			continue; /* exited mid-scan */
 		}

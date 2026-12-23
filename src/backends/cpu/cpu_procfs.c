@@ -193,7 +193,7 @@ static int pid_jiffies_used(unsigned long *used)
 		errno = 0;
 		if (procutil_read_proc_stat(t->pids[i], &u, &s) == 0)
 			now[i] = u + s;
-		else if (!procutil_gone())
+		else if (!procutil_gone() || procutil_is_hidden(t->pids[i]))
 			return -1;
 		if (now[i] > pid_state.jiffies[i])
 			*used += now[i] - pid_state.jiffies[i];

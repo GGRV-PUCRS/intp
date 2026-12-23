@@ -469,7 +469,7 @@ int procutil_read_proc_tasks(pid_t pid, pid_t *out, size_t max)
 	DIR *d = procutil_opendir(p);
 
 	if (!d)
-		return procutil_gone() ? 0 : -1;
+		return procutil_gone() && !procutil_is_hidden(pid) ? 0 : -1;
 
 	size_t n = 0;
 	struct dirent *de;

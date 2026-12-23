@@ -65,55 +65,78 @@ static void test_cpu_system(void)
 	b->cleanup();
 }
 
+static const char *proc_dir(int pid)
+{
+	static char p[32];
+
+	snprintf(p, sizeof(p), "/proc/%d", pid);
+	return p;
+}
+
+/* Above the limit of the kernel, so that no process of the host has them. */
+#define PID_A 2147480100
+#define PID_B 2147480200
+
 static void test_cpu_pid(void)
 {
 	const struct intp_core_backend *b = backend("cpu", "procfs_pid");
 
 	target.n_pids = 2;
-	target.pids[0] = 100;
-	target.pids[1] = 200;
+	target.pids[0] = PID_A;
+	target.pids[1] = PID_B;
 	intp_core_target_set(&target);
 	put_stat(0, 1000);
-	put_pid(100, 50, 50);
-	put_pid(200, 500, 500);
+	put_pid(PID_A, 50, 50);
+	put_pid(PID_B, 500, 500);
 	INTP_EXPECT_EQ(b->init(), 0);
 
 	put_stat(0, 1100);
-	put_pid(100, 55, 55);
-	put_pid(200, 510, 510);
+	put_pid(PID_A, 55, 55);
+	put_pid(PID_B, 510, 510);
 	EXPECT_SAMPLE(b, 1, 30);
 
 	/* No tick. */
-	put_pid(100, 60, 60);
+	put_pid(PID_A, 60, 60);
 	EXPECT_SAMPLE(b, 1, UNREAD);
 
 	/* One of them cannot be read. The one before it is not forgotten. */
 	put_stat(0, 1200);
-	block("/proc/200/stat");
+	block("/proc/2147480200/stat");
 	EXPECT_SAMPLE(b, 1, UNREAD);
 	put_stat(0, 1300);
-	put_pid(200, 520, 520);
+	put_pid(PID_B, 520, 520);
 	EXPECT_SAMPLE(b, 1, 15);
 
 	/* One of them ended. */
 	put_stat(0, 1400);
-	put_pid(100, 65, 65);
-	take("/proc/200/stat");
+	put_pid(PID_A, 65, 65);
+	take("/proc/2147480200/stat");
 	EXPECT_SAMPLE(b, 1, 10);
 
 	/* The clock started over. */
 	put_stat(0, 100);
-	put_pid(100, 75, 75);
+	put_pid(PID_A, 75, 75);
 	EXPECT_SAMPLE(b, 1, REBASED);
 	put_stat(0, 200);
-	put_pid(100, 80, 80);
+	put_pid(PID_A, 80, 80);
 	EXPECT_SAMPLE(b, 1, 10);
 	b->cleanup();
 
 	/* Without the count of one of them there is no baseline. */
-	put_pid(200, 0, 0);
-	block("/proc/200/stat");
+	put_pid(PID_B, 0, 0);
+	block("/proc/2147480200/stat");
 	INTP_EXPECT(b->init() != 0);
+
+	/* /proc hides one that is there, such as this one, from now on. */
+	target.pids[1] = getpid();
+	intp_core_target_set(&target);
+	put_pid(getpid(), 10, 10);
+	INTP_EXPECT_EQ(b->init(), 0);
+	remove_tree(in_root(proc_dir(getpid())));
+	put_stat(0, 300);
+	put_pid(PID_A, 85, 85);
+	EXPECT_SAMPLE(b, 1, UNREAD);
+	b->cleanup();
 	target.n_pids = 0;
 	intp_core_target_set(&target);
 }
@@ -793,6 +816,17 @@ static void test_threads(void)
 	/* The list of the threads of one of the processes. */
 	remove_tree(in_root("/proc/300/task"));
 	put("/proc/300/task", "not a directory\n");
+	INTP_EXPECT(isnan(read_portable(i)));
+	intp_portable_cleanup();
+
+	/* /proc hides one that is there, such as this one, from now on. */
+	target.pids[0] = getpid();
+	intp_core_target_set(&target);
+	put_wait(getpid(), 5000);
+	INTP_EXPECT_EQ(intp_portable_select_and_init(), 0);
+	i = portable("schedlat", "schedstat_pid");
+	remove_tree(in_root(proc_dir(getpid())));
+	put_wait(400, 6000);
 	INTP_EXPECT(isnan(read_portable(i)));
 	intp_portable_cleanup();
 	target.n_pids = 0;
