@@ -67,14 +67,26 @@ long detect_memory_bandwidth_max_bps(void);
 /* How the ceiling above was derived, e.g. "4 memory channels (dmidecode:
  * 4 DIMMs) x 4400 MT/s (dmidecode) x 8 B". Static storage; never NULL. */
 const char *detect_memory_bandwidth_source(void);
-/* 1 when a factor fell back to a default (no channel source at all, or
- * no dmidecode speed): the ceiling is a guess and mbw percentages
- * computed against it are not absolute. */
+/* 1 when a factor is a guess (nothing tells the channels, or which DIMMs share
+ * one, or the speed): mbw percentages are then not absolute. */
 int detect_memory_bandwidth_is_fallback(void);
 /* Pieces of the ceiling, exposed for the unit tests. */
-int detect_mbw_imc_boxes(const char *devices_dir);	    /* uncore_imc_<N> */
-int detect_mbw_edac_channels(const char *mc_dir);	    /* 0 if unusable */
-int detect_mbw_parse_dmi(const char *text, long *speed_mt); /* DIMMs */
+int detect_mbw_imc_boxes(const char *devices_dir); /* uncore_imc_<N> */
+int detect_mbw_edac_channels(const char *mc_dir);  /* 0 if unusable */
+struct detect_mbw_found {
+	int edac, dimms, boxes; /* what the three functions give, or 0 */
+	int named; /* channels in the names of the DIMMs; 0: not in all */
+	int sockets;
+	long speed_mt; /* 0: unknown */
+};
+/* From the output of dmidecode: the DIMMs, their channels and their speed. */
+void detect_mbw_parse_dmi(const char *text, struct detect_mbw_found *f);
+/* The populated channels of all sockets, in how[] where the number is from, and
+ * in *fallback whether it is a guess. cpuinfo: the text of /proc/cpuinfo. */
+int detect_mbw_channels(const struct detect_mbw_found *f, const char *cpuinfo,
+			char *how, size_t len, int *fallback);
+/* The ceiling of such a host, which the two functions above describe then. */
+long detect_mbw_ceiling(const struct detect_mbw_found *f, const char *cpuinfo);
 /* netp denominator interface: the default route first, then a physical
  * interface that is up (see detect.c). Static storage; never NULL. */
 const char *detect_default_iface(void);

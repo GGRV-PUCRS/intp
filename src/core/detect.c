@@ -27,10 +27,12 @@
 #include <ctype.h>
 #include <dirent.h>
 #include <errno.h>
+#include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -702,9 +704,12 @@ long detect_llc_size_bytes(void)
  * Channel sources, best first:
  *   1. EDAC (no root): distinct (memory controller, channel) pairs whose
  *      DIMM has a size;
- *   2. dmidecode type 17 (root): populated DIMMs, capped at uncore_imc
- *      boxes x sockets when two DIMMs share a channel;
- *   3. uncore_imc boxes x sockets: every channel assumed populated;
+ *   2. dmidecode type 17 (root): populated DIMMs, capped at the channels of
+ *      all sockets when two DIMMs share one, or flagged as a fallback where
+ *      intp does not know how many there are: twice too many is possible.
+ *      When the names of the DIMMs have fewer channels, those are taken, and
+ *      flagged too, since every firmware has names of its own;
+ *   3. the channels of all sockets, each assumed populated;
  *   4. 2 channels, flagged as a fallback.
  * The speed comes from dmidecode (root) or is the flagged DDR4 default.
  * The DDR4 default is what produced the 42656 MB/s ceiling in the banked
@@ -740,6 +745,69 @@ int detect_mbw_imc_boxes(const char *devices_dir)
 	}
 	closedir(d);
 	return n;
+}
+
+/* The memory channels that a socket has, or 0 if unknown. cpuinfo: the text of
+ * /proc/cpuinfo. */
+static int socket_channels(int boxes, const char *cpuinfo)
+{
+	static const struct {
+		const char *name;
+		int channels;
+	} amd[] = {
+		{"EPYC 7", 8}, {"Threadripper PRO", 8}, {"Threadripper", 4},
+		{"Ryzen", 2},  {"Athlon", 2},
+	};
+
+	if (boxes > 0)
+		return boxes;
+	if (detect_amd_zen1_3(cpuinfo))
+		for (size_t i = 0; i < sizeof(amd) / sizeof(amd[0]); i++)
+			if (strstr(cpuinfo, amd[i].name))
+				return amd[i].channels;
+	return 0;
+}
+
+int detect_mbw_channels(const struct detect_mbw_found *f, const char *cpuinfo,
+			char *how, size_t len, int *fallback)
+{
+	int each = socket_channels(f->boxes, cpuinfo), most = each * f->sockets;
+	const char *what = f->boxes > 0 ? "uncore_imc" : "channels";
+
+	*fallback = 0;
+	if (f->edac > 0) {
+		snprintf(how, len, "EDAC");
+		return f->edac;
+	}
+	if (f->named > 0 && f->named < f->dimms &&
+	    (most == 0 || f->named < most)) {
+		*fallback = 1;
+		snprintf(how, len,
+			 "dmidecode: %d DIMMs, which share channels by their "
+			 "names",
+			 f->dimms);
+		return f->named;
+	}
+	if (f->dimms > 0 && most > 0 && f->dimms > most) {
+		snprintf(how, len,
+			 "dmidecode: %d DIMMs, capped at %d %s x %d sockets",
+			 f->dimms, each, what, f->sockets);
+		return most;
+	}
+	if (f->dimms > 0) {
+		*fallback = most == 0;
+		snprintf(how, len, "dmidecode: %d DIMMs%s", f->dimms,
+			 most == 0 ? ", which may share channels" : "");
+		return f->dimms;
+	}
+	if (most > 0) {
+		snprintf(how, len, "%d %s x %d sockets, population unknown",
+			 each, what, f->sockets);
+		return most;
+	}
+	*fallback = 1;
+	snprintf(how, len, "default, no EDAC, dmidecode or uncore_imc");
+	return 2;
 }
 
 int detect_mbw_edac_channels(const char *mc_dir)
@@ -815,42 +883,83 @@ int detect_mbw_edac_channels(const char *mc_dir)
 	return usable ? n : 0;
 }
 
-int detect_mbw_parse_dmi(const char *text, long *speed_mt)
+/* The memory channels in the names of the DIMMs. */
+struct channel_names {
+	struct {
+		const char *name;
+		size_t len;
+	} seen[512];
+	int n;
+};
+
+/* Count the channel in the name of a DIMM, as in "P0 CHANNEL A" or
+ * "P0_Node0_Channel0_Dimm0", once. Returns false when it names none. */
+static bool add_channel(struct channel_names *c, const char *name)
+{
+	size_t end = strcspn(name, "\n"), len = 0;
+
+	while (len < end && strncasecmp(name + len, "channel", 7) != 0)
+		len++;
+	if (len == end)
+		return false;
+	len += 7;
+	len += strspn(name + len, " _-");
+	if (!isalnum((unsigned char)name[len]))
+		return false;
+	while (isalnum((unsigned char)name[len]))
+		len++;
+
+	for (int i = 0; i < c->n; i++)
+		if (c->seen[i].len == len &&
+		    memcmp(c->seen[i].name, name, len) == 0)
+			return true;
+	if (c->n == (int)(sizeof(c->seen) / sizeof(c->seen[0])))
+		return false;
+	c->seen[c->n].name = name;
+	c->seen[c->n++].len = len;
+	return true;
+}
+
+void detect_mbw_parse_dmi(const char *text, struct detect_mbw_found *f)
 {
 	/* `dmidecode -t 17` output: one "Memory Device" block per slot.
 	 * "Size: 32 GB" marks a populated slot ("Size: No Module
 	 * Installed" an empty one); "Volatile Size:" and friends are other
-	 * fields. "Configured Clock Speed" is the label dmidecode < 3.1
+	 * fields. The two names of the slot come after it, and either can have
+	 * the channel. "Configured Clock Speed" is the label dmidecode < 3.1
 	 * printed for "Configured Memory Speed". */
-	int dimms = 0;
-	long speed = 0;
+	struct channel_names channels = {.n = 0};
+	int with_name = 0;
+	bool wanted = false; /* a DIMM whose channel is not known yet */
 	const char *line = text;
 
+	f->dimms = 0;
+	f->speed_mt = 0;
 	while (line && *line) {
-		const char *p = line;
+		const char *p = line + strspn(line, " \t");
+		const char *v = p + strcspn(p, ":\n");
 
-		while (*p == ' ' || *p == '\t')
-			p++;
+		if (*v == ':')
+			v += 1 + strspn(v + 1, " ");
 		if (strncmp(p, "Size:", 5) == 0) {
-			p += 5;
-			while (*p == ' ')
-				p++;
-			if (isdigit((unsigned char)*p))
-				dimms++;
+			wanted = isdigit((unsigned char)*v);
+			f->dimms += wanted;
+		} else if (strncmp(p, "Locator:", 8) == 0 ||
+			   strncmp(p, "Bank Locator:", 13) == 0) {
+			if (wanted && add_channel(&channels, v)) {
+				wanted = false;
+				with_name++;
+			}
 		} else if (strncmp(p, "Configured Memory Speed:", 24) == 0 ||
 			   strncmp(p, "Configured Clock Speed:", 23) == 0) {
-			long v = atol(strchr(p, ':') + 1);
-
-			if (v > speed)
-				speed = v;
+			if (atol(v) > f->speed_mt)
+				f->speed_mt = atol(v);
 		}
 		line = strchr(line, '\n');
 		if (line)
 			line++;
 	}
-	if (speed_mt)
-		*speed_mt = speed;
-	return dimms;
+	f->named = with_name == f->dimms ? channels.n : 0;
 }
 
 /* Whole output of `cmd`, NUL-terminated; NULL on failure. Caller frees. */
@@ -891,53 +1000,30 @@ static char *read_command(const char *cmd)
 long detect_memory_bandwidth_max_bps(void)
 {
 	int sockets = detect_num_sockets();
-
-	if (sockets < 1)
-		sockets = 1;
-
-	int boxes = detect_mbw_imc_boxes(PMU_DIR);
-	int edac = detect_mbw_edac_channels("/sys/devices/system/edac/mc");
-	int dimms = 0;
-	long speed_mt = 0;
+	struct detect_mbw_found found = {
+		.edac = detect_mbw_edac_channels("/sys/devices/system/edac/mc"),
+		.boxes = detect_mbw_imc_boxes(PMU_DIR),
+		.sockets = sockets < 1 ? 1 : sockets,
+	};
 
 	if (geteuid() == 0) {
 		char *dmi = read_command("dmidecode -t 17 2>/dev/null");
 
 		if (dmi) {
-			dimms = detect_mbw_parse_dmi(dmi, &speed_mt);
+			detect_mbw_parse_dmi(dmi, &found);
 			free(dmi);
 		}
 	}
+	return detect_mbw_ceiling(&found, cpuinfo_text());
+}
 
-	int channels;
-	int channel_fallback = 0;
+long detect_mbw_ceiling(const struct detect_mbw_found *f, const char *cpuinfo)
+{
 	char how[128];
-
-	if (edac > 0) {
-		channels = edac;
-		snprintf(how, sizeof(how), "EDAC");
-	} else if (dimms > 0 && boxes > 0 && dimms > boxes * sockets) {
-		channels = boxes * sockets;
-		snprintf(how, sizeof(how),
-			 "dmidecode: %d DIMMs, capped at %d uncore_imc x %d "
-			 "sockets",
-			 dimms, boxes, sockets);
-	} else if (dimms > 0) {
-		channels = dimms;
-		snprintf(how, sizeof(how), "dmidecode: %d DIMMs", dimms);
-	} else if (boxes > 0) {
-		channels = boxes * sockets;
-		snprintf(how, sizeof(how),
-			 "%d uncore_imc x %d sockets, population unknown",
-			 boxes, sockets);
-	} else {
-		channels = 2; /* conservative fallback */
-		channel_fallback = 1;
-		snprintf(how, sizeof(how),
-			 "default, no EDAC, dmidecode or uncore_imc");
-	}
-
-	int speed_fallback = 0;
+	int channel_fallback, speed_fallback = 0;
+	int channels = detect_mbw_channels(f, cpuinfo, how, sizeof(how),
+					   &channel_fallback);
+	long speed_mt = f->speed_mt;
 
 	if (speed_mt <= 0) {
 		speed_mt = 2400; /* conservative DDR4 default */
