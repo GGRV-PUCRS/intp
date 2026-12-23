@@ -144,8 +144,8 @@ sys.exit(len(m) != $n or m['app.hello.tick']['plugin'] != 'hello-world')"
         )
 endif
 
-# --serve: "serving" means that it answers, and an address that is taken is
-# an error.
+# --serve: "serving" means that it answers and that a signal ends it, and an
+# address that is taken is an error.
 if prometheus_enabled
         test('cli/serve',
              python,

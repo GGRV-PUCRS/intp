@@ -48,16 +48,19 @@
 #include <microhttpd.h>
 #include <netinet/in.h>
 #include <pthread.h>
+#include <semaphore.h>
 #include <stdarg.h>
 #include <stdint.h>
 #include <time.h>
 
-static volatile sig_atomic_t prom_stop;
+/* Posted by the signal that ends the server. pause() would miss one that
+ * comes right before it. */
+static sem_t prom_stop;
 
 static void prom_signal_handler(int sig)
 {
 	(void)sig;
-	prom_stop = 1;
+	sem_post(&prom_stop);
 }
 
 /* ---- latest-sample snapshot, shared sampler thread -> handlers ---- */
@@ -367,7 +370,8 @@ static void prom_build_labels(struct prom_serve_state *st)
 }
 
 /* Why the server could not start. MHD does not say, and its errno is that
- * of the clean-up; it is nearly always the address. */
+ * of the clean-up; it is nearly always the address, or else it lacked a
+ * thread or a descriptor. */
 static int bind_error(const struct sockaddr_in *sa)
 {
 	int fd = socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0);
@@ -377,7 +381,7 @@ static int bind_error(const struct sockaddr_in *sa)
 		err = errno;
 	if (fd >= 0)
 		close(fd);
-	return err ? -err : -EADDRINUSE;
+	return err ? -err : -EAGAIN;
 }
 
 /* Serve an already-opened context (the CLI path: --serve honors the full
@@ -440,14 +444,15 @@ int intp_core_serve_prometheus_ex(struct intp_ctx *ctx,
 	struct sigaction old_int, old_term;
 	struct sigaction sa_sig = {.sa_handler = prom_signal_handler};
 
+	sem_init(&prom_stop, 0, 0);
 	sigemptyset(&sa_sig.sa_mask);
 	sigaction(SIGINT, &sa_sig, &old_int);
 	sigaction(SIGTERM, &sa_sig, &old_term);
 
 	if (opts->ready)
 		opts->ready(ctx, host, opts->port);
-	while (!prom_stop)
-		pause();
+	while (sem_wait(&prom_stop) != 0)
+		; /* EINTR */
 
 	st.sampler_stop = 1;
 	/* The sampler blocks in clock_nanosleep inside intp_sample; the
@@ -457,6 +462,7 @@ int intp_core_serve_prometheus_ex(struct intp_ctx *ctx,
 
 	sigaction(SIGINT, &old_int, NULL);
 	sigaction(SIGTERM, &old_term, NULL);
+	sem_destroy(&prom_stop);
 	MHD_stop_daemon(d);
 	pthread_mutex_destroy(&st.snap.lock);
 	return 0;
