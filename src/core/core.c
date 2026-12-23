@@ -238,6 +238,8 @@ int intp_core_open_ex(const struct intp_options *opts,
 	if (!ctx)
 		return -ENOMEM;
 
+	/* What failed in the last sample of another context is tried again. */
+	intp_core_next_tick();
 	ctx->opts = *opts;
 	if (ctx->opts.interval_ms == 0)
 		ctx->opts.interval_ms = 1000;

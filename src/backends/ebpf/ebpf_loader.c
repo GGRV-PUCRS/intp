@@ -347,8 +347,8 @@ static void counters_diff(const struct intp_counters *cur,
 
 static struct {
 	int refcnt;
-	int failed; /* errno of the first acquire, if it failed: fail fast
-		     * afterwards */
+	int failed; /* errno of the last acquire, if it failed ... */
+	unsigned int failed_at; /* ... at this tick: fail fast until the next */
 
 	struct intp_agg_bpf *skel;
 	struct intp_config cfg;
@@ -424,8 +424,9 @@ static int libbpf_print_cb(enum libbpf_print_level lvl, const char *fmt,
 {
 	int ll = intp_core_log_level();
 
-	if (lvl == LIBBPF_WARN || (lvl == LIBBPF_INFO && ll >= 2) ||
-	    (lvl == LIBBPF_DEBUG && ll >= 3))
+	/* A load that failed is tried again at every tick: say so once. */
+	if ((lvl == LIBBPF_WARN && (!st.failed || ll >= 2)) ||
+	    (lvl == LIBBPF_INFO && ll >= 2) || (lvl == LIBBPF_DEBUG && ll >= 3))
 		return vfprintf(stderr, fmt, ap);
 	return 0;
 }
@@ -521,7 +522,7 @@ int intp_ebpf_acquire(void)
 		st.refcnt++;
 		return 0;
 	}
-	if (st.failed) { /* cached first failure: fail fast */
+	if (st.failed && st.failed_at == intp_core_tick()) {
 		errno = st.failed;
 		return -1;
 	}
@@ -621,12 +622,14 @@ int intp_ebpf_acquire(void)
 	if (prime_baseline() != 0)
 		goto fail;
 
+	st.failed = 0;
 	st.refcnt++;
 	return 0;
 
 fail:
 	st.failed = errno ? errno : EIO;
 	teardown();
+	st.failed_at = intp_core_tick();
 	errno = st.failed;
 	return -1;
 }
