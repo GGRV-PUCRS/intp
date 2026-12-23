@@ -61,11 +61,14 @@ static int netp_ebpf_probe(void)
 	if (intp_probe_ebpf() != INTP_PROBE_OK)
 		return -1;
 
-	/* The backend serves both scopes like v3.3; surface the one the
-	 * current target selects. */
+	/* The backend serves all scopes like v3.3; surface the one the
+	 * current target selects. The tap of a VM stays when its cgroup
+	 * goes. */
 	const struct intp_core_target *t = intp_core_target_get();
 
-	netp_ebpf_backend.scope = (t && t->cgroup_path) ? "cgroup" : "system";
+	netp_ebpf_backend.scope = t && t->tap_iface && t->tap_iface[0] ? "vm"
+				  : t && t->cgroup_path ? "cgroup"
+							: "system";
 	return 0;
 }
 
