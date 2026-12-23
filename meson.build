@@ -214,7 +214,9 @@ pkg.generate(
         description: 'Linux interference profiler — public C API',
         version: meson.project_version(),
         url: 'https://github.com/GGRV-PUCRS/intp',
-        subdirs: ['intp'],
+        # The headers are included as <intp/intp.h> and include each other
+        # the same way.
+        subdirs: ['.', 'intp'],
 )
 
 # ---------------------------------------------------------------------------
