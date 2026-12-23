@@ -11,6 +11,7 @@
 
 #include <sys/types.h>
 
+#include <stdbool.h>
 #include <stdint.h>
 
 /* Open a perf event. pid/cpu rules per perf_event_open(2), but a pid of
@@ -32,6 +33,7 @@ struct perfev_count {
 struct perfev_set {
 	struct perfev_counter {
 		int fd;
+		pid_t tid; /* the thread that it was opened for, or 0 */
 		struct perfev_count base, now;
 	} *v;
 	int n;
@@ -56,6 +58,13 @@ int perfev_set_read(struct perfev_set *s, double *events);
 
 /* Make the last reading the baseline. */
 void perfev_set_advance(struct perfev_set *s);
+
+/* Whether every thread that the counters were opened for has ended, while the
+ * cgroup has others. The counters follow what a thread starts, and nothing
+ * else: a service manager may start a helper in the cgroup first, and then
+ * the main process. */
+bool perfev_set_left_behind(const struct perfev_set *s,
+			    const char *cgroup_path);
 
 /* Return values of the two LL-cache openers below. PERFEV_LLC_ARCH
  * means the model-specific LL-read events were refused (KVM vPMU) and

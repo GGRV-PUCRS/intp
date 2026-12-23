@@ -213,6 +213,10 @@ int intp_core_read_backend(const struct intp_core_ops *b,
 	double now = intp_core_now();
 	int rc = b->read(out, now - base->at);
 
+	if (rc == INTP_CORE_REOPEN) {
+		base->cgroup = NOT_OPEN;
+		return reopened ? -1 : intp_core_read_backend(b, base, out);
+	}
 	if (rc >= 0 || reopened)
 		base->at = now;
 	return rc == 0 && reopened ? INTP_CORE_REBASED : rc;

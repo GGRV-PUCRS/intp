@@ -121,6 +121,9 @@ static int generic_read(struct intp_core_sample *out, double interval_sec)
 	(void)interval_sec;
 	if (!st.valid)
 		return -1;
+	if (perfev_set_left_behind(&st.misses,
+				   intp_core_target_get()->cgroup_path))
+		return INTP_CORE_REOPEN;
 
 	double loads, misses, v;
 

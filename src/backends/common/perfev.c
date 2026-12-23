@@ -34,6 +34,7 @@
 #include <fcntl.h>
 #include <limits.h>
 #include <math.h>
+#include <signal.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -212,6 +213,25 @@ int perfev_set_read(struct perfev_set *s, double *events)
 		sum *= enabled / counted;
 	*events = sum + untimed * (running < enabled ? enabled / running : 1.0);
 	return 0;
+}
+
+bool perfev_set_left_behind(const struct perfev_set *s, const char *cgroup_path)
+{
+	if (!cgroup_path || s->n == 0)
+		return false;
+	for (int i = 0; i < s->n; i++) {
+		const struct perfev_counter *c = &s->v[i];
+
+		if (c->fd >= 0 &&
+		    (!c->tid || kill(c->tid, 0) == 0 || errno != ESRCH))
+			return false;
+	}
+
+	pid_t *tids;
+	int n = procutil_read_all_cgroup_threads(cgroup_path, &tids);
+
+	free(tids);
+	return n > 0;
 }
 
 int perfev_open_llc_cache(pid_t pid, int cpu, int *fd_loads, int *fd_misses)
@@ -530,6 +550,7 @@ static int open_pairs(const pid_t *tids, pid_t pid, const int *cpus, int n,
 		else
 			perfev_close(fd_loads);
 		misses->v[i].fd = fd_misses;
+		misses->v[i].tid = tids ? tids[i] : 0;
 		if (rc == PERFEV_LLC_ARCH)
 			family = PERFEV_LLC_ARCH;
 		opened++;

@@ -8,6 +8,7 @@
  */
 
 #include <sys/stat.h>
+#include <sys/wait.h>
 
 #include <errno.h>
 #include <fcntl.h>
@@ -308,6 +309,45 @@ static void test_open_again(void)
 	INTP_EXPECT_EQ(free_fd(), first);
 }
 
+/* The threads of the target have ended, and others have come. */
+static void test_left_behind(void)
+{
+	struct perfev_set misses = {0};
+	pid_t gone = fork();
+	char list[32];
+
+	if (gone == 0)
+		_exit(0);
+	INTP_EXPECT(gone > 0 && waitpid(gone, NULL, 0) == gone);
+	snprintf(list, sizeof(list), "%d\n", (int)gone);
+	put_threads(list);
+	memset(&opened, 0, sizeof(opened));
+	INTP_EXPECT_EQ(perfev_open_target(NULL, 0, root, open_pair, NULL,
+					  &misses),
+		       PERFEV_LLC_LL);
+	put_threads("");
+	INTP_EXPECT(!perfev_set_left_behind(&misses, root));
+	snprintf(list, sizeof(list), "%d\n", (int)getpid());
+	put_threads(list);
+	INTP_EXPECT(perfev_set_left_behind(&misses, root));
+	INTP_EXPECT(!perfev_set_left_behind(&misses, NULL));
+	perfev_set_free(&misses);
+
+	/* One of them is still there. */
+	INTP_EXPECT_EQ(perfev_open_target(NULL, 0, root, open_pair, NULL,
+					  &misses),
+		       PERFEV_LLC_LL);
+	INTP_EXPECT(!perfev_set_left_behind(&misses, root));
+	perfev_set_free(&misses);
+
+	/* The counter of a CPU has no thread. */
+	INTP_EXPECT_EQ(perfev_open_target(NULL, 0, NULL, open_pair, NULL,
+					  &misses),
+		       PERFEV_LLC_LL);
+	INTP_EXPECT(!perfev_set_left_behind(&misses, root));
+	perfev_set_free(&misses);
+}
+
 static void test_open_system(void)
 {
 	struct perfev_set loads = {0}, misses = {0};
@@ -345,6 +385,7 @@ int main(void)
 	test_read();
 	test_open_threads();
 	test_open_again();
+	test_left_behind();
 	test_open_system();
 
 	char p[64];

@@ -1178,7 +1178,12 @@ static int mb_read(struct intp_core_sample *out, double iv)
 {
 	double misses;
 
-	if (!mb.valid || iv <= 0.0 || perfev_set_read(&mb.misses, &misses) != 0)
+	if (!mb.valid)
+		return -1;
+	if (perfev_set_left_behind(&mb.misses,
+				   intp_core_target_get()->cgroup_path))
+		return INTP_CORE_REOPEN;
+	if (iv <= 0.0 || perfev_set_read(&mb.misses, &misses) != 0)
 		return -1;
 	perfev_set_advance(&mb.misses);
 	/* MB/s, NOT a percentage */

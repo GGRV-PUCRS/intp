@@ -272,6 +272,41 @@ static void test_version1(void)
 	unlink(p);
 }
 
+/* A backend that follows threads says when all of them have ended. */
+static int inits, ended;
+
+static int thread_init(void)
+{
+	inits++;
+	ended = 0;
+	return 0;
+}
+
+static int thread_read(struct intp_core_sample *out, double sec)
+{
+	out->value = sec;
+	return ended ? INTP_CORE_REOPEN : 0;
+}
+
+static void test_open_again(void)
+{
+	static const struct intp_core_ops ops = {thread_init, thread_read,
+						 NULL};
+	struct intp_core_base b;
+	struct intp_core_sample s;
+
+	intp_core_start_base(&b, true);
+	INTP_EXPECT_EQ(intp_core_read_backend(&ops, &b, &s), 0);
+	INTP_EXPECT_EQ(inits, 0);
+	pass_ms(20);
+	ended = 1;
+	INTP_EXPECT_EQ(intp_core_read_backend(&ops, &b, &s), INTP_CORE_REBASED);
+	INTP_EXPECT_EQ(inits, 1);
+	INTP_EXPECT_EQ(intp_core_read_backend(&ops, &b, &s), 0);
+	INTP_EXPECT_EQ(inits, 1);
+	INTP_EXPECT(s.value < 0.02);
+}
+
 int main(void)
 {
 	INTP_TEST_BEGIN("backends/cgroup-counters");
@@ -356,6 +391,7 @@ int main(void)
 	read_all("with a lower limit", 1000);
 
 	test_version1();
+	test_open_again();
 
 	intp_core_cleanup_backends(&ctx);
 	intp_portable_cleanup();

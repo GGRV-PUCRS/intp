@@ -135,6 +135,9 @@ const char *intp_core_status_str(enum intp_core_status s);
  * sample, because the counter started over and what it had counted since
  * the last one is lost. */
 #define INTP_CORE_REBASED 1
+/* The same, because everything that the backend was opened for has ended,
+ * while the cgroup of the target has something else to count. */
+#define INTP_CORE_REOPEN 2
 
 typedef int (*intp_core_read_fn)(struct intp_core_sample *out,
 				 double interval_sec);
@@ -173,7 +176,8 @@ void intp_core_start_base(struct intp_core_base *base, bool of_cgroup);
  * or of a container. While it is gone there is nothing to read. Then its
  * counters start from zero, and what was opened for the one before, such as
  * perf events and BPF programs, counts nothing more: the backend is opened
- * again, and has no value for that sample. */
+ * again, and has no value for that sample. So it is when read() returns
+ * INTP_CORE_REOPEN. */
 int intp_core_read_backend(const struct intp_core_ops *b,
 			   struct intp_core_base *base,
 			   struct intp_core_sample *out);
