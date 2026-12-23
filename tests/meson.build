@@ -78,6 +78,14 @@ test('live/control-group',
      timeout: 120,
 )
 
+test('live/two-intps',
+     find_program('regression/test-two-intps.sh'),
+     args: [meson.project_build_root() / 'src/cli/intp'],
+     suite: 'live',
+     is_parallel: false,
+     timeout: 120,
+)
+
 test('live/altname',
      find_program('regression/test-altname.sh'),
      args: [meson.project_build_root() / 'src/cli/intp'],

@@ -37,7 +37,9 @@
  *              one. With no pids and no cgroup it takes the whole host (no
  *              RMID cost). Backends pass their target's pids/cgroup, which
  *              stay as they are until release(), so this module stays
- *              decoupled from the core target type.
+ *              decoupled from the core target type. When another intp has a
+ *              thread of the target, it returns 0 without a group: there is
+ *              nothing to read, and rescan() tries again.
  *   rescan()   makes the groups hold the live threads of the target again,
  *              and for a cgroup no others, every sample. Returns -1 when it
  *              had to move a thread since the event was read, or could not:
@@ -64,7 +66,7 @@ struct resctrl_event {
 /* Read an event ("llc_occupancy", "mbm_total_bytes") everywhere: what the
  * counters hold now, in bytes, and what they counted since the last reading.
  * Returns 0; or INTP_CORE_REBASED, with only *held, when they are not the ones
- * of the last reading, or one started over, or none has a count; or -1 with
+ * of the last reading, or one started over, or there is none; or -1 with
  * errno when one cannot be read, and the last reading stays, or when the
  * kernel has no counter for a group. */
 int resctrl_read_event(const char *file, struct resctrl_event *ev,

@@ -60,6 +60,7 @@ struct pid_list {
 static struct {
 	struct ctrl_list ctrl;
 	char name[48];
+	char holder[NAME_MAX + 1]; /* of another intp, with one of the threads */
 	bool host;
 	int refcount;
 
@@ -71,6 +72,7 @@ static struct {
 	/* Its threads when the groups were last looked at. */
 	struct pid_list last;
 	unsigned long long last_at; /* in clock ticks since boot */
+	bool started;		    /* the groups have had all of them */
 	bool left_out;		    /* one was in none of the groups then */
 	unsigned int gaps; /* so many times one was found out of them */
 } g_tgt;
@@ -461,7 +463,7 @@ int resctrl_read_event(const char *file, struct resctrl_event *ev,
 
 	for (int i = 0; rc == 0 && i < g_tgt.ctrl.n; i++)
 		rc = read_counters(g_tgt.ctrl.v[i].name, g_tgt.name, &r);
-	if (rc == 0 && r.now.n == 0) {
+	if (rc == 0 && r.now.n == 0 && (g_tgt.host || g_tgt.ctrl.n > 0)) {
 		errno = ENODATA;
 		rc = -1;
 	}
@@ -676,6 +678,11 @@ static void remove_groups(void)
 	}
 	free(g_tgt.ctrl.v);
 	g_tgt.ctrl = (struct ctrl_list){0};
+}
+
+static void forget_target(void)
+{
+	remove_groups();
 	free(g_tgt.last.v);
 	g_tgt.last = (struct pid_list){0};
 }
@@ -703,16 +710,54 @@ static int join(const char *ctrl, const pid_t *tids, size_t n)
 	return refused ? -1 : joined;
 }
 
+struct wanted {
+	const pid_t *tids;
+	size_t n;
+	pid_t *rest; /* has room for all of them */
+};
+
+/* Whether a group is that of another intp, and has one of these threads. */
+static int is_held(const char *ctrl, const char *name, void *arg)
+{
+	const struct wanted *w = arg;
+	char tasks[RESCTRL_PATH_MAX];
+	pid_t *in;
+
+	if (!name || strcmp(name, g_tgt.name) == 0 ||
+	    owner(ctrl, name) != INTP_RUNS)
+		return 0;
+	in_group(tasks, ctrl, name, "tasks");
+
+	int n = procutil_read_all_ids(tasks, &in);
+
+	if (n <= 0)
+		return n < 0 && errno != ENOENT ? -1 : 0;
+
+	size_t rest = procutil_ids_missing(in, (size_t)n, w->tids, w->n,
+					   w->rest, w->n);
+
+	free(in);
+	if (rest == w->n)
+		return 0;
+	snprintf(g_tgt.holder, sizeof(g_tgt.holder), "%s", name);
+	errno = EBUSY;
+	return 1;
+}
+
 /* The same for threads of any control group. The one of a thread is that whose
- * tasks have it, and the default one for all the others. */
+ * tasks have it, and the default one for all the others. When another intp has
+ * one of them, it keeps that, and none joins: a part of the target would pass
+ * for all of it. */
 static int enrol(pid_t *tids, size_t n)
 {
 	struct ctrl_list l = {0};
 	pid_t *others = malloc((n + 1) * sizeof(*others));
+	struct wanted w = {tids, n, others};
 	int lock = lock_groups();
 	int joined = 0, refused = 0;
 
-	if (!others || lock < 0 || control_groups(&l) != 0) {
+	if (!others || lock < 0 || each_group(is_held, &w) != 0 ||
+	    control_groups(&l) != 0) {
 		refused = errno;
 		n = 0;
 	}
@@ -975,50 +1020,73 @@ out:
  * cgroup from outside (an exec into a container, a shell that writes
  * cgroup.procs) does not, and mbm_total_bytes and llc_occupancy miss it until
  * it is written. Writes only the TIDs that changed. Returns how many these
- * were, or -1 with errno. */
+ * were, or -1 with errno, and with no group if they never had all of them. */
 static int sync_groups(void)
 {
-	struct pid_list procs = {0};
-	int joined = -1, changed = 0, tries = 0;
+	struct pid_list procs = {0}, none = {0};
+	int joined = 0, changed = 0, tries = 0;
 	bool moved = false;
 	static bool told;
 
-	if (g_tgt.refcount > 0 ||
-	    pid_list_append(&procs, g_tgt.pids, g_tgt.n_pids) == 0) {
-		/* A thread can start others before it is in a group, and these
-		 * are not in one: until there is none left. */
+	*g_tgt.holder = '\0';
+	/* A process target is looked for by its ID once. While it waits for a
+	 * group, that is what it had then and has started since. */
+	if (!g_tgt.started && !g_tgt.cgroup_path)
+		joined = g_tgt.last.n == 0 ? pid_list_append(&procs, g_tgt.pids,
+							     g_tgt.n_pids)
+					   : moved_processes(&none, &procs);
+	/* A thread can start others before it is in a group, and these are not
+	 * in one: until there is none left. */
+	if (joined == 0)
 		do
 			joined = sync_once(&procs, &changed, &moved);
 		while (joined > 0 && ++tries < SYNC_TRIES);
-	}
 	free(procs.v);
 	if (joined > 0 && !g_tgt.cgroup_path) {
 		errno = EAGAIN;
 		joined = -1;
 	}
-	if (moved && joined >= 0 && !told) {
+	if (joined < 0) {
+		int err = errno;
+
+		if (!g_tgt.started)
+			remove_groups();
+		errno = err;
+		return -1;
+	}
+	if (moved && g_tgt.started && !told) {
 		fprintf(stderr,
 			"intp: a thread of the target was taken out of its "
 			"resctrl monitoring group; it is back, and mbw and "
 			"llcocc have no value for that time\n");
 		told = true;
 	}
-	return joined < 0 ? -1 : changed;
+	g_tgt.started = true;
+	return changed;
 }
 
 /* Say once why resctrl does not count the target. */
 static void tell(int err)
 {
-	static bool told;
+	static bool told, told_held;
 
-	if (!told)
+	if (*g_tgt.holder && !told_held)
+		fprintf(stderr,
+			"intp: another intp measures a thread of the target "
+			"(resctrl monitoring group %s); mbw and llcocc have no "
+			"value as long as it does\n",
+			g_tgt.holder);
+	else if (!*g_tgt.holder && !told)
 		fprintf(stderr,
 			"intp: the threads of the target cannot be kept in a "
 			"resctrl monitoring group (%s); mbw and llcocc %s\n",
 			strerror(err),
-			g_tgt.refcount > 0 ? "have no value until it can"
-					   : "do not use resctrl");
-	told = true;
+			g_tgt.left_out ? "have no value until they can"
+				       : "do not use resctrl");
+	if (*g_tgt.holder)
+		told_held = true;
+	else
+		told = true;
 }
 
 /* Several intps can have the same PID, each in a container of its own. */
@@ -1052,15 +1120,21 @@ int resctrl_target_group_acquire(const pid_t *pids, size_t n_pids,
 	g_tgt.pids = pids;
 	g_tgt.n_pids = n_pids;
 	g_tgt.cgroup_path = cgroup_path;
+	g_tgt.started = false;
 	g_tgt.left_out = false;
 	set_name();
 	if (!g_tgt.host && sync_groups() < 0) {
 		int err = errno;
 
-		remove_groups();
+		/* Another intp has a thread, somebody has the lock, or RMIDs
+		 * are not free yet: that ends, and rescan() waits for it. */
+		g_tgt.left_out = err == EBUSY || err == EAGAIN;
 		tell(err);
-		errno = err;
-		return -1;
+		if (!g_tgt.left_out) {
+			forget_target();
+			errno = err;
+			return -1;
+		}
 	}
 	g_tgt.refcount = 1;
 	return 0;
@@ -1085,5 +1159,5 @@ int resctrl_target_group_rescan(const struct resctrl_event *ev)
 void resctrl_target_group_release(void)
 {
 	if (g_tgt.refcount > 0 && --g_tgt.refcount == 0)
-		remove_groups();
+		forget_target();
 }

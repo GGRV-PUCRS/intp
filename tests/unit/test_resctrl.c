@@ -6,8 +6,8 @@
  * mkdir(), rmdir() and fopen() are those of the test, and do what the kernel
  * does there: a monitoring group comes with its files, and goes with them, and
  * a thread that is written to the tasks of a group leaves the one that it was
- * in. Nothing takes it out of the list of its control group. A file "x.next"
- * takes the place of "x" once that has been read. The CPU is one of AMD.
+ * in. Nothing takes it out of the list of its control group. What a file
+ * "x.next" has is in "x" once that has been read. The CPU is one of AMD.
  */
 
 #include <sys/file.h>
@@ -20,6 +20,7 @@
 #include <stdbool.h>
 #include <stdio.h>
 #include <string.h>
+#include <time.h>
 #include <unistd.h>
 
 #include "../../src/core/core.h"
@@ -39,6 +40,7 @@ static struct {
 	int caches;
 	const char *count[MAX_CACHES]; /* of a new group, in each cache */
 	const char *tasks; /* what the tasks of a new group are a link to */
+	int lock;	   /* a descriptor that is closed once someone waits */
 } fake;
 
 static bool is_group(const char *path)
@@ -145,6 +147,27 @@ static int close_tasks(void *path)
 	return 0;
 }
 
+static void put_next(const char *path, FILE *now)
+{
+	char next[512], line[64];
+
+	snprintf(next, sizeof(next), "%s.next", path);
+
+	FILE *from = open_file(next, "r");
+
+	if (!from)
+		return;
+	(void)ungetc(getc(now), now); /* it has read all of it by now */
+
+	FILE *to = open_file(path, "w");
+
+	while (fgets(line, sizeof(line), from))
+		fputs(line, to);
+	fclose(to);
+	fclose(from);
+	INTP_EXPECT(unlink(next) == 0);
+}
+
 FILE *fopen(const char *path, const char *mode)
 {
 	const cookie_io_functions_t tasks = {.write = write_tasks,
@@ -155,16 +178,22 @@ FILE *fopen(const char *path, const char *mode)
 
 	FILE *f = open_file(path, mode);
 
-	if (f && *mode == 'r') {
-		char next[512];
-
-		snprintf(next, sizeof(next), "%s.next", path);
-		(void)rename(next, path);
-	}
+	if (f && *mode == 'r')
+		put_next(path, f);
 	if (!f || *mode != 'a')
 		return f;
 	fclose(f);
 	return fopencookie(strdup(path), mode, tasks);
+}
+
+int nanosleep(const struct timespec *time, struct timespec *left)
+{
+	(void)time;
+	(void)left;
+	if (fake.lock > 0)
+		close(fake.lock);
+	fake.lock = 0;
+	return 0;
 }
 
 /* ---- the files ---------------------------------------------------------- */
@@ -236,6 +265,34 @@ static void put_control_group(const char *name, const char *tasks)
 	put(p, "%s", tasks);
 	snprintf(p, sizeof(p), "/sys/fs/resctrl/%s/mon_groups", name);
 	INTP_EXPECT(mkdir(in_root(p), 0755) == 0);
+}
+
+/* What is on standard error since listen_to_intp(). It goes on from there. */
+static int standard_error;
+static FILE *said;
+
+static void listen_to_intp(void)
+{
+	standard_error = dup(STDERR_FILENO);
+	said = tmpfile();
+	INTP_EXPECT(said && dup2(fileno(said), STDERR_FILENO) >= 0);
+}
+
+static const char *heard(void)
+{
+	static char text[1024];
+	size_t n = 0;
+
+	if (said) {
+		rewind(said);
+		n = fread(text, 1, sizeof(text) - 1, said);
+		fclose(said);
+	}
+	text[n] = '\0';
+	(void)dup2(standard_error, STDERR_FILENO);
+	close(standard_error);
+	fputs(text, stderr);
+	return text;
 }
 
 /* As another program does it: until the descriptor is closed. */
@@ -698,7 +755,9 @@ static void test_control_groups(void)
 	/* What one that enters it did before is missing. */
 	put(CGROUP_THREADS, "100\n102\n101\n");
 	put_l3("web", 0, MBM, "70");
+	listen_to_intp();
 	EXPECT_SAMPLE(b, 1, REBASED);
+	INTP_EXPECT_STREQ(heard(), "");
 	EXPECT_SAMPLE(occ, 1, UNREAD);
 	INTP_EXPECT_STREQ(content(in_group("web", "tasks")), "102\n101\n");
 	put_l3("web", 0, MBM, "90");
@@ -717,7 +776,9 @@ static void test_control_groups(void)
 	 * are in the default one then. */
 	remove_tree(in_root("/sys/fs/resctrl/web"));
 	put_l3(".", 0, MBM, "530");
+	listen_to_intp();
 	EXPECT_SAMPLE(b, 1, REBASED);
+	INTP_EXPECT(strstr(heard(), "was taken out of its") != NULL);
 	INTP_EXPECT_STREQ(content(in_group(".", "tasks")), "100\n101\n102\n");
 	put_l3(".", 0, MBM, "570");
 	EXPECT_SAMPLE(b, 1, 4);
@@ -761,16 +822,18 @@ static void test_control_groups(void)
 
 /* ---- the start ---------------------------------------------------------- */
 
-/* A process with these threads, and nothing that it started. */
-static void put_process(int pid, int tid1, int tid2)
+/* A thread of a process, and when it started, in clock ticks since boot. */
+static void put_thread(int pid, int tid, unsigned long long start)
 {
 	char p[64];
 
-	for (int i = 0; i < 2; i++) {
-		snprintf(p, sizeof(p), "/proc/%d/task/%d/children", pid,
-			 i ? tid2 : tid1);
-		put(p, "%s", "");
-	}
+	snprintf(p, sizeof(p), "/proc/%d/task/%d/children", pid, tid);
+	put(p, "%s", "");
+	snprintf(p, sizeof(p), "/proc/%d/status", tid);
+	put(p, "Name:\tx) y\nTgid:\t%d\n", pid);
+	snprintf(p, sizeof(p), "/proc/%d/stat", tid);
+	put(p, "%d (x) y) S 1 1 1 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 %llu 0 0 0\n",
+	    tid, start);
 }
 
 /* Above the limit of the kernel, so that no process of the host has it. */
@@ -789,8 +852,10 @@ static void test_births(void)
 	target.n_pids = 1;
 	intp_core_target_set(&target);
 	fake.tasks = "/proc/2147480100/task/2147480100/children";
-	put_process(PID, PID, PID + 1);
-	put_process(PID + 1, PID + 1, PID + 2);
+	put_thread(PID, PID, 5);
+	put_thread(PID, PID + 1, 5);
+	put_thread(PID + 1, PID + 1, 5);
+	put_thread(PID + 1, PID + 2, 5);
 	INTP_EXPECT_EQ(b->init(), 0);
 
 	/* In the order of the directory, but each once. */
@@ -801,14 +866,21 @@ static void test_births(void)
 		    strstr(tasks, "102\n"));
 	b->cleanup();
 
-	/* It never ends. */
+	/* It takes long to end. Until then there is no group. */
 	put(fake.tasks, "%s", "");
-	for (int i = 1; i < 50; i++)
-		put_process(PID + i, PID + i, PID + i + 1);
-	errno = 0;
-	INTP_EXPECT(b->init() < 0);
-	INTP_EXPECT_EQ(errno, EAGAIN);
+	for (int i = 1; i < 50; i++) {
+		put_thread(PID + i, PID + i, 5);
+		put_thread(PID + i, PID + i + 1, 5);
+	}
+	INTP_EXPECT_EQ(b->init(), 0);
 	INTP_EXPECT(!is_there(in_group(".", "")));
+	EXPECT_SAMPLE(b, 1, REBASED);
+	INTP_EXPECT(!is_there(in_group(".", "")));
+	for (int i = 0; i < 5 && !is_there(in_group(".", "")); i++)
+		EXPECT_SAMPLE(b, 1, REBASED);
+	EXPECT_SAMPLE(b, 1, 0);
+	INTP_EXPECT_EQ(strlen(content(fake.tasks)), 255);
+	b->cleanup();
 	remove_tree(in_root("/proc"));
 	take_resctrl();
 }
@@ -839,11 +911,20 @@ static void test_no_group(void)
 	/* Another program looks at the groups, or makes one. */
 	int lock = lock_dir("/sys/fs/resctrl");
 
-	expect_init_fails(EAGAIN);
+	INTP_EXPECT_EQ(b->init(), 0);
+	EXPECT_SAMPLE(b, 1, REBASED);
 	INTP_EXPECT(!is_there(in_group(".", "")));
 	close(lock);
-	INTP_EXPECT_EQ(b->init(), 0);
+	EXPECT_SAMPLE(b, 1, REBASED);
+	put_l3(".", 0, MBM, "20");
+	EXPECT_SAMPLE(b, 1, 2);
 	close(lock_dir("/sys/fs/resctrl"));
+	b->cleanup();
+
+	/* That one is done in time. */
+	fake.lock = lock_dir("/sys/fs/resctrl");
+	INTP_EXPECT_EQ(b->init(), 0);
+	EXPECT_SAMPLE(b, 1, 0);
 	b->cleanup();
 	take_resctrl();
 }
@@ -934,8 +1015,10 @@ static void test_thread_moved(void)
 
 	/* What it did outside is in no sample. llcocc is read first. */
 	put(in_group(".", "tasks"), "100\n");
+	listen_to_intp();
 	EXPECT_SAMPLE(occ, 1, UNREAD);
 	EXPECT_SAMPLE(b, 1, REBASED);
+	INTP_EXPECT_STREQ(heard(), ""); /* once is enough */
 	INTP_EXPECT_STREQ(content(in_group(".", "tasks")), "100\n101\n");
 	put_l3(".", 0, MBM, "90");
 	EXPECT_SAMPLE(occ, 1, 30);
@@ -952,20 +1035,6 @@ static void test_thread_moved(void)
 	b->cleanup();
 	occ->cleanup();
 	take_resctrl();
-}
-
-/* A thread of a process, and when it started, in clock ticks since boot. */
-static void put_thread(int pid, int tid, unsigned long long start)
-{
-	char p[64];
-
-	snprintf(p, sizeof(p), "/proc/%d/task/%d/children", pid, tid);
-	put(p, "%s", "");
-	snprintf(p, sizeof(p), "/proc/%d/status", tid);
-	put(p, "Name:\tx) y\nTgid:\t%d\n", pid);
-	snprintf(p, sizeof(p), "/proc/%d/stat", tid);
-	put(p, "%d (x) y) S 1 1 1 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 %llu 0 0 0\n",
-	    tid, start);
 }
 
 static void end_thread(int pid, int tid)
@@ -1037,6 +1106,179 @@ static void test_process_moved(void)
 	take_resctrl();
 }
 
+/* ---- another intp -------------------------------------------------------- */
+
+#define OTHER	  "/sys/fs/resctrl/mon_groups/intp_v2_rdt_7_ns4026531836"
+#define OTHER_WEB "/sys/fs/resctrl/web/mon_groups/intp_v2_rdt_7_ns4026531836"
+#define OLD	  "/sys/fs/resctrl/mon_groups/intp_v2_rdt_1" /* of 0.11.0 */
+
+/* The group of another intp, which runs until the descriptor is closed. */
+static int put_other(const char *group, const char *tasks)
+{
+	char p[256];
+
+	INTP_EXPECT(mkdir(in_root(group), 0755) == 0);
+	snprintf(p, sizeof(p), "%s/tasks", group);
+	put(p, "%s", tasks);
+	return lock_dir(group);
+}
+
+static void test_other_intp(void)
+{
+	const struct intp_core_backend *b = backend("mbw", "resctrl_mbm");
+	const struct intp_core_backend *occ = backend("llcocc", "resctrl");
+
+	/* It was there first, and has one of the threads. */
+	put_resctrl(1);
+	put(CGROUP_THREADS, "101\n100\n");
+
+	int lock = put_other(OTHER, "100\n");
+
+	listen_to_intp();
+	INTP_EXPECT_EQ(b->init(), 0);
+	INTP_EXPECT(strstr(heard(), "group intp_v2_rdt_7_ns4026531836)") !=
+		    NULL);
+	listen_to_intp();
+	INTP_EXPECT_EQ(occ->init(), 0);
+	EXPECT_SAMPLE(b, 1, REBASED);
+	EXPECT_SAMPLE(occ, 1, UNREAD);
+	INTP_EXPECT_STREQ(heard(), "");
+	INTP_EXPECT(!is_there(in_group(".", "")));
+	INTP_EXPECT_STREQ(content(OTHER "/tasks"), "100\n");
+
+	/* It is killed, and its group stays. */
+	close(lock);
+	EXPECT_SAMPLE(b, 1, REBASED);
+	EXPECT_SAMPLE(occ, 1, UNREAD);
+	INTP_EXPECT(!is_there(OTHER));
+	INTP_EXPECT_STREQ(content(in_group(".", "tasks")), "101\n100\n");
+	put_l3(".", 0, MBM, "50");
+	put_l3(".", 0, OCCUPANCY, "300");
+	EXPECT_SAMPLE(b, 1, 5);
+	EXPECT_SAMPLE(occ, 1, 30);
+
+	/* One of 0.11.0 takes a thread, and keeps it until it ends. */
+	put(OLD "/tasks", "101\n");
+	put(in_group(".", "tasks"), "100\n");
+	put_l3(".", 0, MBM, "60");
+	for (int i = 0; i < 2; i++) {
+		EXPECT_SAMPLE(b, 1, REBASED);
+		EXPECT_SAMPLE(occ, 1, UNREAD);
+	}
+	INTP_EXPECT_STREQ(content(in_group(".", "tasks")), "100\n");
+	INTP_EXPECT(rmdir(in_root(OLD)) == 0);
+	EXPECT_SAMPLE(b, 1, REBASED);
+	EXPECT_SAMPLE(occ, 1, UNREAD);
+	INTP_EXPECT_STREQ(content(in_group(".", "tasks")), "100\n101\n");
+	put_l3(".", 0, MBM, "90");
+	EXPECT_SAMPLE(b, 1, 3);
+	EXPECT_SAMPLE(occ, 1, 30);
+
+	/* A thread of another one enters the cgroup, with one that is free.
+	 * Neither counts until that intp has seen it. */
+	put_control_group("web", "7\n");
+	lock = put_other(OTHER_WEB, "7\n");
+	put(CGROUP_THREADS, "101\n100\n102\n7\n");
+	EXPECT_SAMPLE(b, 1, REBASED);
+	EXPECT_SAMPLE(occ, 1, UNREAD);
+	INTP_EXPECT_STREQ(content(in_group(".", "tasks")), "100\n101\n");
+	put(OTHER_WEB "/tasks", "%s", "");
+	EXPECT_SAMPLE(b, 1, REBASED);
+	EXPECT_SAMPLE(occ, 1, UNREAD);
+	INTP_EXPECT_STREQ(content(in_group(".", "tasks")), "100\n101\n102\n");
+	INTP_EXPECT_STREQ(content(in_group("web", "tasks")), "7\n");
+	put_l3("web", 0, MBM, "20");
+	EXPECT_SAMPLE(b, 1, 2);
+
+	/* One that ends there leaves nothing to do, but it was not counted. */
+	put(OTHER_WEB "/tasks", "9\n");
+	put(CGROUP_THREADS, "101\n100\n102\n7\n9\n");
+	EXPECT_SAMPLE(b, 1, REBASED);
+	EXPECT_SAMPLE(occ, 1, UNREAD);
+	put(CGROUP_THREADS, "101\n100\n102\n7\n");
+	EXPECT_SAMPLE(b, 1, REBASED);
+	EXPECT_SAMPLE(occ, 1, UNREAD);
+	EXPECT_SAMPLE(b, 1, 0);
+	EXPECT_SAMPLE(occ, 1, 30);
+	b->cleanup();
+	occ->cleanup();
+	INTP_EXPECT(is_there(OTHER_WEB));
+	close(lock);
+	remove_tree(in_root("/sys/fs/resctrl/web"));
+
+	/* It runs, but measures something else. */
+	put(CGROUP_THREADS, "100\n");
+	put(OLD "/tasks", "8\n");
+	INTP_EXPECT_EQ(b->init(), 0);
+	EXPECT_SAMPLE(b, 1, 0);
+	b->cleanup();
+	INTP_EXPECT(is_there(OLD));
+
+	/* It was killed, and has its ID until its parent looks. */
+	put(OLD "/tasks", "100\n");
+	put("/proc/1/stat", "1 (intp) x) Z 0 1 1 0 -1 4 0 0 0 0 0 0 0 0\n");
+	INTP_EXPECT_EQ(b->init(), 0);
+	EXPECT_SAMPLE(b, 1, 0);
+	INTP_EXPECT(!is_there(OLD));
+	b->cleanup();
+
+	/* A group that goes away in the meantime has none of the threads, but
+	 * one that cannot be read may have. */
+	lock = put_other(OTHER, "8\n");
+	take(OTHER "/tasks");
+	INTP_EXPECT_EQ(b->init(), 0);
+	EXPECT_SAMPLE(b, 1, 0);
+	b->cleanup();
+	put(OTHER "/tasks", "8\n");
+	block(OTHER "/tasks");
+	expect_init_fails(ELOOP);
+	close(lock);
+	remove_tree(in_root("/proc"));
+	take_resctrl();
+}
+
+/* What a process has started counts too when that has lost its parent while
+ * the other intp ran, but not another process that has its ID by now. */
+static void test_other_intp_process(void)
+{
+	const struct intp_core_backend *b = backend("mbw", "resctrl_mbm");
+	static const unsigned long long later = 1ull << 60;
+
+	put_resctrl(1);
+	target.cgroup_path = NULL;
+	target.pids[0] = 100;
+	target.n_pids = 1;
+	intp_core_target_set(&target);
+	put_thread(100, 100, 5);
+	put_thread(200, 200, 7);
+	put("/proc/100/task/100/children", "200 ");
+
+	int lock = put_other(OTHER, "100\n200\n");
+
+	INTP_EXPECT_EQ(b->init(), 0);
+	put("/proc/100/task/100/children", "%s", "");
+	EXPECT_SAMPLE(b, 1, REBASED);
+	INTP_EXPECT(!is_there(in_group(".", "")));
+	close(lock);
+	EXPECT_SAMPLE(b, 1, REBASED);
+	INTP_EXPECT_STREQ(content(in_group(".", "tasks")), "100\n200\n");
+	put_l3(".", 0, MBM, "20");
+	EXPECT_SAMPLE(b, 1, 2);
+	b->cleanup();
+
+	lock = put_other(OTHER, "100\n200\n");
+	put("/proc/100/task/100/children", "200 ");
+	INTP_EXPECT_EQ(b->init(), 0);
+	end_thread(100, 100);
+	put_thread(100, 100, later);
+	close(lock);
+	EXPECT_SAMPLE(b, 1, REBASED);
+	INTP_EXPECT_STREQ(content(in_group(".", "tasks")), "200\n");
+	b->cleanup();
+	remove_tree(in_root("/proc"));
+	take_resctrl();
+}
+
 int main(void)
 {
 	INTP_TEST_BEGIN("backends/resctrl-groups");
@@ -1058,6 +1300,8 @@ int main(void)
 	test_stale();
 	test_thread_moved();
 	test_process_moved();
+	test_other_intp();
+	test_other_intp_process();
 
 	end_fake_files();
 	return INTP_TEST_END();
