@@ -52,6 +52,12 @@ int perfev_open(uint32_t type, uint64_t config, pid_t pid, int cpu)
 {
 	struct perf_event_attr attr;
 
+	/* A cgroup lists a thread of another PID namespace as 0. For the
+	 * kernel 0 is the caller, so intp would measure itself. */
+	if (pid == 0) {
+		errno = EINVAL;
+		return -1;
+	}
 	memset(&attr, 0, sizeof(attr));
 	attr.type = type;
 	attr.size = sizeof(attr);

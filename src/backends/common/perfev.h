@@ -13,8 +13,9 @@
 
 #include <stdint.h>
 
-/* Open a perf event. pid/cpu rules per perf_event_open(2). Returns fd,
- * or -1 with errno set. The returned fd is enabled+reset. */
+/* Open a perf event. pid/cpu rules per perf_event_open(2), but a pid of
+ * 0 is refused: it would count intp itself. Returns fd, or -1 with errno
+ * set. The returned fd is enabled+reset. */
 int perfev_open(uint32_t type, uint64_t config, pid_t pid, int cpu);
 
 /* Read raw counter value. */

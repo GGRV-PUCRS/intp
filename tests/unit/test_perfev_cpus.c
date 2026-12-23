@@ -98,6 +98,12 @@ static void test_open_needs_cpu(void)
 	INTP_EXPECT_EQ(errno, EINVAL);
 	INTP_EXPECT_EQ(loads, -1);
 	INTP_EXPECT_EQ(misses, -1);
+
+	/* PID 0 would be this process, not the thread that a cgroup lists
+	 * as 0. */
+	errno = 0;
+	INTP_EXPECT_EQ(perfev_open_llc_cache(0, -1, &loads, &misses), -1);
+	INTP_EXPECT_EQ(errno, EINVAL);
 }
 
 #define N_THREADS 70 /* more than the first allocation holds */

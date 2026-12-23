@@ -1194,17 +1194,20 @@ fail:
 static int mb_hw_probe(void)
 {
 	const struct intp_core_target *t = intp_core_target_get();
-	int need_sys = (t->n_pids == 0);
 
-	return mb_perf_ok(need_sys);
+	return mb_perf_ok(t->n_pids == 0 && !t->cgroup_path);
 }
 static int mb_hw_init(void)
 {
 	const struct intp_core_target *t = intp_core_target_get();
 	int *cpus = NULL, opened = 0;
 	pid_t *tids = NULL;
-	int n = t->n_pids > 0 ? perfev_target_threads(t->pids, t->n_pids, &tids)
-			      : perfev_online_cpus(&cpus);
+	int n = t->cgroup_path
+			? procutil_read_all_cgroup_threads(t->cgroup_path,
+							   &tids)
+		: t->n_pids > 0
+			? perfev_target_threads(t->pids, t->n_pids, &tids)
+			: perfev_online_cpus(&cpus);
 
 	if (n <= 0 || mb_alloc(n) != 0)
 		goto fail;

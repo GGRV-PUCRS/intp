@@ -35,6 +35,7 @@
 #include "../../core/core.h"
 #include "../../core/detect.h"
 #include "../common/perfev.h"
+#include "../common/procutil.h"
 
 typedef struct {
 	int *fd_loads;
@@ -101,7 +102,7 @@ static int hwcache_probe(void)
 	/* per-task counters allowed when paranoid <= 1, system-wide
 	 * needs <= 0 */
 	const struct intp_core_target *t = intp_core_target_get();
-	int needs_sys = (t->n_pids == 0);
+	int needs_sys = t->n_pids == 0 && !t->cgroup_path;
 
 	if (needs_sys && c->perf_paranoid > 0 && geteuid() != 0)
 		return -1;
@@ -120,6 +121,8 @@ static int target_slots(const struct intp_core_target *t, int **cpus,
 {
 	*cpus = NULL;
 	*tids = NULL;
+	if (t->cgroup_path)
+		return procutil_read_all_cgroup_threads(t->cgroup_path, tids);
 	if (t->n_pids > 0)
 		return perfev_target_threads(t->pids, t->n_pids, tids);
 	return perfev_online_cpus(cpus);
