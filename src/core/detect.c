@@ -190,9 +190,56 @@ const char *detect_cpu_model(void)
 	return model;
 }
 
+/* The number N of a "cpu<N>" entry of /sys/devices/system/cpu, or -1. */
+static int cpu_entry(const char *name)
+{
+	if (strncmp(name, "cpu", 3) != 0 || !isdigit((unsigned char)name[3]))
+		return -1;
+	return atoi(name + 3);
+}
+
+int detect_count_sockets(const char *cpu_dir)
+{
+	DIR *d = opendir(cpu_dir);
+	long ids[256];
+	int n = 0;
+
+	if (!d)
+		return 0;
+
+	struct dirent *e;
+
+	while ((e = readdir(d)) != NULL) {
+		char path[320];
+		long id = -1;
+		int k = 0;
+
+		if (cpu_entry(e->d_name) < 0)
+			continue;
+		snprintf(path, sizeof(path),
+			 "%s/%.31s/topology/physical_package_id", cpu_dir,
+			 e->d_name);
+		if (read_long_file(path, &id) != 0 || id < 0)
+			continue; /* offline, or no topology */
+		while (k < n && ids[k] != id)
+			k++;
+		if (k == n && n < (int)(sizeof(ids) / sizeof(ids[0])))
+			ids[n++] = id;
+	}
+	closedir(d);
+	return n;
+}
+
 int detect_num_sockets(void)
 {
-	/* Count distinct "physical id" values in /proc/cpuinfo. */
+	int n = detect_count_sockets("/sys/devices/system/cpu");
+
+	if (n > 0)
+		return n;
+
+	/* Count distinct "physical id" values in /proc/cpuinfo. The origin
+	 * had only this. The text is cut after about ten CPUs, so a host
+	 * that numbers the CPUs of one socket first had one socket. */
 	const char *txt = cpuinfo_text();
 	int seen[128] = {0};
 	int max = 0;
@@ -504,23 +551,23 @@ long detect_nic_speed_bps(const char *iface)
 	return mbps * 1000000L / 8; /* Mbps -> bytes/sec */
 }
 
-long detect_llc_size_bytes(void)
+/* The last-level cache of one CPU: its size, and the first CPU that shares
+ * it. Returns the level, or 0 when there is none to read. */
+static int cpu_llc(const char *base, long *bytes_out, int *first_cpu)
 {
-	const char *base = "/sys/devices/system/cpu/cpu0/cache";
 	DIR *d = opendir(base);
 
 	if (!d)
 		return 0;
 
 	int best_level = 0;
-	long best_bytes = 0;
 	struct dirent *e;
 
 	while ((e = readdir(d)) != NULL) {
 		if (strncmp(e->d_name, "index", 5) != 0)
 			continue;
 
-		char path[320];
+		char path[384];
 
 		snprintf(path, sizeof(path), "%s/%.63s/level", base, e->d_name);
 
@@ -553,11 +600,61 @@ long detect_llc_size_bytes(void)
 		else
 			continue;
 
+		snprintf(path, sizeof(path), "%s/%.63s/shared_cpu_list", base,
+			 e->d_name);
+		if (read_first_line(path, raw, sizeof(raw)) < 0 ||
+		    !isdigit((unsigned char)raw[0]))
+			continue;
+
 		best_level = (int)lvl;
-		best_bytes = bytes;
+		*bytes_out = bytes;
+		*first_cpu = atoi(raw);
 	}
 	closedir(d);
-	return best_bytes;
+	return best_level;
+}
+
+long detect_count_llc_bytes(const char *cpu_dir)
+{
+	DIR *d = opendir(cpu_dir);
+
+	if (!d)
+		return 0;
+
+	int best_level = 0;
+	long total = 0;
+	struct dirent *e;
+
+	while ((e = readdir(d)) != NULL) {
+		int cpu = cpu_entry(e->d_name);
+		char base[288];
+		long bytes = 0;
+		int first = -1;
+
+		if (cpu < 0)
+			continue;
+		snprintf(base, sizeof(base), "%s/%.31s/cache", cpu_dir,
+			 e->d_name);
+
+		int level = cpu_llc(base, &bytes, &first);
+
+		if (level > best_level) {
+			/* A core without the last level, as the low-power
+			 * cores of some laptops, does not count. */
+			best_level = level;
+			total = 0;
+		}
+		/* Each cache once, at the first CPU that shares it. */
+		if (level == best_level && first == cpu)
+			total += bytes;
+	}
+	closedir(d);
+	return total;
+}
+
+long detect_llc_size_bytes(void)
+{
+	return detect_count_llc_bytes("/sys/devices/system/cpu");
 }
 
 /* ---- mbw ceiling --------------------------------------------------------
