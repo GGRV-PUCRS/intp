@@ -54,9 +54,11 @@ Each one closes a specific blind spot that `top`, `sar`, `iostat`,
 - **`mbw` and `llcmr` and `llcocc`** are the three faces of the
   memory subsystem: bandwidth saturation (LLC↔DRAM), how often a
   request paid the full DRAM round-trip, and *who is sitting in the
-  cache right now*. They are independent: a streaming workload has
-  high `mbw` and high `llcmr` but low `llcocc`; an in-memory key-
-  value store has high `llcocc` but low `mbw`. Together they
+  cache right now*. They differ from load to load: a streaming
+  workload has high `mbw`, `llcmr` and `llcocc`, because its data
+  passes through the whole cache; one that reads memory at random has
+  high `llcmr` and `llcocc` but little `mbw`; one whose data fits in
+  the cache has high `llcocc` and neither of the others. Together they
   diagnose memory-subsystem contention.
 
 Anything beyond these seven — GPU SM occupancy, database lock-wait,
@@ -200,6 +202,8 @@ model family:
 - **nets** per-cgroup exists only as the eBPF byte-share proxy
   (`softirq_byteshare_proxy`, status PROXY) — divergent **by design**
   from the system-wide softirq figure; parity tooling exempts it.
+- **llcocc** divides by the L3 of all sockets, so a load confined to one
+  socket of a two-socket host reads at most 50 %.
 - **llcocc**'s `proxy_from_miss_ratio` fallback repeats the `llcmr`
   value of the same sample. It is directional-only (status PROXY),
   never comparable to occupancy bytes, and never counted as RDT
