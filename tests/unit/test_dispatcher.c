@@ -246,10 +246,17 @@ int main(void)
 	INTP_EXPECT(reads_nothing(ctx, 4));
 	INTP_EXPECT(reads_ten_percent(ctx));
 
-	/* A program that is held up, or calls late, gets the mean as well. */
+	/* A program that is held up, or calls late, gets the mean as well.
+	 * The next sample does not follow at once, to make up for those that
+	 * it missed: it covers half an interval at least. */
 	late = (struct timespec){.tv_nsec = 450 * 1000 * 1000};
 	nanosleep(&late, NULL);
+
+	double from = intp_core_now();
+
 	INTP_EXPECT(reads_ten_percent(ctx));
+	INTP_EXPECT(reads_ten_percent(ctx));
+	INTP_EXPECT(intp_core_now() - from >= 0.05);
 
 	intp_close(ctx);
 

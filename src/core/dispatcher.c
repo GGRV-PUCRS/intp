@@ -27,14 +27,29 @@
 #include "core.h"
 #include "plugin_loader.h"
 
-static void timespec_add_ms(struct timespec *ts, uint32_t ms)
+static void timespec_add_ns(struct timespec *ts, int64_t ns)
 {
-	ts->tv_sec += ms / 1000u;
-	ts->tv_nsec += (long)(ms % 1000u) * 1000000L;
-	if (ts->tv_nsec >= 1000000000L) {
-		ts->tv_sec += ts->tv_nsec / 1000000000L;
-		ts->tv_nsec %= 1000000000L;
-	}
+	ns += ts->tv_nsec;
+	ts->tv_sec += ns / 1000000000;
+	ts->tv_nsec = ns % 1000000000;
+}
+
+/* Move the deadline that has just passed to the next one, a whole number of
+ * intervals later. Those that intp was held up past are left out: samples
+ * taken at once to make up for them would cover a few microseconds each.
+ * The next one covers half an interval at least. */
+static void advance_deadline(struct timespec *deadline, uint32_t interval_ms)
+{
+	struct timespec now;
+
+	clock_gettime(CLOCK_MONOTONIC, &now);
+
+	int64_t interval = (int64_t)interval_ms * 1000000;
+	int64_t late = (int64_t)(now.tv_sec - deadline->tv_sec) * 1000000000 +
+		       (now.tv_nsec - deadline->tv_nsec);
+
+	timespec_add_ns(deadline,
+			((late + interval / 2) / interval + 1) * interval);
 }
 
 int intp_core_buf_append(struct intp_sample_buffer *buf, const char *name,
@@ -99,7 +114,8 @@ static void start_first_interval(struct intp_ctx *ctx)
 	struct intp_core_sample s;
 
 	clock_gettime(CLOCK_MONOTONIC, &ctx->next_deadline);
-	timespec_add_ms(&ctx->next_deadline, ctx->opts.interval_ms);
+	timespec_add_ns(&ctx->next_deadline,
+			(int64_t)ctx->opts.interval_ms * 1000000);
 	ctx->deadline_armed = true;
 
 	for (size_t m = 0; m < INTP_CORE_METRICS_COUNT; m++)
@@ -130,7 +146,7 @@ int intp_core_sample(struct intp_ctx *ctx, struct intp_sample *out)
 		return -EINTR;
 	if (rc != 0)
 		return -rc;
-	timespec_add_ms(&ctx->next_deadline, ctx->opts.interval_ms);
+	advance_deadline(&ctx->next_deadline, ctx->opts.interval_ms);
 
 	ctx->buf.len = 0;
 	for (size_t m = 0; m < INTP_CORE_METRICS_COUNT; m++) {
