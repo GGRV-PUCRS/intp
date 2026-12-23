@@ -19,10 +19,10 @@ def bound(port=0):
     return s
 
 
-def serve(port):
+def serve(port, *options):
     return subprocess.Popen(
-        [sys.argv[1], "-i", "20ms", f"--serve=prometheus://127.0.0.1:{port}"],
-        stderr=subprocess.PIPE, text=True)
+        [sys.argv[1], "-i", "20ms", f"--serve=prometheus://127.0.0.1:{port}",
+         *options], stderr=subprocess.PIPE, text=True)
 
 
 def serving(port):
@@ -48,6 +48,13 @@ said = intp.communicate(timeout=60)[1]
 if intp.returncode != 1 or "serving" in said or "in use" not in said:
     sys.exit(f"port taken: exit {intp.returncode}, {said!r}")
 taken.close()
+
+# Without a metric there is nothing to serve.
+core = "netp nets blk mbw llcmr llcocc cpu".split()
+intp = serve(port, *(f"--disable-metric={m}" for m in core))
+said = intp.communicate(timeout=60)[1]
+if intp.returncode != 1 or "no metric can be measured" not in said:
+    sys.exit(f"nothing to serve: exit {intp.returncode}, {said!r}")
 
 # Up to 0.11.0 intp could miss a signal that came right after the message.
 end = time.monotonic() + 1

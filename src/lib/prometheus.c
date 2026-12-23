@@ -393,6 +393,8 @@ int intp_core_serve_prometheus_ex(struct intp_ctx *ctx,
 {
 	if (!ctx || !opts)
 		return -EINVAL;
+	if (ctx->n_active == 0)
+		return -ENODEV;
 
 	struct prom_serve_state st;
 

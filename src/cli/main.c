@@ -491,6 +491,12 @@ static void print_open_error(const struct intp_options *o, int rc)
 		fprintf(stderr, "intp: open failed: %s\n", intp_strerror(rc));
 }
 
+static void print_no_metric(void)
+{
+	fprintf(stderr, "intp: no metric can be measured: --list-backends says "
+			"why\n");
+}
+
 static void print_write_error(int err)
 {
 	fprintf(stderr, "intp: cannot write the output: %s\n", strerror(err));
@@ -584,6 +590,10 @@ static int run_sampling(const struct intp_options *opts,
 				"with -Dwith_prometheus=false.\n");
 			return 4;
 		}
+		if (rc == -ENODEV) {
+			print_no_metric();
+			return 1;
+		}
 		if (rc < 0) {
 			fprintf(stderr, "intp: cannot serve on %s:%u: %s\n",
 				serve_tgt->host[0] ? serve_tgt->host
@@ -644,9 +654,7 @@ static int run_sampling(const struct intp_options *opts,
 			break;
 		if (rc) {
 			if (rc == -ENODEV)
-				fprintf(stderr, "intp: no metric can be "
-						"measured: --list-backends "
-						"says why\n");
+				print_no_metric();
 			else
 				fprintf(stderr, "intp: sampling failed: %s\n",
 					intp_strerror(rc));

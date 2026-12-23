@@ -297,8 +297,9 @@ enum intp_probe_result intp_probe_ebpf(void);
  * different cadence open their own context and drive the CLI's
  * --serve path instead.
  *
- * Returns 0 on clean shutdown, negative errno on bind/start failure, and
- * -ENOSYS if libintp was built with -Dwith_prometheus=false.
+ * Returns 0 on clean shutdown, negative errno on bind/start failure,
+ * -ENODEV when no metric can be measured, and -ENOSYS if libintp was built
+ * with -Dwith_prometheus=false.
  */
 int intp_serve_prometheus(uint16_t port);
 
