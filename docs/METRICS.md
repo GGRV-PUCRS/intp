@@ -336,6 +336,27 @@ The full hardware compatibility matrix is in
   subtree every interval, so threads created after start are counted.
 - **Cadence:** low-rate event counts and miss-derived signals under CPU
   oversubscription lose fidelity at multi-second intervals; keep the
+- **Attach order and `llcocc`:** for a PID or cgroup target, the L3
+  charges a line to the monitoring group that brought it in, and a later
+  hit does not move the charge (kernel documentation of resctrl, "Notes
+  on cache occupancy monitoring and control"). Data that was already in
+  the L3 when intp started is therefore not counted until it is replaced.
+  How much is missing depends on the load. On a 2x Xeon Silver 4514Y
+  host, a stress-ng load that only reads 20 MB in the L3 showed `llcocc`
+  29 % with intp started first and 1 % with intp started after it; one
+  that reads and writes 16 MB showed 29 % and 24 %. A load that misses
+  the cache replaces its lines and is counted within the first sample.
+  To measure one that lives in the cache, start intp first and then the
+  load, from a process that is already in the cgroup (a container's
+  shell, for example): what it forks inherits the monitoring group. An
+  empty cgroup is not enough. intp enrols a task that enters from
+  outside at its next sample, after the task has filled the cache.
+- **Sharing the PMU:** on that host a CPU can count four of the events
+  behind `llcmr` and `membw_est` at once, and intp uses three. When
+  `perf` or another profiler counts the same events on the target, the
+  kernel makes them take turns. `llcmr` hardly moves, because both of its
+  counts lose the same share, but `membw_est` reads low: by 20 % with one
+  more pair of events.
   interval at or below 1 s when those metrics matter.
 
 The per-PID resctrl plumbing is the trickiest part because resctrl

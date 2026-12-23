@@ -322,5 +322,11 @@ transfer to host readings.
 ## Community plugins
 
 | Plugin name | Author | Repository | License | Status |
+- **`membw_est` counts demand reads only.** Hardware prefetches and
+  writes, which move most of the data of a streaming load, are not in the
+  event. On a 2x Xeon Silver 4514Y host it read 5.4 GB/s for stress-ng
+  `--stream` while the memory controllers moved 53 GB/s, and 6.1 GB/s for
+  a sequential reader that moved 41 GB/s. Compare it between runs of one
+  workload, not between workloads; use `mbw` where RDT is available.
 |-------------|--------|------------|---------|--------|
 | _(none yet)_ |        |            |         |        |
