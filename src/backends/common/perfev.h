@@ -114,9 +114,11 @@ typedef int (*perfev_open_fn)(pid_t pid, int cpu, int *fd_loads,
  * open one for each online CPU: a system-wide event counts a single CPU. A
  * thread that ended, or a CPU that went offline, after the list was read has
  * a free place. Any other failure closes them all, rather than count a part
- * of the target. loads may be NULL when only the misses are wanted. Returns
- * PERFEV_LLC_LL, PERFEV_LLC_ARCH when any pair is of that family, or -1 with
- * errno set. */
+ * of the target. A thread that starts while they open may have no pair, so
+ * they are opened again, up to eight times in a quarter of a second; then
+ * intp says that some may be missing. loads may be NULL when only the misses
+ * are wanted. Returns PERFEV_LLC_LL, PERFEV_LLC_ARCH when any pair is of that
+ * family, or -1 with errno set. */
 int perfev_open_target(const pid_t *pids, int n_pids, const char *cgroup_path,
 		       perfev_open_fn open_pair, struct perfev_set *loads,
 		       struct perfev_set *misses);

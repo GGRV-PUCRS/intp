@@ -151,12 +151,21 @@ static struct {
 	int fail_pid, fail_errno; /* the pair of this pid does not open */
 	int arch_pid;		  /* the one of this pid is of that family */
 	int last_loads;
+	int births; /* so many of the first calls see a thread start */
 } opened;
+
+static void put_threads(const char *list);
 
 static int open_pair(pid_t pid, int cpu, int *fd_loads, int *fd_misses)
 {
 	if (opened.calls < 8)
 		opened.pid[opened.calls] = pid;
+	if (opened.calls < opened.births) {
+		char list[32];
+
+		snprintf(list, sizeof(list), "10\n%d\n", 20 + opened.calls);
+		put_threads(list);
+	}
 	opened.calls++;
 	opened.cpu = cpu;
 	*fd_loads = *fd_misses = -1;
@@ -254,6 +263,51 @@ static void test_open_threads(void)
 	INTP_EXPECT_EQ(errno, ESRCH);
 }
 
+/* The lowest number that is free: a file that stays open takes it. */
+static int free_fd(void)
+{
+	int fd = open("/dev/null", O_RDONLY | O_CLOEXEC);
+
+	close(fd);
+	return fd;
+}
+
+/* A thread that starts while the pairs open may have been started before the
+ * pair of its parent was there to count it. */
+static void test_open_again(void)
+{
+	struct perfev_set loads = {0}, misses = {0};
+	int first = free_fd();
+
+	put_threads("10\n");
+	memset(&opened, 0, sizeof(opened));
+	opened.births = 1;
+	INTP_EXPECT_EQ(perfev_open_target(NULL, 0, root, open_pair, &loads,
+					  &misses),
+		       PERFEV_LLC_LL);
+	INTP_EXPECT_EQ(opened.calls, 1 + 2);
+	INTP_EXPECT_EQ(opened.pid[2], 20);
+	INTP_EXPECT_EQ(loads.n, 2);
+	INTP_EXPECT_EQ(misses.n, 2);
+	INTP_EXPECT(is_open(loads.v[1].fd) && is_open(misses.v[1].fd));
+	perfev_set_free(&loads);
+	perfev_set_free(&misses);
+	INTP_EXPECT_EQ(free_fd(), first);
+
+	/* One that always starts another: what is open in the end is kept. */
+	put_threads("10\n");
+	memset(&opened, 0, sizeof(opened));
+	opened.births = 1000;
+	INTP_EXPECT_EQ(perfev_open_target(NULL, 0, root, open_pair, NULL,
+					  &misses),
+		       PERFEV_LLC_LL);
+	INTP_EXPECT_EQ(opened.calls, 1 + 7 * 2);
+	INTP_EXPECT_EQ(misses.n, 2);
+	INTP_EXPECT(is_open(misses.v[0].fd) && is_open(misses.v[1].fd));
+	perfev_set_free(&misses);
+	INTP_EXPECT_EQ(free_fd(), first);
+}
+
 static void test_open_system(void)
 {
 	struct perfev_set loads = {0}, misses = {0};
@@ -290,6 +344,7 @@ int main(void)
 	}
 	test_read();
 	test_open_threads();
+	test_open_again();
 	test_open_system();
 
 	char p[64];

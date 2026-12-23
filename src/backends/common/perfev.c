@@ -34,10 +34,12 @@
 #include <fcntl.h>
 #include <limits.h>
 #include <math.h>
+#include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 #include <unistd.h>
 
 #include "procutil.h"
@@ -556,6 +558,15 @@ int perfev_open_cpus(pid_t pid, perfev_open_fn open_pair,
 	return rc;
 }
 
+static int target_threads(const pid_t *pids, int n_pids,
+			  const char *cgroup_path, pid_t **tids)
+{
+	return cgroup_path ? procutil_read_all_cgroup_threads(cgroup_path, tids)
+			   : perfev_target_threads(pids, n_pids, tids);
+}
+
+#define OPEN_TRIES 8
+
 int perfev_open_target(const pid_t *pids, int n_pids, const char *cgroup_path,
 		       perfev_open_fn open_pair, struct perfev_set *loads,
 		       struct perfev_set *misses)
@@ -563,18 +574,51 @@ int perfev_open_target(const pid_t *pids, int n_pids, const char *cgroup_path,
 	if (!cgroup_path && n_pids <= 0)
 		return perfev_open_cpus(-1, open_pair, loads, misses);
 
-	pid_t *tids;
-	int n = cgroup_path
-			? procutil_read_all_cgroup_threads(cgroup_path, &tids)
-			: perfev_target_threads(pids, n_pids, &tids);
-	int rc = -1;
+	for (int tries = 1;; tries++) {
+		pid_t *tids, *later, one;
+		int n = target_threads(pids, n_pids, cgroup_path, &tids);
+		int rc = -1;
 
-	if (n > 0)
-		rc = open_pairs(tids, 0, NULL, n, open_pair, loads, misses);
-	else if (n == 0)
-		errno = ESRCH;
-	free(tids);
-	return rc;
+		if (n > 0)
+			rc = open_pairs(tids, 0, NULL, n, open_pair, loads,
+					misses);
+		else if (n == 0)
+			errno = ESRCH;
+		if (rc < 0) {
+			free(tids);
+			return -1;
+		}
+
+		/* The pair of a thread counts the threads that it starts from
+		 * now on. Nothing counts one that it started before, after
+		 * the list was read, and nothing tells the two apart. */
+		int m = target_threads(pids, n_pids, cgroup_path, &later);
+		bool born =
+			m > 0 && procutil_ids_missing(tids, (size_t)n, later,
+						      (size_t)m, &one, 1) > 0;
+
+		free(later);
+		free(tids);
+		if (!born)
+			return rc;
+		if (tries == OPEN_TRIES) {
+			static bool told;
+
+			if (!told)
+				fprintf(stderr,
+					"intp: the target kept starting "
+					"threads while intp opened their "
+					"counters; llcmr and membw_est can "
+					"leave some of them out\n");
+			told = true;
+			return rc;
+		}
+		if (loads)
+			perfev_set_free(loads);
+		perfev_set_free(misses);
+		nanosleep(&(struct timespec){.tv_nsec = 1000000L << tries},
+			  NULL);
+	}
 }
 
 /* Read /sys/devices/<pmu>/type as an integer (perf event type for that PMU). */
