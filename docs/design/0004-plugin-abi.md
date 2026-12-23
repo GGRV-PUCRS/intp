@@ -127,10 +127,9 @@ bumps `INTP_PLUGIN_ABI_VERSION` and adds an ADR.
   in CI and ensure every contributor knows that touching `plugin.h`
   is special.
 - The ABI is C, which restricts the languages plugins can be
-  written in directly. Mitigation: the
-  [bindings/](../../bindings/) directory provides Python / Go /
-  Rust wrappers post-1.0 for plugin authors who prefer those
-  languages.
+  written in directly. Mitigation: a `bindings/` directory with
+  Python / Go / Rust wrappers is planned post-1.0 for plugin authors
+  who prefer those languages.
 - Registration via `dlsym(intp_plugin_descriptor)` precludes
   multiple plugins per `.so`. We considered an ELF-section-based
   registry but the symbol-based path is simpler and sufficient.

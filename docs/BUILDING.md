@@ -30,13 +30,13 @@ The rest of this document is about *how to get those dependencies*.
 - A C compiler — `gcc` ≥ 9 or `clang` ≥ 12.
 - `pkg-config` — finds dependent libraries.
 
-### Required when `--with-ebpf` is enabled (default: auto)
+### Required when `with_ebpf` is enabled (default: auto)
 
 - `clang` ≥ 12 — to compile eBPF programs (must be `clang`, not
   `gcc`; the eBPF backend is not supported by gcc).
-- `bpftool` — to generate libbpf skeletons.
-  Usually shipped with `linux-tools-<kernel>` (Debian/Ubuntu) or
-  `bpftool` (Fedora/Arch).
+- `bpftool` — to generate libbpf skeletons. The package is `bpftool`
+  on most distributions, `bpf` on Arch and `linux-tools-generic` on
+  Ubuntu 22.04 and 24.04.
 - `libbpf` ≥ 0.8 with development headers (`libbpf-dev` or
   equivalent).
 - `libelf` (build dependency of `libbpf`).
@@ -47,19 +47,19 @@ The rest of this document is about *how to get those dependencies*.
   aarch64 the checked-in copy is enough, so the install commands below
   leave the package out.
 
-### Required when `--with-prometheus` is enabled
+### Required when `with_prometheus` is enabled
 
 - `libmicrohttpd` (or your chosen HTTP server library) — for the
   `/metrics` endpoint when running in serve mode.
 
-### Required when `--with-otel` is enabled
+### Required when `with_otel` is enabled
 
 - `protobuf-compiler` and `libprotobuf-dev` — for OTLP message
   encoding.
 - `grpc` and `libgrpc++-dev` — only when using OTLP/gRPC; OTLP/HTTP
   works without grpc.
 
-### Required when `--with-tests` is enabled
+### Required when `with_tests` is enabled
 
 - `criterion` (preferred) **or** the in-tree minimal harness —
   unit-test framework.
@@ -76,7 +76,7 @@ The rest of this document is about *how to get those dependencies*.
 sudo apt install -y \
     meson ninja-build pkg-config \
     gcc clang \
-    libbpf-dev linux-tools-generic \
+    libbpf-dev bpftool \
     libelf-dev zlib1g-dev \
     libmicrohttpd-dev \
     protobuf-compiler libprotobuf-dev \
@@ -85,9 +85,11 @@ sudo apt install -y \
     cppcheck shellcheck clang-format
 ```
 
-For Debian 11 (bullseye) and older Ubuntu LTS releases, `libbpf-dev`
-may be too old. Either upgrade libbpf via backports or build with
-`--without-ebpf`.
+On Ubuntu 22.04 and 24.04, install `linux-tools-generic` instead of
+`bpftool`.
+
+Debian 11 (bullseye) and Ubuntu 22.04 have a `libbpf-dev` older than
+0.8, so the default build there leaves the eBPF backends out.
 
 ### Fedora / RHEL / CentOS Stream
 
@@ -210,12 +212,13 @@ only. A `host` or path that is not usable stops the setup, even with
 
 ## Cross-compiling
 
-Meson handles cross-compilation via *cross files*. We ship reference
-cross files in `packaging/cross/`:
+Meson handles cross-compilation via *cross files*. On Debian and Ubuntu
+it writes one for a cross toolchain (here `crossbuild-essential-arm64`,
+`dpkg-dev` and the `:arm64` development packages):
 
 ```bash
-meson setup build-arm64 \
-    --cross-file packaging/cross/aarch64-linux-gnu.ini
+meson env2mfile --cross --debarch arm64 -o arm64.ini
+meson setup build-arm64 --cross-file arm64.ini
 meson compile -C build-arm64
 ```
 

@@ -86,7 +86,7 @@ startup, the registry walks the list and picks the first backend
 that:
 
 1. Builds successfully (some backends are compiled out by Meson
-   options — e.g. `--without-ebpf`).
+   options — e.g. `-Dwith_ebpf=disabled`).
 2. Probes successfully on the running system (capability check:
    sysfs path exists, `perf_event_open` accepted, BTF available, …).
 3. Is not explicitly disabled via `--disable-backend=name` or the
@@ -139,9 +139,9 @@ candidate in the metric's backend list is tried. The CLI exposes the
 result via `intp --print-schema`, which lists, for each metric, which
 backend was selected and why competing candidates were rejected.
 
-This is how `intp` runs the same binary on Debian 12 (kernel 6.1, no
-BTF) and Debian 13 (kernel 6.8 with BTF) and gets different but
-sensible results on each.
+This is how the same `intp` binary runs on a kernel without BTF and on
+Debian 13 (kernel 6.12 with BTF) and gets different but sensible results
+on each.
 
 ---
 
@@ -195,13 +195,13 @@ others at runtime (which compiled backend wins on this host).
 
 | Build-time (Meson option)              | Runtime (capability probe)                    |
 |----------------------------------------|------------------------------------------------|
-| `--with-ebpf=auto/enabled/disabled`    | BTF availability, `CAP_BPF`, kernel ≥ 5.8     |
-| `--with-bpftrace`                      | `bpftrace` binary on `PATH`                   |
-| `--with-gpu-nvml`                      | NVIDIA driver loaded, NVML library present    |
-| `--with-gpu-rocm`                      | ROCm runtime present                          |
-| `--with-gpu-zes`                       | Level Zero runtime present                    |
-| `--with-otel`                          | (none — pure formatter)                       |
-| `--with-prometheus`                    | (none — pure formatter)                       |
+| `-Dwith_ebpf=auto/enabled/disabled`    | BTF availability, `CAP_BPF`, kernel ≥ 5.8     |
+| `-Dwith_bpftrace=true`                 | `bpftrace` binary on `PATH`                   |
+| `-Dwith_gpu_nvml=true`                 | NVIDIA driver loaded, NVML library present    |
+| `-Dwith_gpu_rocm=true`                 | ROCm runtime present                          |
+| `-Dwith_gpu_zes=true`                  | Level Zero runtime present                    |
+| `-Dwith_otel=true`                     | (none — pure formatter)                       |
+| `-Dwith_prometheus=true`               | (none — pure formatter)                       |
 
 The principle: if a feature can be turned on without growing the
 distro-packaged binary's `Depends:` list, prefer build-time inclusion.

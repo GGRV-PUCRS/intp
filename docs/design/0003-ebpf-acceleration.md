@@ -35,7 +35,7 @@ distribution audience.
 set, with v3's eBPF programs registered as opt-in higher-priority
 backends per metric.**
 
-- Build-time: `--with-ebpf` is `auto` by default. `auto` enables eBPF
+- Build-time: `with_ebpf` is `auto` by default. `auto` enables eBPF
   if `libbpf` and `clang` are present at configure time. `enabled`
   fails the build if they are missing. `disabled` skips eBPF entirely.
 - Runtime: each metric's backend list (per ADR-0001) places the eBPF
@@ -44,9 +44,9 @@ backends per metric.**
   capable hosts, eBPF wins; on incapable hosts, pure-C wins, and the
   observable schema is identical.
 - Distro packaging: the base `.deb` / `.rpm` / `PKGBUILD` builds with
-  `--with-ebpf=enabled`. A small minority of distros that cannot
+  `-Dwith_ebpf=enabled`. A small minority of distros that cannot
   satisfy the eBPF build deps (e.g. very old Alpine) build with
-  `--with-ebpf=disabled` — the resulting binary is still useful and
+  `-Dwith_ebpf=disabled` — the resulting binary is still useful and
   schema-compatible.
 
 The eBPF programs themselves live in `src/backends/ebpf/*.bpf.c` and

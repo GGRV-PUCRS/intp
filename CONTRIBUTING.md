@@ -16,10 +16,7 @@ lives in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 ## Quick start
 
 ```bash
-# 1. Get the build deps (Debian/Ubuntu)
-sudo apt install -y meson ninja-build clang pkg-config \
-                    libbpf-dev bpftool linux-tools-generic \
-                    cppcheck shellcheck clang-format
+# 1. Get the build deps: see docs/BUILDING.md for your distribution
 
 # 2. Configure & build
 meson setup build
@@ -29,13 +26,13 @@ meson compile -C build
 meson test -C build
 
 # 4. Try the binary
-./build/intp --version
-./build/intp --help
-./build/intp --print-schema
+./build/src/cli/intp --version
+./build/src/cli/intp --help
+./build/src/cli/intp --print-schema
 ```
 
-For Fedora, Arch, Alpine, and Nix instructions, see
-[docs/BUILDING.md](docs/BUILDING.md).
+[docs/BUILDING.md](docs/BUILDING.md) lists the packages for Debian,
+Ubuntu, Fedora, Arch, Alpine and Nix.
 
 ---
 

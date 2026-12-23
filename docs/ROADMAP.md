@@ -11,7 +11,7 @@
 This document traces the path from where this repository started — a
 public name reservation — to the long-term goal of `intp` being
 available as `sudo apt install intp` on mainstream Linux
-distributions. Today it carries the working profiler, and 0.10.1
+distributions. Today it carries the working profiler, and 0.10.2
 installs from the PPA (Stage 4).
 
 It is written in stages. Each stage has a **gate** (what must be true
@@ -205,9 +205,11 @@ unstable via [`mentors.debian.net`](https://mentors.debian.net).
 
 1. File an ITP bug describing the package and its license.
 2. Upload the package to `mentors.debian.net` for community review.
-3. Find a Debian Developer (DD) willing to sponsor the upload —
-   typically by participating in the relevant `debian-mentors` mailing
-   list discussions and addressing review feedback.
+3. File a Request For Sponsorship (RFS) bug against
+   `sponsorship-requests` and find a Debian Developer (DD) willing to
+   sponsor the upload — typically by participating in the relevant
+   `debian-mentors` mailing list discussions and addressing review
+   feedback.
 4. After sponsored upload, the package enters the NEW queue, where
    the FTP team reviews license and packaging hygiene.
 5. Once accepted, the package is in Debian unstable and starts its

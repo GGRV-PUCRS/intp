@@ -27,7 +27,7 @@ inspection and as a CI fixture, not as a deployable plugin.
 ## Use it from `intp`
 
 ```bash
-./build/intp \
+./build/src/cli/intp \
     --plugin-dir ./build/examples/plugin-hello-world \
     --enable-plugin hello-world \
     --format jsonl \

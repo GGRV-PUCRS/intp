@@ -17,8 +17,8 @@ the resulting portability ceiling — v0–v1.x demand SystemTap; v2 falls
 back to procfs everywhere; v3 demands eBPF + BTF.
 
 `intp` ships a *single binary* expected to land in distro repos and
-run across Debian 12 (kernel 6.1, no BTF), Debian 13 (kernel 6.8,
-BTF, eBPF), and Alpine (musl, possibly no eBPF). It cannot pick one
+run across Debian 12 (kernel 6.1) and Debian 13 (kernel 6.12), both
+with BTF, and Alpine (musl, possibly no eBPF). It cannot pick one
 mechanism per metric at compile time.
 
 We need a dispatcher that tries each candidate at startup and uses
