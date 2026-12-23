@@ -32,7 +32,10 @@ static const char *const files[] = {
 #define N_FILES (sizeof(files) / sizeof(files[0]))
 
 static char top[] = "/tmp/intp-cgroup-XXXXXX";
-static char cg[64], old[64];
+/* The path is as long as that of a target can be: in a cluster whose nodes are
+ * containers, the names of these, of a pod and of a container are in it. */
+static char cg[512], old[512];
+#define FILE_LEN (sizeof(cg) + 32)
 static unsigned long long count; /* in every file */
 static int version1; /* cgroup v1 has the CPU time in a file of its own */
 
@@ -44,7 +47,7 @@ static void file_path(char *out, size_t size, const char *dir, size_t i)
 static void write_files(const char *dir)
 {
 	for (size_t i = 0; i < N_FILES; i++) {
-		char p[128];
+		char p[FILE_LEN];
 
 		file_path(p, sizeof(p), dir, i);
 
@@ -80,10 +83,37 @@ static void write_files(const char *dir)
 static void remove_files(const char *dir)
 {
 	for (size_t i = 0; i < N_FILES; i++) {
-		char p[128];
+		char p[FILE_LEN];
 
 		file_path(p, sizeof(p), dir, i);
 		unlink(p);
+	}
+}
+
+/* Fill cg with names of up to 200 characters, and make every directory of it
+ * but the last one, which is the target. */
+static void make_parents(void)
+{
+	size_t n = strlen(top);
+
+	memcpy(cg, top, n);
+	while (n < sizeof(cg) - 1) {
+		size_t len = sizeof(cg) - 1 - n;
+
+		len = len > 201 ? 201 : len;
+		if (n > strlen(top))
+			INTP_EXPECT(mkdir(cg, 0755) == 0);
+		cg[n] = '/';
+		memset(cg + n + 1, 'a', len - 1);
+		n += len;
+	}
+}
+
+static void remove_parents(void)
+{
+	while (strlen(cg) > strlen(top)) {
+		*strrchr(cg, '/') = '\0';
+		INTP_EXPECT(rmdir(cg) == 0);
 	}
 }
 
@@ -325,7 +355,7 @@ static void read_all(const char *why, unsigned long long counts)
  * removes the file. */
 static void limit_cpu(double cpus)
 {
-	char p[128];
+	char p[FILE_LEN];
 	FILE *f;
 
 	snprintf(p, sizeof(p), "%s/cpu.max", cg);
@@ -356,7 +386,7 @@ static void test_version1(void)
 {
 	unsigned long long before = count;
 	double from = intp_core_now(), v, to;
-	char p[128];
+	char p[FILE_LEN];
 	FILE *f;
 
 	snprintf(p, sizeof(p), "%s/cpuacct.usage", cg);
@@ -464,7 +494,7 @@ int main(void)
 		INTP_EXPECT(0 && "mkdtemp failed");
 		return INTP_TEST_END();
 	}
-	snprintf(cg, sizeof(cg), "%s/target", top);
+	make_parents();
 	snprintf(old, sizeof(old), "%s/old", top);
 	make_cgroup(1000000);
 	open_metrics();
@@ -551,6 +581,6 @@ int main(void)
 
 	remove_files(cg);
 	INTP_EXPECT(rmdir(cg) == 0);
-	INTP_EXPECT(rmdir(top) == 0);
+	remove_parents();
 	return INTP_TEST_END();
 }

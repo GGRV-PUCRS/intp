@@ -657,7 +657,7 @@ PEBPF_BACKEND(idle_preempt_ebpf, "ebpf_idle_preempt",
 typedef struct {
 	int valid;
 	unsigned long long prev_us;
-	char path[300];
+	char path[PROCUTIL_CGROUP_FILE_LEN];
 } psi_state_t;
 
 static int psi_seed(psi_state_t *s, const char *path)
@@ -708,13 +708,13 @@ static psi_state_t schedlat_st;
 
 static int schedlat_cg_probe(void)
 {
-	char p[300];
+	char p[PROCUTIL_CGROUP_FILE_LEN];
 
 	return cg_psi_path("cpu.pressure", p, sizeof(p));
 }
 static int schedlat_cg_init(void)
 {
-	char p[300];
+	char p[PROCUTIL_CGROUP_FILE_LEN];
 
 	if (cg_psi_path("cpu.pressure", p, sizeof(p)) != 0)
 		return -1;
@@ -844,13 +844,13 @@ static psi_state_t psi_mem_st;
 
 static int psi_mem_cg_probe(void)
 {
-	char p[300];
+	char p[PROCUTIL_CGROUP_FILE_LEN];
 
 	return cg_psi_path("memory.pressure", p, sizeof(p));
 }
 static int psi_mem_cg_init(void)
 {
-	char p[300];
+	char p[PROCUTIL_CGROUP_FILE_LEN];
 
 	if (cg_psi_path("memory.pressure", p, sizeof(p)) != 0)
 		return -1;
@@ -910,13 +910,13 @@ static psi_state_t psi_io_st;
 
 static int psi_io_cg_probe(void)
 {
-	char p[300];
+	char p[PROCUTIL_CGROUP_FILE_LEN];
 
 	return cg_psi_path("io.pressure", p, sizeof(p));
 }
 static int psi_io_cg_init(void)
 {
-	char p[300];
+	char p[PROCUTIL_CGROUP_FILE_LEN];
 
 	if (cg_psi_path("io.pressure", p, sizeof(p)) != 0)
 		return -1;
@@ -975,7 +975,7 @@ static struct portable_metric psi_io_m = {
 static struct {
 	int valid;
 	unsigned long long prev_us;
-	char path[300];
+	char path[PROCUTIL_CGROUP_FILE_LEN];
 } schedthr_st;
 
 static int schedthr_probe(void)
@@ -984,7 +984,7 @@ static int schedthr_probe(void)
 
 	if (!t || !t->cgroup_path)
 		return -1; /* no system analogue */
-	char p[300];
+	char p[PROCUTIL_CGROUP_FILE_LEN];
 
 	snprintf(p, sizeof(p), "%s/cpu.stat", t->cgroup_path);
 	unsigned long long v;

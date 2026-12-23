@@ -89,6 +89,11 @@ static int add_process(struct intp_core_target *t, pid_t id)
 	return 0;
 }
 
+_Static_assert(sizeof(((struct intp_ctx *)0)->cgroup_path_buf) +
+			       sizeof("/cpuset.cpus.effective") <=
+		       PROCUTIL_CGROUP_FILE_LEN,
+	       "the files of the longest cgroup path need more room");
+
 /* Bind a cgroup and the processes of its whole subtree: under the cgroup v2
  * no-internal-processes rule a container cgroup (incus ".lxc", systemd
  * init.scope) lists no PIDs at its top, and an empty set sends per-task

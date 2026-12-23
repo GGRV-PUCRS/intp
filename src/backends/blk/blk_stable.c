@@ -141,7 +141,7 @@ static struct {
  * format: "<maj>:<min> rbytes=N wbytes=N rios=N wios=N dbytes=N dios=N" */
 static int blk_cgroup_bytes(const char *cgpath, struct devs l[2])
 {
-	char path[512];
+	char path[PROCUTIL_CGROUP_FILE_LEN];
 
 	snprintf(path, sizeof(path), "%s/io.stat", cgpath);
 
@@ -422,7 +422,7 @@ static int blk_cgroup_probe(void)
 	if (!t || !t->cgroup_path)
 		return -1;
 
-	char path[512];
+	char path[PROCUTIL_CGROUP_FILE_LEN];
 
 	snprintf(path, sizeof(path), "%s/io.stat", t->cgroup_path);
 	return (procutil_access(path, R_OK) == 0) ? 0 : -1;

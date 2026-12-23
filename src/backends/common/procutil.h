@@ -39,6 +39,11 @@ const char *procutil_path(const char *path, char *buf, size_t size);
  * look like one that is gone: see procutil_is_hidden(). */
 int procutil_gone(void);
 
+/* Room for the path of a file in the cgroup of a target, whose own path has
+ * 511 characters at most. A path that is cut names no file, and the metric
+ * would go to what measures the whole host. */
+#define PROCUTIL_CGROUP_FILE_LEN 544
+
 int procutil_read_file(const char *path, char *buf, size_t bufsize);
 long procutil_read_long(const char *path); /* -1 on failure */
 

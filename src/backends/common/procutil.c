@@ -46,21 +46,21 @@ const char *procutil_path(const char *path, char *buf, size_t size)
 
 FILE *procutil_open(const char *path)
 {
-	char buf[512];
+	char buf[PROCUTIL_CGROUP_FILE_LEN + 64];
 
 	return fopen(procutil_path(path, buf, sizeof(buf)), "r");
 }
 
 DIR *procutil_opendir(const char *path)
 {
-	char buf[512];
+	char buf[PROCUTIL_CGROUP_FILE_LEN + 64];
 
 	return opendir(procutil_path(path, buf, sizeof(buf)));
 }
 
 int procutil_access(const char *path, int mode)
 {
-	char buf[512];
+	char buf[PROCUTIL_CGROUP_FILE_LEN + 64];
 
 	return access(procutil_path(path, buf, sizeof(buf)), mode);
 }
@@ -253,7 +253,7 @@ int procutil_read_cgroup_procs(const char *cgroup_path, pid_t *out, size_t max)
 	if (!cgroup_path || !out || max == 0)
 		return 0;
 
-	char p[512];
+	char p[PROCUTIL_CGROUP_FILE_LEN];
 
 	snprintf(p, sizeof(p), "%s/cgroup.procs", cgroup_path);
 
@@ -310,7 +310,7 @@ static void add_ids(struct id_list *l, FILE *f)
 static void add_cgroup_ids(struct id_list *l, const char *cgroup_path,
 			   const char *file, int depth)
 {
-	char p[512];
+	char p[1024];
 
 	if (depth > 16 || (size_t)snprintf(p, sizeof(p), "%s/%s", cgroup_path,
 					   file) >= sizeof(p)) {
@@ -353,7 +353,7 @@ static void add_cgroup_ids(struct id_list *l, const char *cgroup_path,
 		    strcmp(de->d_name, "..") == 0)
 			continue;
 
-		char child[512];
+		char child[1024];
 		struct stat st;
 
 		if (fstatat(dirfd(d), de->d_name, &st, 0) != 0 ||
@@ -762,7 +762,7 @@ int procutil_read_proc_io(pid_t pid, unsigned long long *read_bytes,
 static int usage_from(const char *cgroup_path, const char *file,
 		      const char *format, unsigned long long *usec)
 {
-	char path[512], line[128];
+	char path[PROCUTIL_CGROUP_FILE_LEN], line[128];
 	int rc = -1;
 
 	snprintf(path, sizeof(path), "%s/%s", cgroup_path, file);
