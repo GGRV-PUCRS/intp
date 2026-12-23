@@ -185,18 +185,23 @@ static int otlp_emit(struct intp_plugin_ctx *ctx,
 	curl_easy_setopt(g.curl, CURLOPT_POSTFIELDSIZE, (long)strlen(body));
 
 	CURLcode rc = curl_easy_perform(g.curl);
+	const char *why = rc != CURLE_OK ? curl_easy_strerror(rc) : NULL;
+	char answer[32];
+	long http = 0;
 
-	if (rc != CURLE_OK) {
-		if (!g.fail_logged) {
-			fprintf(stderr,
-				"intp: otlp export to %s failed: %s "
-				"(further errors suppressed)\n",
-				g.endpoint, curl_easy_strerror(rc));
-			g.fail_logged = 1;
-		}
-	} else {
-		g.fail_logged = 0;
+	/* A collector that answers 404, or 301, has not taken the metrics. */
+	if (!why)
+		curl_easy_getinfo(g.curl, CURLINFO_RESPONSE_CODE, &http);
+	if (!why && http / 100 != 2) {
+		snprintf(answer, sizeof(answer), "HTTP status %ld", http);
+		why = answer;
 	}
+	if (why && !g.fail_logged)
+		fprintf(stderr,
+			"intp: otlp export to %s failed: %s "
+			"(further errors suppressed)\n",
+			g.endpoint, why);
+	g.fail_logged = why != NULL;
 	free(body);
 	/* A dead collector must never abort profiling. */
 	return 0;
