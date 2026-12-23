@@ -27,6 +27,7 @@
 #include <unistd.h>
 
 #include "../../core/core.h"
+#include "../../core/detect.h"
 #include "perfev.h"
 #include "procutil.h"
 
@@ -358,6 +359,7 @@ struct reading {
 	const char *file;
 	struct resctrl_event now;
 	bool began; /* one has begun to count since it was last asked */
+	bool parts; /* the control group has monitoring groups */
 };
 
 /* The counters of one group. Some CPUs (AMD) keep no count for a cache where
@@ -397,6 +399,33 @@ static int read_counters(const char *ctrl, const char *name, struct reading *r)
 	return rc;
 }
 
+/* Whether there is a counter for the threads of a control group that are in
+ * none of its monitoring groups. "mbm_total_bytes:0=e;1=_" is one that has none
+ * for cache 1. AMD CPUs that have no such file give the counter of a group that
+ * does not run to another one, and nothing tells it. The default control group
+ * runs all the time. */
+static bool is_counted(const char *ctrl, const char *event)
+{
+	char path[RESCTRL_PATH_MAX], line[1024];
+	size_t len = strlen(event);
+	bool told = false, counted = true;
+
+	in_group(path, ctrl, NULL, "mbm_L3_assignments");
+
+	FILE *f = procutil_open(path);
+
+	while (f && fgets(line, sizeof(line), f))
+		if (strncmp(line, event, len) == 0 && line[len] == ':') {
+			told = true;
+			counted = !strstr(line + len, "=_");
+		}
+	if (f)
+		fclose(f);
+	if (told || strcmp(ctrl, ".") == 0 || strncmp(event, "mbm_", 4) != 0)
+		return counted;
+	return detect_cpu_vendor() != VENDOR_AMD;
+}
+
 /* The count of a control group has those of its monitoring groups in it, but
  * the kernel leaves out what has no count, and says nothing of it. So these
  * are in the list too: when one goes away, comes back or starts over, so does
@@ -410,6 +439,11 @@ static int read_host_group(const char *ctrl, const char *name, void *arg)
 		return -1;
 	for (int i = first; name && i < r->now.n; i++)
 		r->now.v[i].part = true;
+	if (!name && r->parts && !is_counted(ctrl, r->file)) {
+		errno = ENOSPC;
+		return -1;
+	}
+	r->parts = name != NULL;
 	return 0;
 }
 

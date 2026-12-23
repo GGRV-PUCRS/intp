@@ -7,7 +7,7 @@
  * does there: a monitoring group comes with its files, and goes with them, and
  * a thread that is written to the tasks of a group leaves the one that it was
  * in. Nothing takes it out of the list of its control group. A file "x.next"
- * takes the place of "x" once that has been read.
+ * takes the place of "x" once that has been read. The CPU is one of AMD.
  */
 
 #include <sys/stat.h>
@@ -22,6 +22,7 @@
 #include <unistd.h>
 
 #include "../../src/core/core.h"
+#include "../../src/core/detect.h"
 #include "fake_files.h"
 #include "intp_test.h"
 
@@ -147,6 +148,10 @@ FILE *fopen(const char *path, const char *mode)
 {
 	const cookie_io_functions_t tasks = {.write = write_tasks,
 					     .close = close_tasks};
+
+	if (strcmp(path, "/proc/cpuinfo") == 0)
+		path = in_root(path); /* detect.c does not know of the root */
+
 	FILE *f = open_file(path, mode);
 
 	if (f && *mode == 'r') {
@@ -571,9 +576,72 @@ static void test_host_parts(void)
 	EXPECT_SAMPLE(b, 1, REBASED);
 	put_host_l3(".", 0, MBM, "810");
 	EXPECT_SAMPLE(b, 1, 2);
+
 	b->cleanup();
 	put_host_l3("mon_groups/other", 0, MBM, "Unassigned");
-	INTP_EXPECT(b->init() < 0);
+	expect_init_fails(ENOSPC);
+
+	/* A CPU that counts something, but in no L3 cache. */
+	INTP_EXPECT(rmdir(in_root("/sys/fs/resctrl/mon_groups/other")) == 0);
+	remove_tree(in_root("/sys/fs/resctrl/mon_data/mon_L3_00"));
+	put("/sys/fs/resctrl/mon_data/mon_PERF_00/core_energy", "0\n");
+	expect_init_fails(ENODATA);
+	take_resctrl();
+}
+
+/* The threads of a control group that are in none of its monitoring groups:
+ * the file has the count of the others when nothing counts these. */
+static void test_host_part_without_counter(void)
+{
+	const struct intp_core_backend *b = backend("mbw", "resctrl_mbm");
+	const struct intp_core_backend *occ = backend("llcocc", "resctrl");
+
+	put_resctrl(1);
+	target.cgroup_path = NULL;
+	intp_core_target_set(&target);
+	static const char *const plain[] = {"a", "db", "x1", "zz"};
+
+	for (int i = 0; i < 4; i++) {
+		put_control_group(plain[i], "");
+		put_host_l3(plain[i], 0, MBM, "0");
+		put_host_l3(plain[i], 0, OCCUPANCY, "0");
+	}
+	put_control_group("web", "101\n102\n");
+	put_host_l3("mon_groups/other", 0, MBM, "500");
+	put_host_l3(".", 0, MBM, "700");
+	put_host_l3("web", 0, MBM, "2000");
+	put_host_l3("web", 0, OCCUPANCY, "70");
+	INTP_EXPECT_EQ(b->init(), 0);
+	put_host_l3("web", 0, MBM, "2030");
+	EXPECT_SAMPLE(b, 1, 3);
+
+	/* An AMD CPU: what it does not say may be so at any time, except for
+	 * the default control group. */
+	put_host_l3("web/mon_groups/other", 0, MBM, "1500");
+	put_host_l3("web/mon_groups/other", 0, OCCUPANCY, "30");
+	put_host_l3("mon_groups/other", 0, OCCUPANCY, "0");
+	put_host_l3(".", 0, OCCUPANCY, "0");
+	INTP_EXPECT_EQ(occ->init(), 0);
+	EXPECT_SAMPLE(b, 1, UNREAD);
+	EXPECT_SAMPLE(b, 1, UNREAD);
+	EXPECT_SAMPLE(occ, 1, 7);
+
+	/* The kernel says which has a counter. */
+	put("/sys/fs/resctrl/web/mbm_L3_assignments",
+	    "mbm_total_bytes:0=e;1=e\nmbm_local_bytes:0=_;1=_\n");
+	EXPECT_SAMPLE(b, 1, REBASED);
+	put_host_l3("web", 0, MBM, "2050");
+	EXPECT_SAMPLE(b, 1, 2);
+	put("/sys/fs/resctrl/mbm_L3_assignments",
+	    "mbm_total_bytes:0=e;1=_\nmbm_local_bytes:0=e;1=e\n");
+	EXPECT_SAMPLE(b, 1, UNREAD);
+	EXPECT_SAMPLE(occ, 1, 7);
+	put("/sys/fs/resctrl/mbm_L3_assignments",
+	    "mbm_total_bytes:0=e;1=e\nmbm_local_bytes:0=e;1=e\n");
+	EXPECT_SAMPLE(b, 1, REBASED);
+	EXPECT_SAMPLE(b, 1, 0);
+	b->cleanup();
+	occ->cleanup();
 	take_resctrl();
 }
 
@@ -914,6 +982,8 @@ int main(void)
 	INTP_TEST_BEGIN("backends/resctrl-groups");
 	if (begin_fake_files() != 0)
 		return INTP_TEST_END();
+	put("/proc/cpuinfo", "vendor_id\t: AuthenticAMD\n");
+	INTP_EXPECT(detect_cpu_vendor() == VENDOR_AMD); /* reads it once */
 
 	test_mbw_group();
 	test_mbw_unused_cache();
@@ -921,6 +991,7 @@ int main(void)
 	test_newborn();
 	test_host();
 	test_host_parts();
+	test_host_part_without_counter();
 	test_control_groups();
 	test_births();
 	test_no_group();
