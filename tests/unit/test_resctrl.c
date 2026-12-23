@@ -12,6 +12,7 @@
 
 #include <sys/file.h>
 #include <sys/stat.h>
+#include <sys/syscall.h>
 #include <sys/wait.h>
 
 #include <errno.h>
@@ -49,6 +50,9 @@ static struct {
 	const char *busy;    /* a control group that gets no other group yet */
 	const char *reads;   /* when this file is opened, ... */
 	const char *removed; /* ... another program has removed this group */
+	double now;
+	double look;	  /* how long the next look at the cgroup takes */
+	const char *slow; /* to read this file takes a second */
 } fake;
 
 static bool is_group(const char *path)
@@ -211,7 +215,12 @@ FILE *fopen(const char *path, const char *mode)
 
 	if (fake.threads && *mode == 'r' && strstr(path, CGROUP_THREADS))
 		put_threads();
-
+	if (strstr(path, CGROUP_THREADS)) {
+		fake.now += fake.look;
+		fake.look = 0;
+	}
+	if (fake.slow && *mode == 'r' && strstr(path, fake.slow))
+		fake.now += 1;
 	if (fake.reads && *mode == 'r' && strstr(path, fake.reads)) {
 		fake.reads = NULL;
 		INTP_EXPECT(rmdir(in_root(fake.removed)) == 0);
@@ -227,6 +236,15 @@ FILE *fopen(const char *path, const char *mode)
 		return f;
 	fclose(f);
 	return fopencookie(strdup(path), mode, tasks);
+}
+
+int clock_gettime(clockid_t clock, struct timespec *now)
+{
+	if (clock != CLOCK_MONOTONIC)
+		return (int)syscall(SYS_clock_gettime, clock, now);
+	now->tv_sec = (time_t)fake.now;
+	now->tv_nsec = (long)((fake.now - (double)now->tv_sec) * 1e9);
+	return 0;
 }
 
 int nanosleep(const struct timespec *time, struct timespec *left)
@@ -480,6 +498,40 @@ static void test_mbw_unused_cache(void)
 	fake.count[1] = "Unassigned";
 	expect_init_fails(ENOSPC);
 	INTP_EXPECT(!is_there(in_group(".", "")));
+	take_resctrl();
+}
+
+/* The counters are read after a look at the threads, which takes longer at one
+ * sample than at another. The time of a sample is from start to start. */
+static void test_mbw_slow_look(void)
+{
+	const struct intp_core_backend *b = backend("mbw", "resctrl_mbm");
+
+	put_resctrl(1);
+	INTP_EXPECT_EQ(b->init(), 0);
+	put_l3(".", 0, MBM, "100");
+	EXPECT_SAMPLE(b, 1, 10);
+	fake.look = 1;
+	put_l3(".", 0, MBM, "300");
+	EXPECT_SAMPLE(b, 1, 10);
+	put_l3(".", 0, MBM, "400");
+	EXPECT_SAMPLE(b, 2, 10);
+
+	/* The same after a sample without a value. */
+	put(CGROUP_THREADS, "100\n101\n");
+	fake.look = 3;
+	put_l3(".", 0, MBM, "800");
+	EXPECT_SAMPLE(b, 1, REBASED);
+	put_l3(".", 0, MBM, "900");
+	EXPECT_SAMPLE(b, 4, 10);
+
+	/* And after one that read nothing, which counts on from before. */
+	fake.look = 1;
+	put_l3(".", 0, MBM, "Error");
+	EXPECT_SAMPLE(b, 1, UNREAD);
+	put_l3(".", 0, MBM, "1200");
+	EXPECT_SAMPLE(b, 3, 10);
+	b->cleanup();
 	take_resctrl();
 }
 
@@ -738,6 +790,39 @@ static void test_host_group_removed(void)
 	EXPECT_SAMPLE(b, 1, REBASED);
 	put_host_l3(".", 0, MBM, "1170");
 	EXPECT_SAMPLE(b, 1, 5);
+	b->cleanup();
+	take_resctrl();
+}
+
+/* The count of a control group is read after those of its monitoring groups, so
+ * later when these take longer. Each goes by the time between its readings. */
+static void test_host_late(void)
+{
+	const struct intp_core_backend *b = backend("mbw", "resctrl_mbm");
+	static const struct {
+		const char *slow, *web, *all;
+		double sec;
+	} samples[] = {
+		{NULL, "510", "720", 1},
+		{"/other/mon_data/", "520", "760", 1}, /* 2 s */
+		{"/other/mon_data/", "530", "780", 1},
+		{NULL, "550", "800", 2}, /* 1 s */
+	};
+
+	put_resctrl(1);
+	target.cgroup_path = NULL;
+	intp_core_target_set(&target);
+	put_control_group("web", "101\n");
+	put_host_l3("web", 0, MBM, "500");
+	put_host_l3("mon_groups/other", 0, MBM, "5");
+	put_host_l3(".", 0, MBM, "700");
+	INTP_EXPECT_EQ(b->init(), 0);
+	for (int i = 0; i < 4; i++) {
+		fake.slow = samples[i].slow;
+		put_host_l3("web", 0, MBM, samples[i].web);
+		put_host_l3(".", 0, MBM, samples[i].all);
+		EXPECT_SAMPLE(b, samples[i].sec, 3);
+	}
 	b->cleanup();
 	take_resctrl();
 }
@@ -1468,9 +1553,11 @@ int main(void)
 
 	test_mbw_group();
 	test_mbw_unused_cache();
+	test_mbw_slow_look();
 	test_llcocc_group();
 	test_newborn();
 	test_host();
+	test_host_late();
 	test_host_group_removed();
 	test_host_parts();
 	test_host_part_without_counter();

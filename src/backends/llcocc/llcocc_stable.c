@@ -67,10 +67,10 @@ static int resctrl_probe(void)
 /* What the lines of the target take in every L3 cache. */
 static int read_occupancy(unsigned long long *bytes)
 {
-	unsigned long long counted; /* of no meaning for an occupancy */
+	double per_sec; /* of no meaning for an occupancy */
 
-	return resctrl_read_event("llc_occupancy", &st.occupancy, bytes,
-				  &counted) < 0
+	return resctrl_read_event("llc_occupancy", &st.occupancy, 0, 1, bytes,
+				  &per_sec) < 0
 		       ? -1
 		       : 0;
 }

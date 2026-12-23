@@ -309,6 +309,7 @@ struct resctrl_counter {
 	bool none; /* it has no count */
 	bool part; /* the count of another one in the list has it too */
 	unsigned long long v;
+	double late; /* when it was read, after the start of the sample */
 };
 
 /* Returns 1, 0 for one that has no count, or -1 with errno: ENOSPC when the
@@ -367,6 +368,7 @@ static int add_counter(struct resctrl_event *ev, struct resctrl_counter c)
 
 struct reading {
 	const char *file;
+	double start; /* of the sample */
 	struct resctrl_event now;
 	bool began; /* one has begun to count since it was last asked */
 	bool torn;  /* a group came, went or moved while they were read */
@@ -403,6 +405,7 @@ static int read_counters(const char *ctrl, const char *name, struct reading *r)
 			got = read_counter(p, &c);
 			r->began |= got > 0;
 		}
+		c.late = intp_core_now() - r->start;
 		c.none = got == 0;
 		r->now.counting += got > 0;
 		rc = got < 0 ? -1 : add_counter(&r->now, c);
@@ -495,10 +498,13 @@ static int read_host_group(const char *ctrl, const char *name, void *arg)
 	return 0;
 }
 
-int resctrl_read_event(const char *file, struct resctrl_event *ev,
-		       unsigned long long *held, unsigned long long *counted)
+int resctrl_read_event(const char *file, struct resctrl_event *ev, double began,
+		       double interval_sec, unsigned long long *held,
+		       double *per_sec)
 {
-	struct reading r = {.file = file, .now = {.gaps = g_tgt.gaps}};
+	struct reading r = {.file = file,
+			    .start = began,
+			    .now = {.gaps = g_tgt.gaps}};
 	int rc = g_tgt.host ? each_group(read_host_group, &r) : 0;
 
 	for (int i = 0; rc == 0 && i < g_tgt.ctrl.n; i++)
@@ -520,7 +526,7 @@ int resctrl_read_event(const char *file, struct resctrl_event *ev,
 	int same = 0;
 
 	*held = 0;
-	*counted = 0;
+	*per_sec = 0;
 	for (int i = 0; i < r.now.n; i++) {
 		const struct resctrl_counter *now = &r.now.v[i];
 		const struct resctrl_counter *c = find_counter(ev, now->id, i);
@@ -529,8 +535,9 @@ int resctrl_read_event(const char *file, struct resctrl_event *ev,
 		same += c && c->none == now->none;
 		if (intp_core_count(&from, now->v, &n) != 0)
 			rc = INTP_CORE_REBASED;
-		else if (!now->part)
-			*counted += n;
+		else if (!now->part && c)
+			*per_sec += (double)n /
+				    (interval_sec + now->late - c->late);
 		if (!now->part)
 			*held += now->v;
 	}

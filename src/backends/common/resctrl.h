@@ -64,13 +64,17 @@ struct resctrl_event {
 };
 
 /* Read an event ("llc_occupancy", "mbm_total_bytes") everywhere: what the
- * counters hold now, in bytes, and what they counted since the last reading.
+ * counters hold now, in bytes, and what they counted per second since the last
+ * reading. The sample began at `began`, interval_sec after the one of the last
+ * reading; to look at the threads and to read many counters takes a while, and
+ * not the same at each sample, so each counter goes by its own time.
  * Returns 0; or INTP_CORE_REBASED, with only *held, when they are not the ones
  * of the last reading, or one started over, or there is none; or -1 with
  * errno when one cannot be read, and the last reading stays, or when the
  * kernel has no counter for a group. */
-int resctrl_read_event(const char *file, struct resctrl_event *ev,
-		       unsigned long long *held, unsigned long long *counted);
+int resctrl_read_event(const char *file, struct resctrl_event *ev, double began,
+		       double interval_sec, unsigned long long *held,
+		       double *per_sec);
 void resctrl_event_free(struct resctrl_event *ev);
 
 #endif /* INTP_RESCTRL_H */

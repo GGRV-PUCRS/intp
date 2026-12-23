@@ -86,13 +86,15 @@ static int resctrl_init_(void)
 	 * uncore-PMU backends own the system-wide case; for a cgroup/PID
 	 * target the shared groups scope mbm_total_bytes to those tasks. */
 	const struct intp_core_target *t = intp_core_target_get();
-	unsigned long long held, bytes;
+	unsigned long long held;
+	double bps;
 
 	if (resctrl_target_group_acquire(t ? t->pids : NULL,
 					 t ? (size_t)t->n_pids : 0,
 					 t ? t->cgroup_path : NULL) != 0)
 		return -1;
-	if (resctrl_read_event(MBM_TOTAL, &mb.mbm, &held, &bytes) < 0) {
+	if (resctrl_read_event(MBM_TOTAL, &mb.mbm, intp_core_now(), 0, &held,
+			       &bps) < 0) {
 		resctrl_target_group_release();
 		return -1;
 	}
@@ -108,9 +110,11 @@ static int resctrl_read_(struct intp_core_sample *out, double interval_sec)
 	/* Keep the shared mon_groups current with the target's live members
 	 * (late-spawned workers, migrations): cheap, and a no-op when
 	 * system-wide. */
+	double began = intp_core_now(), bps;
 	int held = resctrl_target_group_rescan(&mb.mbm);
-	unsigned long long now, bytes;
-	int rc = resctrl_read_event(MBM_TOTAL, &mb.mbm, &now, &bytes);
+	unsigned long long now;
+	int rc = resctrl_read_event(MBM_TOTAL, &mb.mbm, began, interval_sec,
+				    &now, &bps);
 
 	/* What a thread outside the group moved is in no sample. */
 	if (rc == 0 && held != 0)
@@ -118,7 +122,6 @@ static int resctrl_read_(struct intp_core_sample *out, double interval_sec)
 	if (rc != 0)
 		return rc;
 
-	double bps = (double)bytes / interval_sec;
 	double v = bps / (double)mb.max_bps * 100.0;
 
 	if (v < 0.0)
