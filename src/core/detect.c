@@ -1121,11 +1121,16 @@ long detect_disk_max_bps(const char *disk)
 	if (strncmp(dev, "nvme", 4) == 0)
 		return 3500L * 1000 * 1000; /* NVMe class */
 
+	static const char *const files[] = {
+		"queue/rotational", "../queue/rotational", /* of a partition */
+	};
 	char path[128];
 	long rot = -1;
 
-	if (detect_disk_path(path, sizeof(path), dev, "queue/rotational") < 0 ||
-	    read_long_file(path, &rot) < 0)
+	for (int i = 0; i < 2 && rot < 0; i++)
+		if (detect_disk_path(path, sizeof(path), dev, files[i]) == 0)
+			(void)read_long_file(path, &rot);
+	if (rot < 0)
 		return -1;			/* unclassifiable */
 	return (rot == 0) ? 550L * 1000 * 1000	/* SATA/SAS SSD */
 			  : 180L * 1000 * 1000; /* rotational HDD */
