@@ -1,13 +1,14 @@
 /* SPDX-License-Identifier: MIT */
 /*
  * test_dispatcher.c — sampling pipeline: ratio conversion, frozen
- * metric order, unavailable metrics carried as INTP_VALUE_NONE, and
- * the sample-buffer append helpers.
+ * metric order, unavailable metrics carried as INTP_VALUE_NONE, the
+ * first interval, and the sample-buffer append helpers.
  */
 
 #include <errno.h>
 #include <math.h>
 #include <string.h>
+#include <time.h>
 
 #include "../../src/core/core.h"
 #include "intp_test.h"
@@ -54,6 +55,47 @@ static const struct intp_core_backend fake_fifty = {
 
 INTP_BACKEND_REGISTER(fake_fifty);
 
+/* A backend for "llcocc" that works as the real ones do: it returns what
+ * accrued since it was last read. Here that is time, 10% per interval. */
+static struct timespec accrual_prev;
+
+static int accrual_init(void)
+{
+	return clock_gettime(CLOCK_MONOTONIC, &accrual_prev);
+}
+
+static int accrual_read(struct intp_core_sample *out, double interval_sec)
+{
+	struct timespec now;
+
+	clock_gettime(CLOCK_MONOTONIC, &now);
+	double sec = (double)(now.tv_sec - accrual_prev.tv_sec) +
+		     (double)(now.tv_nsec - accrual_prev.tv_nsec) / 1e9;
+
+	accrual_prev = now;
+	out->value = 10.0 * sec / interval_sec;
+	out->status = INTP_CORE_OK;
+	out->backend_id = "fake_accrual";
+	out->note = NULL;
+	return 0;
+}
+
+static const struct intp_core_backend fake_accrual = {
+	.metric = "llcocc",
+	.id = "fake_accrual",
+	.description = "test backend returning the time since its last read",
+	.model = "test",
+	.scope = "system",
+	.requires = "always available",
+	.priority = INTP_PRIORITY_HIGHEST,
+	.probe = fifty_probe,
+	.init = accrual_init,
+	.read = accrual_read,
+	.cleanup = fifty_cleanup,
+};
+
+INTP_BACKEND_REGISTER(fake_accrual);
+
 int main(void)
 {
 	INTP_TEST_BEGIN("core/dispatcher");
@@ -92,16 +134,26 @@ int main(void)
 		"ebpf_perf",	       NULL,
 	};
 	struct intp_options opts = {
-		.interval_ms = 10, /* keep the test fast */
+		.interval_ms = 100, /* keep the test fast */
 		.disabled_backends = nets_off,
 	};
 	struct intp_ctx *ctx = NULL;
 
 	INTP_EXPECT_EQ(intp_open(&opts, &ctx), 0);
 
+	/* The first sample covers one interval, whatever passed since the
+	 * open: here ten intervals did. */
+	struct timespec late = {.tv_sec = 1};
 	struct intp_sample s;
 
+	nanosleep(&late, NULL);
 	INTP_EXPECT_EQ(intp_sample(ctx, &s), 0);
+
+	const struct intp_metric_value *acc =
+		intp_sample_find(&s, INTP_METRIC_LLCOCC);
+
+	INTP_EXPECT_NOT_NULL(acc);
+	INTP_EXPECT(acc->d > 0.09 && acc->d < 0.5);
 
 	/* All seven core metrics appear, in the frozen order. */
 	INTP_EXPECT_EQ((int)s.values_len, INTP_CORE_METRICS_COUNT);

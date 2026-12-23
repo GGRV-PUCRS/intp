@@ -89,6 +89,27 @@ int intp_core_buf_append(struct intp_sample_buffer *buf, const char *name,
 	return 0;
 }
 
+/* Start the first interval now, for every metric at once. A backend takes
+ * its baseline when it starts, but opening the counters of a process with
+ * many threads takes a while, and a program may open the context long
+ * before its first sample: that sample then covered more than an interval
+ * and read high. The values read here are discarded. */
+static void start_first_interval(struct intp_ctx *ctx)
+{
+	double interval_sec = (double)ctx->opts.interval_ms / 1000.0;
+	struct intp_core_sample s;
+
+	clock_gettime(CLOCK_MONOTONIC, &ctx->next_deadline);
+	timespec_add_ms(&ctx->next_deadline, ctx->opts.interval_ms);
+	ctx->deadline_armed = true;
+
+	for (size_t m = 0; m < INTP_CORE_METRICS_COUNT; m++)
+		intp_core_read_metric(&ctx->sel[m], &s, interval_sec);
+	if (ctx->portable_enabled)
+		for (size_t i = 0; i < intp_portable_count(); i++)
+			intp_portable_read(i, &s, interval_sec);
+}
+
 /**
  * intp_core_sample — block until the next deadline, then read every
  * core metric in the frozen order (netp nets blk mbw llcmr llcocc cpu)
@@ -101,11 +122,8 @@ int intp_core_sample(struct intp_ctx *ctx, struct intp_sample *out)
 	if (ctx->n_active == 0)
 		return -ENODEV;
 
-	if (!ctx->deadline_armed) {
-		clock_gettime(CLOCK_MONOTONIC, &ctx->next_deadline);
-		timespec_add_ms(&ctx->next_deadline, ctx->opts.interval_ms);
-		ctx->deadline_armed = true;
-	}
+	if (!ctx->deadline_armed)
+		start_first_interval(ctx);
 
 	int rc = clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME,
 				 &ctx->next_deadline, NULL);
