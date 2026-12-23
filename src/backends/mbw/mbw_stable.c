@@ -63,7 +63,6 @@ static const char *ceiling_note(void)
 
 static struct {
 	int valid;
-	int held; /* the groups had every thread at the last sample */
 	struct resctrl_event mbm;
 	long max_bps;
 } mb;
@@ -97,7 +96,6 @@ static int resctrl_init_(void)
 		resctrl_target_group_release();
 		return -1;
 	}
-	mb.held = 1;
 	mb.max_bps = resolve_mem_bw_bps();
 	mb.valid = 1;
 	return 0;
@@ -107,23 +105,16 @@ static int resctrl_read_(struct intp_core_sample *out, double interval_sec)
 {
 	if (!mb.valid || interval_sec <= 0)
 		return -1;
-	/* Keep the shared mon_groups current with the cgroup's live members
+	/* Keep the shared mon_groups current with the target's live members
 	 * (late-spawned workers, migrations): cheap, and a no-op when
-	 * system-wide or PID-scoped. */
-	int held = resctrl_target_group_rescan(
-			   intp_core_target_get()->cgroup_path) == 0;
+	 * system-wide. */
+	int held = resctrl_target_group_rescan(&mb.mbm);
 	unsigned long long now, bytes;
 	int rc = resctrl_read_event(MBM_TOTAL, &mb.mbm, &now, &bytes);
 
-	if (rc < 0) {
-		mb.held &= held;
-		return -1;
-	}
-
 	/* What a thread outside the group moved is in no sample. */
-	if (!mb.held || !held)
+	if (rc == 0 && held != 0)
 		rc = INTP_CORE_REBASED;
-	mb.held = held;
 	if (rc != 0)
 		return rc;
 

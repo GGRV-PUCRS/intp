@@ -178,14 +178,14 @@ static void test_mbw_group(void)
 	block(in_group(".", "tasks"));
 	put_l3(".", 0, MBM, "102");
 	EXPECT_SAMPLE(b, 1, REBASED);
-	put(in_group(".", "tasks"), "%s", "");
+	put(in_group(".", "tasks"), "100\n");
 	put_l3(".", 0, MBM, "112");
 	EXPECT_SAMPLE(b, 1, REBASED);
 	INTP_EXPECT_STREQ(content(in_group(".", "tasks")), "100\n101\n");
 	block(in_group(".", "tasks"));
 	put_l3(".", 0, MBM, "Error");
 	EXPECT_SAMPLE(b, 1, UNREAD);
-	put(in_group(".", "tasks"), "%s", "");
+	put(in_group(".", "tasks"), "100\n101\n");
 	put_l3(".", 0, MBM, "202");
 	EXPECT_SAMPLE(b, 2, REBASED);
 	put_l3(".", 0, MBM, "232");
@@ -399,6 +399,12 @@ static void test_control_groups(void)
 	INTP_EXPECT_STREQ(content("/sys/fs/resctrl/tasks"), "");
 	put(in_group("web", "tasks"), "102\n");
 
+	/* It comes back, as any other that enters the cgroup: nobody took it
+	 * out of the group. */
+	put(CGROUP_THREADS, "100\n102\n101\n");
+	EXPECT_SAMPLE(b, 1, 0);
+	INTP_EXPECT_STREQ(content(in_group("web", "tasks")), "102\n101\n");
+
 	/* The first thread of a control group during the run: what its group
 	 * counts is all of the target. */
 	put(CGROUP_THREADS, "100\n102\n8\n");
@@ -543,13 +549,137 @@ static void test_stale(void)
 
 	put_resctrl(1);
 	put_control_group("web", "101\n");
+	put(CGROUP_THREADS, "101\n");
 	INTP_EXPECT(mkdir(in_root(stale), 0755) == 0);
+	put("/sys/fs/resctrl/web/mon_groups/intp_v2_rdt_999999999/tasks",
+	    "101\n");
 	INTP_EXPECT(mkdir(in_root(alive), 0755) == 0);
 	INTP_EXPECT_EQ(b->init(), 0);
 	INTP_EXPECT(!is_there(stale));
 	INTP_EXPECT(is_there(alive));
 	b->cleanup();
 	INTP_EXPECT(is_there(alive));
+	take_resctrl();
+}
+
+/* ---- a thread that someone else moves ------------------------------------ */
+
+static void test_thread_moved(void)
+{
+	const struct intp_core_backend *b = backend("mbw", "resctrl_mbm");
+	const struct intp_core_backend *occ = backend("llcocc", "resctrl");
+
+	put_resctrl(1);
+	put(CGROUP_THREADS, "101\n100\n");
+	INTP_EXPECT_EQ(b->init(), 0);
+	INTP_EXPECT_EQ(occ->init(), 0);
+	put_l3(".", 0, MBM, "50");
+	put_l3(".", 0, OCCUPANCY, "300");
+	EXPECT_SAMPLE(b, 1, 5);
+	EXPECT_SAMPLE(occ, 1, 30);
+
+	/* What it did outside is in no sample. llcocc is read first. */
+	put(in_group(".", "tasks"), "100\n");
+	EXPECT_SAMPLE(occ, 1, UNREAD);
+	EXPECT_SAMPLE(b, 1, REBASED);
+	INTP_EXPECT_STREQ(content(in_group(".", "tasks")), "100\n101\n");
+	put_l3(".", 0, MBM, "90");
+	EXPECT_SAMPLE(occ, 1, 30);
+	EXPECT_SAMPLE(b, 1, 4);
+
+	/* The same, but the count could not be read then. */
+	put(in_group(".", "tasks"), "101\n");
+	put_l3(".", 0, MBM, "Error");
+	EXPECT_SAMPLE(b, 1, UNREAD);
+	put_l3(".", 0, MBM, "110");
+	EXPECT_SAMPLE(b, 2, REBASED);
+	put_l3(".", 0, MBM, "130");
+	EXPECT_SAMPLE(b, 1, 2);
+	b->cleanup();
+	occ->cleanup();
+	take_resctrl();
+}
+
+/* A thread of a process, and when it started, in clock ticks since boot. */
+static void put_thread(int pid, int tid, unsigned long long start)
+{
+	char p[64];
+
+	snprintf(p, sizeof(p), "/proc/%d/task/%d/children", pid, tid);
+	put(p, "%s", "");
+	snprintf(p, sizeof(p), "/proc/%d/status", tid);
+	put(p, "Name:\tx) y\nTgid:\t%d\n", pid);
+	snprintf(p, sizeof(p), "/proc/%d/stat", tid);
+	put(p, "%d (x) y) S 1 1 1 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 %llu 0 0 0\n",
+	    tid, start);
+}
+
+static void end_thread(int pid, int tid)
+{
+	char p[64];
+
+	snprintf(p, sizeof(p), "/proc/%d/task/%d", pid, tid);
+	remove_tree(in_root(p));
+	snprintf(p, sizeof(p), "/proc/%d/stat", tid);
+	take(p);
+	snprintf(p, sizeof(p), "/proc/%d/status", tid);
+	take(p);
+}
+
+/* The threads of a process are in the group by inheritance, and intp does not
+ * look for others. */
+static void test_process_moved(void)
+{
+	const struct intp_core_backend *b = backend("mbw", "resctrl_mbm");
+	static const unsigned long long later = 1ull << 60;
+
+	put_resctrl(1);
+	target.cgroup_path = NULL;
+	target.pids[0] = 100;
+	target.n_pids = 1;
+	intp_core_target_set(&target);
+	put_thread(100, 100, 5);
+	put_thread(100, 101, 6);
+	put_thread(200, 200, 7);
+	put("/proc/100/task/100/children", "200 ");
+	INTP_EXPECT_EQ(b->init(), 0);
+	put(in_group(".", "tasks"), "100\n101\n200\n201\n");
+	put_l3(".", 0, MBM, "20");
+	EXPECT_SAMPLE(b, 1, 2);
+
+	/* One ended, and another process has its ID by now. */
+	end_thread(100, 101);
+	put_thread(900, 101, later);
+	put(in_group(".", "tasks"), "100\n200\n");
+	put_l3(".", 0, MBM, "50");
+	EXPECT_SAMPLE(b, 1, 3);
+	INTP_EXPECT_STREQ(content(in_group(".", "tasks")), "100\n200\n");
+
+	/* The child was moved to another control group, where it started one
+	 * more. Nobody there has the target for a parent. */
+	put("/proc/100/task/100/children", "%s", "");
+	put("/proc/200/task/200/children", "300 ");
+	put_thread(300, 300, later);
+	put_control_group("web", "200\n300\n");
+	put(in_group(".", "tasks"), "100\n");
+	put_l3(".", 0, MBM, "60");
+	EXPECT_SAMPLE(b, 1, REBASED);
+	INTP_EXPECT_STREQ(content(in_group("web", "tasks")), "200\n300\n");
+	put_l3(".", 0, MBM, "70");
+	put_l3("web", 0, MBM, "30");
+	EXPECT_SAMPLE(b, 1, 4);
+
+	/* All of it ends. */
+	end_thread(100, 100);
+	end_thread(200, 200);
+	end_thread(300, 300);
+	put(in_group(".", "tasks"), "%s", "");
+	put(in_group("web", "tasks"), "%s", "");
+	EXPECT_SAMPLE(b, 1, 0);
+	b->cleanup();
+	INTP_EXPECT(!is_there(in_group(".", "")));
+	INTP_EXPECT(!is_there(in_group("web", "")));
+	remove_tree(in_root("/proc"));
 	take_resctrl();
 }
 
@@ -568,6 +698,8 @@ int main(void)
 	test_births();
 	test_no_group();
 	test_stale();
+	test_thread_moved();
+	test_process_moved();
 
 	end_fake_files();
 	return INTP_TEST_END();

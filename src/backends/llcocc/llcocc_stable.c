@@ -103,15 +103,13 @@ static int resctrl_read_(struct intp_core_sample *out, double interval_sec)
 	if (!st.valid || st.llc_size_bytes <= 0)
 		return -1;
 
-	/* Re-sync the shared mon_groups with the cgroup's live members
-	 * (no-op for pid/system targets). */
-	if (resctrl_target_group_rescan(intp_core_target_get()->cgroup_path) !=
-	    0)
-		return -1;
-
+	/* Re-sync the shared mon_groups with the target's live members (no-op
+	 * for the whole host). The lines that a thread brought in outside the
+	 * group are not in its occupancy. */
+	int held = resctrl_target_group_rescan(&st.occupancy);
 	unsigned long long b;
 
-	if (read_occupancy(&b) != 0)
+	if (read_occupancy(&b) != 0 || held != 0)
 		return -1;
 
 	double v = (double)b / (double)st.llc_size_bytes * 100.0;

@@ -34,16 +34,19 @@
  *
  *   acquire()  returns 0, or -1 with errno if over the RMID budget / a
  *              group can't be created / a thread of the target cannot join
- *              one. With no pids and no cgroup it takes the whole host
- *              (no RMID cost). Backends pass their target's pids/cgroup so
- *              this module stays decoupled from the core target type.
- *   rescan()   makes the groups hold a cgroup target's live members and no
- *              others, every sample, and returns -1 when one is left out;
- *              no-op for pid/system targets.
+ *              one. With no pids and no cgroup it takes the whole host (no
+ *              RMID cost). Backends pass their target's pids/cgroup, which
+ *              stay as they are until release(), so this module stays
+ *              decoupled from the core target type.
+ *   rescan()   makes the groups hold the live threads of the target again,
+ *              and for a cgroup no others, every sample. Returns -1 when one
+ *              was out of them for a while since the event was read: what it
+ *              did then is not counted. No-op for the whole host.
  *   release()  drops the refcount; removes the groups at zero. */
+struct resctrl_event;
 int resctrl_target_group_acquire(const pid_t *pids, size_t n_pids,
 				 const char *cgroup_path);
-int resctrl_target_group_rescan(const char *cgroup_path);
+int resctrl_target_group_rescan(const struct resctrl_event *ev);
 void resctrl_target_group_release(void);
 
 /* One event of the target, as a backend last read it: a counter for each L3
@@ -53,6 +56,7 @@ struct resctrl_counter;
 struct resctrl_event {
 	struct resctrl_counter *v;
 	int n;
+	unsigned int gaps; /* for rescan() */
 };
 
 /* Read an event ("llc_occupancy", "mbm_total_bytes") everywhere: what the

@@ -23,6 +23,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 #include <unistd.h>
 
 #include "../../core/core.h"
@@ -40,6 +41,11 @@ struct ctrl_list {
 	int n;
 };
 
+struct pid_list {
+	pid_t *v;
+	size_t n, cap;
+};
+
 /* The kernel lets a thread into the monitoring groups of its own control group
  * only. intp has one, always of the same name, in each control group that has
  * a thread of the target. For the whole host it makes none and reads the
@@ -49,6 +55,17 @@ static struct {
 	char name[32];
 	bool host;
 	int refcount;
+
+	/* The target, as acquire() got it. */
+	const pid_t *pids;
+	size_t n_pids;
+	const char *cgroup_path;
+
+	/* Its threads when the groups were last looked at. */
+	struct pid_list last;
+	unsigned long long last_at; /* in clock ticks since boot */
+	bool left_out;		    /* one was in none of the groups then */
+	unsigned int gaps; /* so many times one was found out of them */
 } g_tgt;
 
 /* The path of a file of a control group. */
@@ -127,10 +144,22 @@ static int control_groups(struct ctrl_list *l)
 	return rc != 0 ? rc : ctrl_add(l, ".");
 }
 
-struct pid_list {
-	pid_t *v;
-	size_t n, cap;
-};
+static int pid_list_append(struct pid_list *l, const pid_t *v, size_t n)
+{
+	if (l->cap - l->n < n) {
+		size_t cap = 2 * l->cap + n + 256;
+		pid_t *bigger = realloc(l->v, cap * sizeof(*bigger));
+
+		if (!bigger)
+			return -1;
+		l->v = bigger;
+		l->cap = cap;
+	}
+	if (n > 0)
+		memcpy(l->v + l->n, v, n * sizeof(*v));
+	l->n += n;
+	return 0;
+}
 
 /* Append a process that the list does not have yet. */
 static int pid_list_add(struct pid_list *l, pid_t pid)
@@ -138,17 +167,7 @@ static int pid_list_add(struct pid_list *l, pid_t pid)
 	for (size_t i = 0; i < l->n; i++)
 		if (l->v[i] == pid)
 			return 0;
-	if (l->n == l->cap) {
-		size_t cap = l->cap ? 2 * l->cap : 256;
-		pid_t *v = realloc(l->v, cap * sizeof(*v));
-
-		if (!v)
-			return -1;
-		l->v = v;
-		l->cap = cap;
-	}
-	l->v[l->n++] = pid;
-	return 0;
+	return pid_list_append(l, &pid, 1);
 }
 
 /* Append root and every transitive descendant TGID currently visible in
@@ -367,7 +386,7 @@ static int list_host(struct resctrl_event *now)
 int resctrl_read_event(const char *file, struct resctrl_event *ev,
 		       unsigned long long *held, unsigned long long *counted)
 {
-	struct resctrl_event now = {0};
+	struct resctrl_event now = {.gaps = g_tgt.gaps};
 	int rc = g_tgt.host ? list_host(&now) : 0;
 	int groups = now.n;
 
@@ -544,6 +563,8 @@ static void remove_groups(void)
 		(void)remove_group(g_tgt.ctrl.v[i], g_tgt.name);
 	free(g_tgt.ctrl.v);
 	g_tgt.ctrl = (struct ctrl_list){0};
+	free(g_tgt.last.v);
+	g_tgt.last = (struct pid_list){0};
 }
 
 /* Put threads of one control group in the group that intp has in it. Returns
@@ -620,64 +641,43 @@ static int enrol(pid_t *tids, size_t n)
 
 /* The threads of a group that are not in the cgroup any more, as a login
  * session that sshd started, go back to its control group, and to no other:
- * that would take their allocation away. */
-static void give_back(const char *ctrl, pid_t *have, size_t n, pid_t *want,
-		      size_t n_want, const char *cgroup_path)
+ * that would take their allocation away. Leaves them in `have`, and returns
+ * how many they are. */
+static size_t give_back(const char *ctrl, pid_t *have, size_t n, pid_t *want,
+			size_t n_want)
 {
 	char tasks[RESCTRL_PATH_MAX];
 	pid_t *now;
 
 	n = procutil_ids_missing(want, n_want, have, n, have, n);
 	if (n == 0)
-		return;
+		return 0;
 
 	/* One that started after the cgroup was listed is not in that list. */
-	int n_now = procutil_read_all_cgroup_threads(cgroup_path, &now);
+	int n_now = procutil_read_all_cgroup_threads(g_tgt.cgroup_path, &now);
 
 	if (n_now < 0)
-		return;
+		return 0;
 	n = procutil_ids_missing(now, (size_t)n_now, have, n, have, n);
 	free(now);
 	in_ctrl(tasks, ctrl, "tasks");
 	for (size_t i = 0; i < n; i++)
 		write_task(tasks, have[i]);
+	return n;
 }
 
-/* Make the groups hold the threads of the target and, for a cgroup, no others.
- * A task forked inside a group inherits its RMID, but one that enters the
- * cgroup from outside (an exec into a container, a shell that writes
- * cgroup.procs) does not, and mbm_total_bytes and llc_occupancy miss it until
- * it is written. Writes only the TIDs that changed. Returns how many joined,
- * or -1 with errno when one that is there cannot. */
-static int sync_groups(const pid_t *pids, size_t n_pids,
-		       const char *cgroup_path)
+/* Give back what is not in the cgroup, and list what the groups hold then. */
+static int read_groups(struct pid_list *in, pid_t *want, size_t n_want)
 {
-	pid_t *want, *missing;
-	int n = target_threads(pids, n_pids, cgroup_path, &want);
-	int rc = 0;
-
-	if (n < 0)
-		return -1;
-	missing = malloc(((size_t)n + 1) * sizeof(*missing));
-	if (!missing) {
-		free(want);
-		return -1;
-	}
-
-	size_t left = procutil_ids_missing(NULL, 0, want, (size_t)n, missing,
-					   (size_t)n);
-
-	for (int i = 0; rc == 0 && i < g_tgt.ctrl.n;) {
+	for (int i = 0; i < g_tgt.ctrl.n;) {
 		char tasks[RESCTRL_PATH_MAX];
 		pid_t *have;
 
-		/* Read after the threads of the target: what these start in
-		 * between is in the group, and not one that is missing. */
 		in_group(tasks, g_tgt.ctrl.v[i], "tasks");
 
-		int h = procutil_read_all_ids(tasks, &have);
+		int n = procutil_read_all_ids(tasks, &have);
 
-		if (h < 0 && errno == ENOENT) {
+		if (n < 0 && errno == ENOENT) {
 			/* It went away with its control group. The threads
 			 * are in the default one now. */
 			g_tgt.ctrl.n--;
@@ -686,25 +686,143 @@ static int sync_groups(const pid_t *pids, size_t n_pids,
 					sizeof(*g_tgt.ctrl.v));
 			continue;
 		}
-		if (h < 0) {
-			rc = -1;
-			break;
+		if (n < 0 || pid_list_append(in, have, (size_t)n) != 0) {
+			free(have);
+			return -1;
 		}
-		left = procutil_ids_missing(have, (size_t)h, missing, left,
-					    missing, left);
-		if (cgroup_path)
-			give_back(g_tgt.ctrl.v[i], have, (size_t)h, want,
-				  (size_t)n, cgroup_path);
+		if (g_tgt.cgroup_path) {
+			size_t out = give_back(g_tgt.ctrl.v[i], have, (size_t)n,
+					       want, n_want);
+
+			in->n = procutil_ids_missing(have, out, in->v, in->n,
+						     in->v, in->n);
+		}
 		free(have);
 		i++;
 	}
-	if (rc == 0 && left > 0)
-		rc = enrol(missing, left);
+	return 0;
+}
+
+static unsigned long long ticks_since_boot(void)
+{
+	unsigned long long hz = (unsigned long long)sysconf(_SC_CLK_TCK);
+	struct timespec ts;
+
+	clock_gettime(CLOCK_BOOTTIME, &ts);
+	return (unsigned long long)ts.tv_sec * hz +
+	       (unsigned long long)ts.tv_nsec / (1000000000ull / hz);
+}
+
+/* Whether a thread runs and has done so since `at`, by field 22 of its stat.
+ * If not, it has ended, and its ID may be that of another one. */
+static bool runs_since(pid_t tid, unsigned long long at)
+{
+	char path[64], buf[1024];
+
+	snprintf(path, sizeof(path), "/proc/%d/stat", (int)tid);
+
+	const char *p = procutil_read_file(path, buf, sizeof(buf)) > 0
+				? strrchr(buf, ')')
+				: NULL;
+
+	/* From the space before the state, which is field 3. */
+	for (int field = 2; p && field < 22; field++)
+		p = strchr(p + 1, ' ');
+	return p && strtoull(p, NULL, 10) <= at;
+}
+
+/* The threads of a process target are in the groups by inheritance, also those
+ * whose parent has ended. One that was there and still runs, but not in them,
+ * was moved by someone: list its process, and what that has started since. */
+static int moved_threads(const struct pid_list *in, pid_t **out)
+{
+	pid_t *left = malloc((g_tgt.last.n + 1) * sizeof(*left));
+	struct pid_list procs = {0};
+	int rc = left ? 0 : -1;
+	size_t n =
+		rc == 0 ? procutil_ids_missing(in->v, in->n, g_tgt.last.v,
+					       g_tgt.last.n, left, g_tgt.last.n)
+			: 0;
+
+	*out = NULL;
+	for (size_t i = 0; rc == 0 && i < n; i++) {
+		pid_t pid = runs_since(left[i], g_tgt.last_at)
+				    ? procutil_read_tgid(left[i])
+				    : 0;
+
+		if (pid > 0)
+			rc = pid_list_add(&procs, pid);
+	}
+	if (rc == 0 && procs.n > 0)
+		rc = target_threads(procs.v, procs.n, NULL, out);
+	free(procs.v);
+	free(left);
+	return rc;
+}
+
+/* Say once why resctrl does not count a thread of the target. */
+static void tell(int err)
+{
+	static bool told;
+
+	if (!told)
+		fprintf(stderr,
+			"intp: a thread of the target cannot join a resctrl "
+			"monitoring group (%s); mbw and llcocc %s\n",
+			strerror(err),
+			g_tgt.refcount > 0 ? "are unavailable until it can"
+					   : "do not use resctrl");
+	told = true;
+}
+
+/* Make the groups hold the threads of the target and, for a cgroup, no others.
+ * A task forked inside a group inherits its RMID, but one that enters the
+ * cgroup from outside (an exec into a container, a shell that writes
+ * cgroup.procs) does not, and mbm_total_bytes and llc_occupancy miss it until
+ * it is written. Writes only the TIDs that changed. Returns how many joined,
+ * or -1 with errno when one that is there cannot. *moved: whether one of them
+ * was in the groups the last time. */
+static int sync_groups(bool *moved)
+{
+	bool start = g_tgt.refcount == 0;
+	struct pid_list in = {0};
+	pid_t *want = NULL, *news = NULL;
+	int n = 0, rc = -1;
+
+	/* Listed before the groups: what these threads start in between is in
+	 * them, and not one that is missing. */
+	if (start || g_tgt.cgroup_path)
+		n = target_threads(g_tgt.pids, g_tgt.n_pids, g_tgt.cgroup_path,
+				   &want);
+	if (n < 0 || read_groups(&in, want, (size_t)n) != 0)
+		goto out;
+	if (!start && !g_tgt.cgroup_path)
+		n = moved_threads(&in, &want);
+	if (n < 0)
+		goto out;
+
+	size_t left = procutil_ids_missing(in.v, in.n, want, (size_t)n, want,
+					   (size_t)n);
+
+	news = malloc((left + 1) * sizeof(*news));
+	if (!news || pid_list_append(&in, want, left) != 0)
+		goto out;
+	*moved = procutil_ids_missing(g_tgt.last.v, g_tgt.last.n, want, left,
+				      news, left) < left;
+	rc = left > 0 ? enrol(want, left) : 0;
 	/* An empty cgroup has a group too: it counts 0. */
 	if (rc == 0 && g_tgt.ctrl.n == 0)
 		rc = add_group(".");
-	free(missing);
+	if (rc < 0 && !start)
+		tell(errno);
+	free(g_tgt.last.v);
+	g_tgt.last = in;
+	g_tgt.last_at = ticks_since_boot();
+	in = (struct pid_list){0};
+out:
+	free(in.v);
 	free(want);
+	free(news);
 	return rc;
 }
 
@@ -714,6 +832,7 @@ int resctrl_target_group_acquire(const pid_t *pids, size_t n_pids,
 				 const char *cgroup_path)
 {
 	int joined, tries = 0;
+	bool moved;
 
 	if (g_tgt.refcount > 0) {
 		/* Reuse the groups that the first backend already created so
@@ -726,6 +845,10 @@ int resctrl_target_group_acquire(const pid_t *pids, size_t n_pids,
 		return -1;
 
 	g_tgt.host = n_pids == 0 && !cgroup_path;
+	g_tgt.pids = pids;
+	g_tgt.n_pids = n_pids;
+	g_tgt.cgroup_path = cgroup_path;
+	g_tgt.left_out = false;
 	if (g_tgt.host) {
 		g_tgt.refcount = 1;
 		return 0;
@@ -736,22 +859,15 @@ int resctrl_target_group_acquire(const pid_t *pids, size_t n_pids,
 	snprintf(g_tgt.name, sizeof(g_tgt.name), "%s_%d", RDT_GROUP_PREFIX,
 		 (int)getpid());
 	do
-		joined = sync_groups(pids, n_pids, cgroup_path);
+		joined = sync_groups(&moved);
 	while (joined > 0 && ++tries < SYNC_TRIES);
 	if (joined > 0 && cgroup_path)
 		joined = 0; /* they keep entering it: each sample adds them */
 	if (joined != 0) {
-		static bool told;
 		int err = joined < 0 ? errno : EAGAIN;
 
 		remove_groups();
-		if (!told)
-			fprintf(stderr,
-				"intp: a thread of the target cannot join a "
-				"resctrl monitoring group (%s); mbw and llcocc "
-				"do not use resctrl\n",
-				strerror(err));
-		told = true;
+		tell(err);
 		errno = err;
 		return -1;
 	}
@@ -759,11 +875,23 @@ int resctrl_target_group_acquire(const pid_t *pids, size_t n_pids,
 	return 0;
 }
 
-int resctrl_target_group_rescan(const char *cgroup_path)
+int resctrl_target_group_rescan(const struct resctrl_event *ev)
 {
-	if (g_tgt.refcount <= 0 || g_tgt.host || !cgroup_path)
+	static bool told;
+	bool was_out = g_tgt.left_out, moved = false;
+
+	if (g_tgt.refcount <= 0 || g_tgt.host)
 		return 0;
-	return sync_groups(NULL, 0, cgroup_path) < 0 ? -1 : 0;
+	g_tgt.left_out = sync_groups(&moved) < 0;
+	if (was_out || g_tgt.left_out || moved)
+		g_tgt.gaps++;
+	if (moved && !g_tgt.left_out && !told)
+		fprintf(stderr,
+			"intp: a thread of the target was taken out of its "
+			"resctrl monitoring group; it is back, and mbw and "
+			"llcocc have no value for that time\n");
+	told |= moved;
+	return ev->gaps == g_tgt.gaps ? 0 : -1;
 }
 
 void resctrl_target_group_release(void)
