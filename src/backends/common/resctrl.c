@@ -12,13 +12,14 @@
 
 #include "resctrl.h"
 
+#include <sys/file.h>
 #include <sys/mount.h>
 #include <sys/stat.h>
 
 #include <dirent.h>
 #include <errno.h>
+#include <fcntl.h>
 #include <limits.h>
-#include <signal.h>
 #include <stdbool.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -37,8 +38,13 @@
 
 /* Control groups, by the names of their directories. "." is the default one,
  * and the path of a file in it is right with that name too. */
+struct ctrl_group {
+	char name[NAME_MAX + 1];
+	int lock; /* on the monitoring group that intp has in it */
+};
+
 struct ctrl_list {
-	char (*v)[NAME_MAX + 1];
+	struct ctrl_group *v;
 	int n;
 };
 
@@ -53,7 +59,7 @@ struct pid_list {
  * that are there. */
 static struct {
 	struct ctrl_list ctrl;
-	char name[32];
+	char name[48];
 	bool host;
 	int refcount;
 
@@ -107,15 +113,15 @@ static int resctrl_ensure_mounted(void)
 	return -1;
 }
 
-static int ctrl_add(struct ctrl_list *l, const char *name)
+static int ctrl_add(struct ctrl_list *l, const char *name, int lock)
 {
-	char(*v)[NAME_MAX + 1] = realloc(l->v, (size_t)(l->n + 1) * sizeof(*v));
+	struct ctrl_group *v = realloc(l->v, (size_t)(l->n + 1) * sizeof(*v));
 
 	if (!v)
 		return -1;
-	snprintf(v[l->n], sizeof(v[l->n]), "%s", name);
+	snprintf(v[l->n].name, sizeof(v[l->n].name), "%s", name);
+	v[l->n++].lock = lock;
 	l->v = v;
-	l->n++;
 	return 0;
 }
 
@@ -136,10 +142,10 @@ static int control_groups(struct ctrl_list *l)
 			continue;
 		in_group(groups, e->d_name, NULL, "mon_groups");
 		if (dir_exists(groups))
-			rc = ctrl_add(l, e->d_name);
+			rc = ctrl_add(l, e->d_name, -1);
 	}
 	closedir(d);
-	return rc != 0 ? rc : ctrl_add(l, ".");
+	return rc != 0 ? rc : ctrl_add(l, ".", -1);
 }
 
 typedef int (*group_fn)(const char *ctrl, const char *name, void *arg);
@@ -156,18 +162,18 @@ static int each_group(group_fn f, void *arg)
 		char groups[RESCTRL_PATH_MAX];
 		struct dirent *e;
 
-		in_group(groups, l.v[i], NULL, "mon_groups");
+		in_group(groups, l.v[i].name, NULL, "mon_groups");
 
 		DIR *d = procutil_opendir(groups);
 
 		while (rc == 0 && d && (e = readdir(d)) != NULL)
 			if (strcmp(e->d_name, ".") != 0 &&
 			    strcmp(e->d_name, "..") != 0)
-				rc = f(l.v[i], e->d_name, arg);
+				rc = f(l.v[i].name, e->d_name, arg);
 		if (d)
 			closedir(d);
 		if (rc == 0)
-			rc = f(l.v[i], NULL, arg);
+			rc = f(l.v[i].name, NULL, arg);
 	}
 	free(l.v);
 	return rc;
@@ -454,7 +460,7 @@ int resctrl_read_event(const char *file, struct resctrl_event *ev,
 	int rc = g_tgt.host ? each_group(read_host_group, &r) : 0;
 
 	for (int i = 0; rc == 0 && i < g_tgt.ctrl.n; i++)
-		rc = read_counters(g_tgt.ctrl.v[i], g_tgt.name, &r);
+		rc = read_counters(g_tgt.ctrl.v[i].name, g_tgt.name, &r);
 	if (rc == 0 && r.now.n == 0) {
 		errno = ENODATA;
 		rc = -1;
@@ -526,20 +532,76 @@ static int resctrl_max_rmids(void)
  * SBAC-PAD campaign notes).
  */
 
-/* Whether it is a group of an intp that is gone: its name ends in "_<pid>". */
-static bool is_stale(const char *name)
+/* Open a directory and lock it, until that is closed or intp ends. Returns the
+ * descriptor, or -1 with errno: EWOULDBLOCK when somebody else has the lock. */
+static int lock_dir(const char *path, int how)
 {
-	static const char prefix[] = RDT_GROUP_PREFIX "_";
-	const size_t len = sizeof(prefix) - 1;
-	char *end;
+	char buf[RESCTRL_PATH_MAX];
+	int fd = open(procutil_path(path, buf, sizeof(buf)),
+		      O_RDONLY | O_DIRECTORY | O_CLOEXEC);
 
-	if (strncmp(name, prefix, len) != 0)
-		return false;
+	if (fd >= 0 && flock(fd, how | LOCK_NB) != 0) {
+		int err = errno;
 
-	long pid = strtol(name + len, &end, 10);
+		close(fd);
+		errno = err;
+		return -1;
+	}
+	return fd;
+}
 
-	return *end == '\0' && pid > 0 && pid != (long)getpid() &&
-	       kill((pid_t)pid, 0) != 0 && errno == ESRCH;
+/* The lock with which the kernel documentation has programs look for groups
+ * and make them. Nobody needs it for long. */
+static int lock_groups(void)
+{
+	const struct timespec ms = {.tv_nsec = 1000000};
+	int fd, tries = 0;
+
+	while ((fd = lock_dir(RESCTRL_ROOT, LOCK_EX)) < 0 &&
+	       errno == EWOULDBLOCK && ++tries < 50)
+		nanosleep(&ms, NULL);
+	return fd;
+}
+
+enum owner { OTHER, INTP_ENDED, INTP_RUNS };
+
+/* Whose a monitoring group is. That of an intp is "intp_v2_rdt_<pid>_ns<PID
+ * namespace>", and locked as long as this one runs, also when it does so in
+ * another container. Through 0.11.0 there is no lock and no namespace, and
+ * one of these removes a group whose name ends in "_<number>" when it finds
+ * no process with that number. */
+static enum owner owner(const char *ctrl, const char *name)
+{
+	static const char prefix[] = RDT_GROUP_PREFIX "_", num[] = "0123456789";
+	const char *pid = name + sizeof(prefix) - 1;
+	char dir[RESCTRL_PATH_MAX];
+
+	if (strncmp(name, prefix, sizeof(prefix) - 1) != 0)
+		return OTHER;
+
+	size_t n = strspn(pid, num);
+
+	if (n == 0 || n > 9)
+		return OTHER;
+	if (pid[n] == '\0')
+		return atoi(pid) == (int)getpid() ||
+				       procutil_has_ended(atoi(pid))
+			       ? INTP_ENDED
+			       : INTP_RUNS;
+
+	const char *ns = pid + n + 3;
+
+	if (strncmp(pid + n, "_ns", 3) != 0 || *ns == '\0' ||
+	    ns[strspn(ns, num)] != '\0')
+		return OTHER;
+	in_group(dir, ctrl, name, "");
+
+	int lock = lock_dir(dir, LOCK_SH);
+
+	if (lock < 0)
+		return INTP_RUNS;
+	close(lock);
+	return INTP_ENDED;
 }
 
 /* The threads that are left in it go back to the control group. */
@@ -555,7 +617,8 @@ static int remove_group(const char *ctrl, const char *name)
  * RMID, and so does each control group. */
 static int reap(const char *ctrl, const char *name, void *used)
 {
-	if (!name || !is_stale(name) || remove_group(ctrl, name) != 0)
+	if (!name || owner(ctrl, name) != INTP_ENDED ||
+	    remove_group(ctrl, name) != 0)
 		++*(int *)used;
 	return 0;
 }
@@ -581,7 +644,7 @@ static int add_group(const char *ctrl)
 	char dir[RESCTRL_PATH_MAX], buf[RESCTRL_PATH_MAX];
 
 	for (int i = 0; i < g_tgt.ctrl.n; i++)
-		if (strcmp(g_tgt.ctrl.v[i], ctrl) == 0)
+		if (strcmp(g_tgt.ctrl.v[i].name, ctrl) == 0)
 			return 0;
 	if (!resctrl_rmid_budget_ok()) {
 		errno = ENOSPC;
@@ -590,8 +653,16 @@ static int add_group(const char *ctrl)
 	in_group(dir, ctrl, g_tgt.name, "");
 	if (mkdir(procutil_path(dir, buf, sizeof(buf)), 0755) != 0)
 		return -1;
-	if (ctrl_add(&g_tgt.ctrl, ctrl) != 0) {
+
+	int lock = lock_dir(dir, LOCK_EX);
+
+	if (lock < 0 || ctrl_add(&g_tgt.ctrl, ctrl, lock) != 0) {
+		int err = errno;
+
 		(void)remove_group(ctrl, g_tgt.name);
+		if (lock >= 0)
+			close(lock);
+		errno = err;
 		return -1;
 	}
 	return 0;
@@ -599,8 +670,10 @@ static int add_group(const char *ctrl)
 
 static void remove_groups(void)
 {
-	for (int i = 0; i < g_tgt.ctrl.n; i++)
-		(void)remove_group(g_tgt.ctrl.v[i], g_tgt.name);
+	for (int i = 0; i < g_tgt.ctrl.n; i++) {
+		(void)remove_group(g_tgt.ctrl.v[i].name, g_tgt.name);
+		close(g_tgt.ctrl.v[i].lock);
+	}
 	free(g_tgt.ctrl.v);
 	g_tgt.ctrl = (struct ctrl_list){0};
 	free(g_tgt.last.v);
@@ -636,12 +709,12 @@ static int enrol(pid_t *tids, size_t n)
 {
 	struct ctrl_list l = {0};
 	pid_t *others = malloc((n + 1) * sizeof(*others));
+	int lock = lock_groups();
 	int joined = 0, refused = 0;
 
-	if (!others || control_groups(&l) != 0) {
-		free(others);
-		free(l.v);
-		return -1;
+	if (!others || lock < 0 || control_groups(&l) != 0) {
+		refused = errno;
+		n = 0;
 	}
 	for (int i = 0; i < l.n && n > 0; i++) {
 		size_t rest = 0, mine = n;
@@ -650,7 +723,7 @@ static int enrol(pid_t *tids, size_t n)
 			char tasks[RESCTRL_PATH_MAX];
 			pid_t *in;
 
-			in_group(tasks, l.v[i], NULL, "tasks");
+			in_group(tasks, l.v[i].name, NULL, "tasks");
 
 			int n_in = procutil_read_all_ids(tasks, &in);
 
@@ -663,7 +736,7 @@ static int enrol(pid_t *tids, size_t n)
 			free(in);
 		}
 
-		int rc = mine ? join(l.v[i], tids, mine) : 0;
+		int rc = mine ? join(l.v[i].name, tids, mine) : 0;
 
 		if (rc < 0)
 			refused = errno;
@@ -672,8 +745,13 @@ static int enrol(pid_t *tids, size_t n)
 		memcpy(tids, others, rest * sizeof(*tids));
 		n = rest;
 	}
+	/* An empty cgroup has a group too: it counts 0. */
+	if (!refused && g_tgt.ctrl.n == 0 && add_group(".") != 0)
+		refused = errno;
 	free(others);
 	free(l.v);
+	if (lock >= 0)
+		close(lock);
 	if (refused)
 		errno = refused;
 	return refused ? -1 : joined;
@@ -755,13 +833,14 @@ static int read_groups(struct pid_list *in, pid_t *want, size_t n_want)
 		char tasks[RESCTRL_PATH_MAX];
 		pid_t *have;
 
-		in_group(tasks, g_tgt.ctrl.v[i], g_tgt.name, "tasks");
+		in_group(tasks, g_tgt.ctrl.v[i].name, g_tgt.name, "tasks");
 
 		int n = procutil_read_all_ids(tasks, &have);
 
 		if (n < 0 && errno == ENOENT) {
 			/* It went away with its control group. The threads
 			 * are in the default one now. */
+			close(g_tgt.ctrl.v[i].lock);
 			g_tgt.ctrl.n--;
 			memmove(g_tgt.ctrl.v + i, g_tgt.ctrl.v + i + 1,
 				(size_t)(g_tgt.ctrl.n - i) *
@@ -773,9 +852,10 @@ static int read_groups(struct pid_list *in, pid_t *want, size_t n_want)
 			return -1;
 		}
 
-		int out = g_tgt.cgroup_path ? give_back(g_tgt.ctrl.v[i], have,
-							(size_t)n, want, n_want)
-					    : 0;
+		int out = g_tgt.cgroup_path
+				  ? give_back(g_tgt.ctrl.v[i].name, have,
+					      (size_t)n, want, n_want)
+				  : 0;
 
 		if (out > 0)
 			in->n = procutil_ids_missing(have, (size_t)out, in->v,
@@ -874,10 +954,7 @@ static int sync_once(struct pid_list *procs, int *changed, bool *moved)
 	size_t n_new = procutil_ids_missing(g_tgt.last.v, g_tgt.last.n, want,
 					    left, news, left);
 
-	rc = left > 0 ? enrol(want, left) : 0;
-	/* An empty cgroup has a group too: it counts 0. */
-	if (rc == 0 && g_tgt.ctrl.n == 0)
-		rc = add_group(".");
+	rc = left > 0 || g_tgt.ctrl.n == 0 ? enrol(want, left) : 0;
 	*moved |= rc > 0 && n_new < left;
 	*changed += back + (rc > 0 ? rc : 0);
 	free(g_tgt.last.v);
@@ -944,6 +1021,20 @@ static void tell(int err)
 	told = true;
 }
 
+/* Several intps can have the same PID, each in a container of its own. */
+static void set_name(void)
+{
+	char buf[RESCTRL_PATH_MAX];
+	struct stat ns;
+
+	if (stat(procutil_path("/proc/self/ns/pid", buf, sizeof(buf)), &ns) !=
+	    0)
+		ns.st_ino = 0;
+	snprintf(g_tgt.name, sizeof(g_tgt.name), "%s_%d_ns%llu",
+		 RDT_GROUP_PREFIX, (int)getpid(),
+		 (unsigned long long)ns.st_ino);
+}
+
 int resctrl_target_group_acquire(const pid_t *pids, size_t n_pids,
 				 const char *cgroup_path)
 {
@@ -962,8 +1053,7 @@ int resctrl_target_group_acquire(const pid_t *pids, size_t n_pids,
 	g_tgt.n_pids = n_pids;
 	g_tgt.cgroup_path = cgroup_path;
 	g_tgt.left_out = false;
-	snprintf(g_tgt.name, sizeof(g_tgt.name), "%s_%d", RDT_GROUP_PREFIX,
-		 (int)getpid());
+	set_name();
 	if (!g_tgt.host && sync_groups() < 0) {
 		int err = errno;
 

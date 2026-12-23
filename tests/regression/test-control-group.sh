@@ -104,15 +104,16 @@ fi
 # their control group, and no group of intp stays.
 "$BIN" --cgroup "$cg" -i 200ms -d 3s > "$out" 2>/dev/null &
 intp=$!
+group=mon_groups/intp_v2_rdt_${intp}_ns$(stat -L -c %i /proc/self/ns/pid)
 sleep 1.5
-if [ ! -d "$ctrl/mon_groups/intp_v2_rdt_$intp" ]; then
+if [ ! -d "$ctrl/$group" ]; then
     echo "FAIL: intp has no monitoring group in the control group"
     exit 1
 fi
 echo "$b" > /sys/fs/cgroup/cgroup.procs
 sleep 0.5
 if ! grep -qx "$b" "$ctrl/tasks" ||
-    grep -qx "$b" "$ctrl/mon_groups/intp_v2_rdt_$intp/tasks"; then
+    grep -qx "$b" "$ctrl/$group/tasks"; then
     echo "FAIL: a process that left the cgroup is not back in its control group"
     exit 1
 fi
@@ -122,8 +123,7 @@ if ! grep -qx "$b" "$ctrl/tasks"; then
     echo "FAIL: a process is not in its control group after intp ended"
     exit 1
 fi
-if [ -n "$(ls "$ctrl/mon_groups")" ] ||
-    [ -d "$fs/mon_groups/intp_v2_rdt_$intp" ]; then
+if [ -n "$(ls "$ctrl/mon_groups")" ] || [ -d "$fs/$group" ]; then
     echo "FAIL: intp left a monitoring group"
     exit 1
 fi

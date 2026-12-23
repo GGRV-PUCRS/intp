@@ -10,6 +10,7 @@
  * takes the place of "x" once that has been read. The CPU is one of AMD.
  */
 
+#include <sys/file.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
 
@@ -172,10 +173,12 @@ FILE *fopen(const char *path, const char *mode)
 static const char *in_group(const char *ctrl, const char *file)
 {
 	static char p[128];
+	struct stat ns;
 
+	INTP_EXPECT(stat(in_root("/proc/self/ns/pid"), &ns) == 0);
 	snprintf(p, sizeof(p),
-		 "/sys/fs/resctrl/%s/mon_groups/intp_v2_rdt_%d/%s", ctrl,
-		 (int)getpid(), file);
+		 "/sys/fs/resctrl/%s/mon_groups/intp_v2_rdt_%d_ns%lu/%s", ctrl,
+		 (int)getpid(), (unsigned long)ns.st_ino, file);
 	return p;
 }
 
@@ -220,6 +223,7 @@ static void put_resctrl(int caches)
 	intp_core_target_set(&target);
 	put(CGROUP_THREADS, "100\n");
 	put("/sys/fs/resctrl/info/L3_MON/num_rmids", "64\n");
+	put("/proc/self/ns/pid", "%s", "");
 	put("/sys/fs/resctrl/tasks", "%s", "");
 	put("/sys/fs/resctrl/mon_groups/other/tasks", "7\n");
 }
@@ -232,6 +236,15 @@ static void put_control_group(const char *name, const char *tasks)
 	put(p, "%s", tasks);
 	snprintf(p, sizeof(p), "/sys/fs/resctrl/%s/mon_groups", name);
 	INTP_EXPECT(mkdir(in_root(p), 0755) == 0);
+}
+
+/* As another program does it: until the descriptor is closed. */
+static int lock_dir(const char *path)
+{
+	int fd = open(in_root(path), O_RDONLY | O_DIRECTORY);
+
+	INTP_EXPECT(fd >= 0 && flock(fd, LOCK_EX | LOCK_NB) == 0);
+	return fd;
 }
 
 static void take_resctrl(void)
@@ -823,36 +836,83 @@ static void test_no_group(void)
 	expect_init_fails(ESRCH);
 	put(CGROUP_THREADS, "100\n");
 
-	/* The group is that of an intp in another PID namespace. */
-	INTP_EXPECT(mkdir(in_root(in_group(".", "")), 0755) == 0);
-	put(in_group(".", "tasks"), "9\n");
-	expect_init_fails(EEXIST);
-	INTP_EXPECT_STREQ(content(in_group(".", "tasks")), "9\n");
+	/* Another program looks at the groups, or makes one. */
+	int lock = lock_dir("/sys/fs/resctrl");
+
+	expect_init_fails(EAGAIN);
+	INTP_EXPECT(!is_there(in_group(".", "")));
+	close(lock);
+	INTP_EXPECT_EQ(b->init(), 0);
+	close(lock_dir("/sys/fs/resctrl"));
+	b->cleanup();
 	take_resctrl();
 }
 
-/* What an intp that crashed left, in any control group. No process has an ID
- * as high as the first one. */
+/* What an intp that crashed left, in any control group. */
 static void test_stale(void)
 {
 	const struct intp_core_backend *b = backend("mbw", "resctrl_mbm");
-	static const char stale[] =
-		"/sys/fs/resctrl/web/mon_groups/intp_v2_rdt_999999999";
-	static const char alive[] =
-		"/sys/fs/resctrl/web/mon_groups/intp_v2_rdt_1";
+	char same_pid[64];
+	const char *const left[] = {
+		"/sys/fs/resctrl/web/mon_groups/intp_v2_rdt_999999999",
+		"/sys/fs/resctrl/web/mon_groups/intp_v2_rdt_1_ns4026531836",
+		same_pid,
+	};
+	static const char *const others[] = {
+		"/sys/fs/resctrl/web/mon_groups/intp_v2_rdt_1",
+		"/sys/fs/resctrl/mon_groups/intp_v2_rdt_2_ns4026531836",
+		"/sys/fs/resctrl/mon_groups/intp_v2_rdt_",
+		"/sys/fs/resctrl/mon_groups/intp_v2_rdt_3_ns",
+		"/sys/fs/resctrl/mon_groups/intp_v2_rdt_3_ns4x",
+		"/sys/fs/resctrl/mon_groups/intp_v2_rdt_3_ns4_ns5",
+		"/sys/fs/resctrl/mon_groups/intp_v2_rdt_3_4",
+		"/sys/fs/resctrl/mon_groups/intp_v2_rdt_3_in4",
+		"/sys/fs/resctrl/mon_groups/intp_v2_rdt_99999999999",
+	};
+	const int n_left = (int)(sizeof(left) / sizeof(left[0]));
+	const int n_others = (int)(sizeof(others) / sizeof(others[0]));
 
 	put_resctrl(1);
 	put_control_group("web", "101\n");
-	put(CGROUP_THREADS, "101\n");
-	INTP_EXPECT(mkdir(in_root(stale), 0755) == 0);
+	put(CGROUP_THREADS, "100\n101\n");
+	snprintf(same_pid, sizeof(same_pid),
+		 "/sys/fs/resctrl/mon_groups/intp_v2_rdt_%d", (int)getpid());
+	for (int i = 0; i < n_left; i++)
+		INTP_EXPECT(mkdir(in_root(left[i]), 0755) == 0);
+	for (int i = 0; i < n_others; i++)
+		INTP_EXPECT(mkdir(in_root(others[i]), 0755) == 0);
 	put("/sys/fs/resctrl/web/mon_groups/intp_v2_rdt_999999999/tasks",
 	    "101\n");
-	INTP_EXPECT(mkdir(in_root(alive), 0755) == 0);
+
+	/* Of the same PID in the same namespace, as that of a container that
+	 * starts again. */
+	INTP_EXPECT(mkdir(in_root(in_group(".", "")), 0755) == 0);
+	put(in_group(".", "tasks"), "9\n");
+
+	int lock = lock_dir(others[1]);
+
 	INTP_EXPECT_EQ(b->init(), 0);
-	INTP_EXPECT(!is_there(stale));
-	INTP_EXPECT(is_there(alive));
+	INTP_EXPECT_STREQ(content(in_group(".", "tasks")), "100\n");
+	INTP_EXPECT_STREQ(content(in_group("web", "tasks")), "101\n");
+	for (int i = 0; i < n_left; i++)
+		INTP_EXPECT(!is_there(left[i]));
+
+	/* What intp has is locked, until it gives it back. */
+	int own = open(in_root(in_group("web", "")), O_RDONLY);
+
+	INTP_EXPECT(own >= 0 && flock(own, LOCK_SH | LOCK_NB) != 0);
 	b->cleanup();
-	INTP_EXPECT(is_there(alive));
+	INTP_EXPECT(flock(own, LOCK_SH | LOCK_NB) == 0);
+	close(own);
+	INTP_EXPECT(!is_there(in_group("web", "")));
+	for (int i = 0; i < n_others; i++)
+		INTP_EXPECT(is_there(others[i]));
+
+	close(lock);
+	INTP_EXPECT_EQ(b->init(), 0);
+	INTP_EXPECT(!is_there(others[1]));
+	INTP_EXPECT(is_there(others[0]));
+	b->cleanup();
 	take_resctrl();
 }
 
