@@ -730,10 +730,14 @@ static int remove_group(const char *ctrl, const char *name)
 }
 
 /* Remove a group that a crashed run left, and count the others: each takes an
- * RMID, and so does each control group. */
+ * RMID, and so does each control group. In a container the PID in a name of
+ * 0.11.0 does not tell for sure that this one has ended: an intp for the whole
+ * host leaves it, since it needs no RMID. */
 static int reap(const char *ctrl, const char *name, void *used)
 {
-	if (!name || owner(ctrl, name) != INTP_ENDED ||
+	bool sure = name && (!g_tgt.host || strstr(name, "_ns"));
+
+	if (!sure || owner(ctrl, name) != INTP_ENDED ||
 	    remove_group(ctrl, name) != 0)
 		++*(int *)used;
 	return 0;
@@ -1290,7 +1294,16 @@ int resctrl_target_group_acquire(const pid_t *pids, size_t n_pids,
 	g_tgt.started = false;
 	g_tgt.left_out = false;
 	set_name();
-	if (!g_tgt.host && sync_groups() < 0) {
+	if (g_tgt.host) {
+		/* One that is left in a control group can keep mbw away, see
+		 * is_counted(). */
+		int lock = lock_groups(), used = 0;
+
+		if (lock >= 0) {
+			(void)each_group(reap, &used);
+			close(lock);
+		}
+	} else if (sync_groups() < 0) {
 		int err = errno;
 
 		/* Another intp has a thread, somebody has the lock, RMIDs are

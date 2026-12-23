@@ -322,6 +322,16 @@ static void put_l3(const char *ctrl, int cache, const char *event,
 	put(in_group(ctrl, p), "%s\n", count);
 }
 
+static void put_host_l3(const char *ctrl, int cache, const char *event,
+			const char *count)
+{
+	char p[128];
+
+	snprintf(p, sizeof(p), "/sys/fs/resctrl/%s/mon_data/mon_L3_%02d/%s",
+		 ctrl, cache, event);
+	put(p, "%s\n", count);
+}
+
 static bool is_there(const char *path)
 {
 	return access(in_root(path), F_OK) == 0;
@@ -778,16 +788,6 @@ static void test_short_lived_in_group(void)
 	b->cleanup();
 	remove_tree(in_root("/sys/fs/cgroup/x/y"));
 	take_resctrl();
-}
-
-static void put_host_l3(const char *ctrl, int cache, const char *event,
-			const char *count)
-{
-	char p[128];
-
-	snprintf(p, sizeof(p), "/sys/fs/resctrl/%s/mon_data/mon_L3_%02d/%s",
-		 ctrl, cache, event);
-	put(p, "%s\n", count);
 }
 
 /* The whole host: the groups were there before intp, and so may be what a
@@ -1401,6 +1401,36 @@ static void test_stale(void)
 	INTP_EXPECT(!is_there(others[1]));
 	INTP_EXPECT(is_there(others[0]));
 	b->cleanup();
+
+	/* The whole host needs no group, but what is left in another control
+	 * group than the default one keeps mbw away on this CPU. */
+	target.cgroup_path = NULL;
+	intp_core_target_set(&target);
+	INTP_EXPECT(rmdir(in_root(others[0])) == 0);
+	INTP_EXPECT(mkdir(in_root(left[0]), 0755) == 0);
+	INTP_EXPECT(mkdir(in_root(left[1]), 0755) == 0);
+	INTP_EXPECT(mkdir(in_root(others[1]), 0755) == 0);
+	lock = lock_dir(others[1]);
+	put_host_l3(".", 0, MBM, "0");
+	put_host_l3("web", 0, MBM, "0");
+	expect_init_fails(ENOSPC);
+	INTP_EXPECT(is_there(left[0])); /* of 0.11.0, perhaps in a container */
+	INTP_EXPECT(!is_there(left[1]));
+	INTP_EXPECT(rmdir(in_root(left[0])) == 0);
+	INTP_EXPECT(mkdir(in_root(left[1]), 0755) == 0);
+
+	/* Another intp may have just made it, and be about to lock it. */
+	int all = lock_dir("/sys/fs/resctrl");
+
+	expect_init_fails(ENOSPC);
+	INTP_EXPECT(is_there(left[1]));
+	close(all);
+	INTP_EXPECT_EQ(b->init(), 0);
+	INTP_EXPECT(!is_there(left[1]));
+	for (int i = 1; i < n_others; i++)
+		INTP_EXPECT(is_there(others[i]));
+	b->cleanup();
+	close(lock);
 	take_resctrl();
 }
 
