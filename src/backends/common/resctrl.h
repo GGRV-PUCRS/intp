@@ -20,8 +20,7 @@
 
 #include <stddef.h>
 
-#define RESCTRL_PATH_MAX    384
-#define RESCTRL_MAX_DOMAINS 32
+#define RESCTRL_PATH_MAX 384
 
 /* Mount /sys/fs/resctrl if needed and possible. Returns 0 on success or
  * if already mounted; -1 if not mountable (no perms / no kernel support). */
@@ -38,7 +37,7 @@ int resctrl_assign_pids(const char *name, const pid_t *pids, size_t n_pids);
 
 /* Sum a counter file (e.g. "llc_occupancy", "mbm_total_bytes",
  * "mbm_local_bytes") across every mon_L3_* domain in the group.
- * Returns -1 on error, otherwise the summed value (bytes). */
+ * Returns the sum in bytes, or -1 when a domain cannot be read. */
 long resctrl_read_llc_occupancy(const char *name);
 long resctrl_read_mbm_total(const char *name);
 long resctrl_read_mbm_local(const char *name);
@@ -58,11 +57,6 @@ int resctrl_rmids_in_use(void); /* count CTRL_MON + mon_groups, -1 err  */
  *   caller should fall through to a non-resctrl backend. */
 int resctrl_reap_stale(const char *prefix);
 int resctrl_rmid_budget_ok(void);
-
-/* Lower-level helper for callers that need per-domain values. */
-int resctrl_enumerate_domains(const char *group_name, const char *filename,
-			      char paths[][RESCTRL_PATH_MAX], int max_domains);
-long resctrl_sum_paths(char paths[][RESCTRL_PATH_MAX], int n_paths);
 
 /* Make the mon_group <name> hold the TIDs of the <cgroup_path> subtree
  * (cgroup.threads, recursive) and no others. Picks up tasks that joined the

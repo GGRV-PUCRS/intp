@@ -28,6 +28,10 @@ FILE *procutil_open(const char *path);
 DIR *procutil_opendir(const char *path);
 int procutil_access(const char *path, int mode);
 
+/* The path that these open, for any other call: path itself, or the one of
+ * the tests, written to buf. */
+const char *procutil_path(const char *path, char *buf, size_t size);
+
 /* Whether a failure to read a file of /proc, with errno set to 0 before it,
  * means that the process or the device is gone. Any other one, such as the
  * lack of descriptors, says nothing about it. */

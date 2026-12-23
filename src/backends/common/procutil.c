@@ -29,8 +29,7 @@ void procutil_set_root(const char *dir)
 	g_root = dir;
 }
 
-/* Returns path, or the one below the root of the tests, written to buf. */
-static const char *rooted(const char *path, char *buf, size_t size)
+const char *procutil_path(const char *path, char *buf, size_t size)
 {
 	if (!g_root[0] ||
 	    (strncmp(path, "/proc/", 6) != 0 && strncmp(path, "/sys/", 5) != 0))
@@ -43,21 +42,21 @@ FILE *procutil_open(const char *path)
 {
 	char buf[512];
 
-	return fopen(rooted(path, buf, sizeof(buf)), "r");
+	return fopen(procutil_path(path, buf, sizeof(buf)), "r");
 }
 
 DIR *procutil_opendir(const char *path)
 {
 	char buf[512];
 
-	return opendir(rooted(path, buf, sizeof(buf)));
+	return opendir(procutil_path(path, buf, sizeof(buf)));
 }
 
 int procutil_access(const char *path, int mode)
 {
 	char buf[512];
 
-	return access(rooted(path, buf, sizeof(buf)), mode);
+	return access(procutil_path(path, buf, sizeof(buf)), mode);
 }
 
 int procutil_gone(void)

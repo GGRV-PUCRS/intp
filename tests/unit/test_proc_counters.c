@@ -756,6 +756,110 @@ static void test_blk_cgroup(void)
 	intp_core_target_set(&target);
 }
 
+/* ---- mbw and llcocc from a resctrl group -------------------------------- */
+
+#define CGROUP_THREADS "/sys/fs/cgroup/x/cgroup.threads"
+
+/* A file of the monitoring group that intp makes for the target. */
+static const char *in_group(const char *file)
+{
+	static char p[128];
+
+	snprintf(p, sizeof(p), "/sys/fs/resctrl/mon_groups/intp_v2_rdt_%d/%s",
+		 (int)getpid(), file);
+	return p;
+}
+
+static void put_l3(int domain, const char *file, const char *count)
+{
+	char p[64];
+
+	snprintf(p, sizeof(p), "mon_data/mon_L3_%02d/%s", domain, file);
+	put(in_group(p), "%s\n", count);
+}
+
+static void put_resctrl(void)
+{
+	target.cgroup_path = "/sys/fs/cgroup/x";
+	target.mem_bw_max_bps_override = 1000;
+	target.llc_size_bytes_override = 1000;
+	intp_core_target_set(&target);
+	put(CGROUP_THREADS, "100\n");
+	put("/sys/fs/resctrl/info/L3_MON/num_rmids", "64\n");
+	put(in_group("tasks"), "%s", "");
+}
+
+static void take_resctrl(void)
+{
+	remove_tree(in_root("/sys/fs/resctrl"));
+	target.cgroup_path = NULL;
+	target.mem_bw_max_bps_override = 0;
+	target.llc_size_bytes_override = 0;
+	intp_core_target_set(&target);
+}
+
+static void test_mbw_group(void)
+{
+	const struct intp_core_backend *b = backend("mbw", "resctrl_mbm");
+	static const char mbm[] = "mbm_total_bytes";
+
+	/* As many L3 caches as two sockets of an EPYC may have. */
+	put_resctrl();
+	for (int i = 0; i < 40; i++)
+		put_l3(i, mbm, "1000");
+	INTP_EXPECT_EQ(b->init(), 0);
+	for (int i = 0; i < 40; i++)
+		put_l3(i, mbm, "1002");
+	EXPECT_SAMPLE(b, 1, 8);
+
+	/* The kernel has no count for one of them. */
+	put_l3(39, mbm, "Unavailable");
+	EXPECT_SAMPLE(b, 1, UNREAD);
+	put_l3(39, mbm, "1022");
+	EXPECT_SAMPLE(b, 2, 1);
+
+	/* A thread that is not in the group for a while. */
+	put(CGROUP_THREADS, "100\n101\n");
+	block(in_group("tasks"));
+	put_l3(0, mbm, "1102");
+	EXPECT_SAMPLE(b, 1, REBASED);
+	put(in_group("tasks"), "%s", "");
+	put_l3(0, mbm, "1112");
+	EXPECT_SAMPLE(b, 1, REBASED);
+	block(in_group("tasks"));
+	put_l3(0, mbm, "Error");
+	EXPECT_SAMPLE(b, 1, UNREAD);
+	put(in_group("tasks"), "%s", "");
+	put_l3(0, mbm, "1202");
+	EXPECT_SAMPLE(b, 2, REBASED);
+	put_l3(0, mbm, "1232");
+	EXPECT_SAMPLE(b, 1, 3);
+
+	/* The CPUs of a socket went offline, and its domain with them. */
+	remove_tree(in_root(in_group("mon_data/mon_L3_01")));
+	EXPECT_SAMPLE(b, 1, REBASED);
+	put_l3(0, mbm, "1242");
+	EXPECT_SAMPLE(b, 1, 1);
+	b->cleanup();
+	take_resctrl();
+}
+
+static void test_llcocc_group(void)
+{
+	const struct intp_core_backend *b = backend("llcocc", "resctrl");
+	static const char occ[] = "llc_occupancy";
+
+	put_resctrl();
+	put_l3(0, occ, "100");
+	put_l3(1, occ, "200");
+	INTP_EXPECT_EQ(b->init(), 0);
+	EXPECT_SAMPLE(b, 1, 30);
+	put_l3(1, occ, "Unavailable");
+	EXPECT_SAMPLE(b, 1, UNREAD);
+	b->cleanup();
+	take_resctrl();
+}
+
 /* ---- the portable metrics ----------------------------------------------- */
 
 static size_t portable(const char *metric, const char *id)
@@ -888,6 +992,8 @@ int main(void)
 	test_blk_waiting("sysfs");
 	test_blk_paths();
 	test_blk_cgroup();
+	test_mbw_group();
+	test_llcocc_group();
 	test_steal();
 	test_threads();
 

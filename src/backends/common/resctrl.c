@@ -30,9 +30,11 @@
 
 static int dir_exists(const char *p)
 {
+	char buf[RESCTRL_PATH_MAX];
 	struct stat s;
 
-	return stat(p, &s) == 0 && S_ISDIR(s.st_mode);
+	return stat(procutil_path(p, buf, sizeof(buf)), &s) == 0 &&
+	       S_ISDIR(s.st_mode);
 }
 
 int resctrl_ensure_mounted(void)
@@ -88,10 +90,10 @@ int resctrl_create_mongroup(const char *name)
 	if (is_root_group(name))
 		return dir_exists(RESCTRL_ROOT "/mon_data") ? 0 : -1;
 
-	char dir[RESCTRL_PATH_MAX];
+	char dir[RESCTRL_PATH_MAX], buf[RESCTRL_PATH_MAX];
 
 	group_dir(name, dir, sizeof(dir));
-	if (mkdir(dir, 0755) == 0)
+	if (mkdir(procutil_path(dir, buf, sizeof(buf)), 0755) == 0)
 		return 0;
 	if (errno == EEXIST)
 		return 0;
@@ -143,7 +145,7 @@ static int collect_tree_via_proc(pid_t root, struct pid_list *l)
 
 		snprintf(taskdir, sizeof(taskdir), "/proc/%d/task", (int)pid);
 
-		DIR *td = opendir(taskdir);
+		DIR *td = procutil_opendir(taskdir);
 
 		if (!td)
 			continue;
@@ -160,7 +162,7 @@ static int collect_tree_via_proc(pid_t root, struct pid_list *l)
 				 "/proc/%d/task/%s/children", (int)pid,
 				 e->d_name);
 
-			FILE *cf = fopen(children_path, "r");
+			FILE *cf = procutil_open(children_path);
 
 			if (!cf)
 				continue;
@@ -182,7 +184,8 @@ static int collect_tree_via_proc(pid_t root, struct pid_list *l)
  * one, and only root can move those of another user. */
 static int write_task(const char *path, pid_t tid)
 {
-	FILE *f = fopen(path, "w");
+	char buf[RESCTRL_PATH_MAX];
+	FILE *f = fopen(procutil_path(path, buf, sizeof(buf)), "w");
 
 	if (!f)
 		return -1;
@@ -226,7 +229,7 @@ int resctrl_assign_pids(const char *name, const pid_t *pids, size_t n_pids)
 		snprintf(taskdir, sizeof(taskdir), "/proc/%d/task",
 			 (int)all.v[i]);
 
-		DIR *td = opendir(taskdir);
+		DIR *td = procutil_opendir(taskdir);
 		struct dirent *e;
 
 		if (!td) {
@@ -247,72 +250,44 @@ int resctrl_assign_pids(const char *name, const pid_t *pids, size_t n_pids)
 	return accepted > 0 && !refused ? 0 : -1;
 }
 
-int resctrl_enumerate_domains(const char *name, const char *filename,
-			      char paths[][RESCTRL_PATH_MAX], int max_domains)
+/* Every domain, or none: the kernel writes "Unavailable" or "Error" in the
+ * place of a count that it cannot give. Without that domain, what it had
+ * counted leaves the sum and comes back later as if it were new. */
+static long sum_counter(const char *name, const char *file)
 {
 	char base[RESCTRL_PATH_MAX];
+	unsigned long long sum = 0;
+	int n = 0;
 
 	group_mon_data(name, base, sizeof(base));
 
-	DIR *d = opendir(base);
-
-	if (!d)
-		return 0;
-
-	int n = 0;
+	DIR *d = procutil_opendir(base);
 	struct dirent *e;
 
-	while ((e = readdir(d)) != NULL && n < max_domains) {
+	if (!d)
+		return -1;
+	while (n >= 0 && (e = readdir(d)) != NULL) {
+		char p[RESCTRL_PATH_MAX];
+		unsigned long long v;
+
 		if (strncmp(e->d_name, "mon_L3_", 7) != 0)
 			continue;
-
-		char p[RESCTRL_PATH_MAX];
-
 		snprintf(p, sizeof(p), "%.200s/%.32s/%.64s", base, e->d_name,
-			 filename);
+			 file);
 
-		struct stat st;
+		FILE *f = procutil_open(p);
 
-		if (stat(p, &st) != 0)
-			continue;
-		snprintf(paths[n], RESCTRL_PATH_MAX, "%s", p);
-		n++;
+		if (f && fscanf(f, "%llu", &v) == 1) {
+			sum += v;
+			n++;
+		} else {
+			n = -1;
+		}
+		if (f)
+			fclose(f);
 	}
 	closedir(d);
-	return n;
-}
-
-long resctrl_sum_paths(char paths[][RESCTRL_PATH_MAX], int n_paths)
-{
-	unsigned long long sum = 0;
-	int seen = 0;
-
-	for (int i = 0; i < n_paths; i++) {
-		FILE *f = fopen(paths[i], "r");
-
-		if (!f)
-			continue;
-
-		unsigned long long v = 0;
-
-		if (fscanf(f, "%llu", &v) == 1) {
-			sum += v;
-			seen = 1;
-		}
-		fclose(f);
-	}
-	return seen ? (long)sum : -1;
-}
-
-static long sum_counter(const char *name, const char *file)
-{
-	char paths[RESCTRL_MAX_DOMAINS][RESCTRL_PATH_MAX];
-	int n = resctrl_enumerate_domains(name, file, paths,
-					  RESCTRL_MAX_DOMAINS);
-
-	if (n == 0)
-		return -1;
-	return resctrl_sum_paths(paths, n);
+	return n > 0 ? (long)sum : -1;
 }
 
 long resctrl_read_llc_occupancy(const char *name)
@@ -336,10 +311,10 @@ int resctrl_remove_mongroup(const char *name)
 	if (is_root_group(name))
 		return 0;
 
-	char dir[RESCTRL_PATH_MAX];
+	char dir[RESCTRL_PATH_MAX], buf[RESCTRL_PATH_MAX];
 
 	group_dir(name, dir, sizeof(dir));
-	if (rmdir(dir) == 0)
+	if (rmdir(procutil_path(dir, buf, sizeof(buf))) == 0)
 		return 0;
 	if (errno == ENOENT)
 		return 0;
@@ -348,7 +323,7 @@ int resctrl_remove_mongroup(const char *name)
 
 int resctrl_max_rmids(void)
 {
-	FILE *f = fopen(RESCTRL_ROOT "/info/L3_MON/num_rmids", "r");
+	FILE *f = procutil_open(RESCTRL_ROOT "/info/L3_MON/num_rmids");
 
 	if (!f)
 		return -1;
@@ -362,7 +337,7 @@ int resctrl_max_rmids(void)
 
 int resctrl_rmids_in_use(void)
 {
-	DIR *d = opendir(RESCTRL_ROOT "/mon_groups");
+	DIR *d = procutil_opendir(RESCTRL_ROOT "/mon_groups");
 
 	if (!d)
 		return -1;
@@ -394,7 +369,7 @@ int resctrl_reap_stale(const char *prefix)
 	if (!prefix || !*prefix)
 		return -1;
 
-	DIR *d = opendir(RESCTRL_ROOT "/mon_groups");
+	DIR *d = procutil_opendir(RESCTRL_ROOT "/mon_groups");
 
 	if (!d)
 		return -1;

@@ -59,7 +59,8 @@ static const char *ceiling_note(void)
 static struct {
 	int valid;
 	char group[64];
-	long prev_bytes;
+	int held; /* the group had every thread at the last sample */
+	unsigned long long prev_bytes;
 	long max_bps;
 } mb;
 
@@ -95,7 +96,8 @@ static int resctrl_init_(void)
 		resctrl_target_group_release();
 		return -1;
 	}
-	mb.prev_bytes = b;
+	mb.prev_bytes = (unsigned long long)b;
+	mb.held = 1;
 	mb.max_bps = resolve_mem_bw_bps();
 	mb.valid = 1;
 	return 0;
@@ -109,20 +111,26 @@ static int resctrl_read_(struct intp_core_sample *out, double interval_sec)
 	 * (late-spawned workers, migrations) — cadence-gated, cheap,
 	 * no-op when system-wide or PID-scoped. */
 	int held = resctrl_target_group_rescan(
-		intp_core_target_get()->cgroup_path);
-
+			   intp_core_target_get()->cgroup_path) == 0;
 	long now = resctrl_read_mbm_total(mb.group);
+	unsigned long long bytes;
 
-	if (now < 0)
+	if (now < 0) {
+		mb.held &= held;
 		return -1;
+	}
 
-	long delta = now - mb.prev_bytes;
+	int rc = intp_core_count(&mb.prev_bytes, (unsigned long long)now,
+				 &bytes);
 
-	mb.prev_bytes = now;
-	if (held != 0)
-		return INTP_CORE_REBASED;
+	/* What a thread outside the group moved is in no sample. */
+	if (!mb.held || !held)
+		rc = INTP_CORE_REBASED;
+	mb.held = held;
+	if (rc != 0)
+		return rc;
 
-	double bps = (double)delta / interval_sec;
+	double bps = (double)bytes / interval_sec;
 	double v = bps / (double)mb.max_bps * 100.0;
 
 	if (v < 0.0)
