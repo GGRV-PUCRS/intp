@@ -712,6 +712,8 @@ int intp_core_print_schema(struct intp_ctx *ctx, int fd)
 
 	fprintf(f, "\n  }\n}\n");
 
+	int rc = intp_output_flush(f) == 0 ? 0 : -errno;
+
 	fclose(f);
-	return 0;
+	return rc;
 }

@@ -84,7 +84,7 @@ static int tsv_emit(struct intp_plugin_ctx *ctx,
 		fprintf(g_out, m ? "\t%s" : "%s", b);
 	}
 	fprintf(g_out, "\n");
-	return 0;
+	return intp_output_flush(g_out);
 }
 
 static void tsv_close(struct intp_plugin_ctx *ctx)

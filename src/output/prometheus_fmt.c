@@ -102,7 +102,7 @@ static int prom_emit(struct intp_plugin_ctx *ctx,
 			break;
 		}
 	}
-	return 0;
+	return intp_output_flush(g_out);
 }
 
 static void prom_close(struct intp_plugin_ctx *ctx)

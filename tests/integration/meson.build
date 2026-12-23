@@ -281,6 +281,24 @@ test('cli/cpu-norm-schema-declares-basis',
      depends: intp_exe,
 )
 
+# When the output cannot be written, as on a full disk, intp says so and stops.
+# Up to 0.11.0 it lost the samples without a word.
+test('cli/full-disk',
+     find_program('sh'),
+     args: ['-c', '''
+        [ -c /dev/full ] || exit 77
+        for what in "-f jsonl" "-f tsv-legacy-v1" "-f prometheus" \
+                    --print-schema --list-backends; do
+                err=$(@0@ -i 20ms -d 5s $what 2>&1 >/dev/full)
+                [ $? -eq 1 ] && echo "$err" | grep -q "cannot write" && continue
+                echo "$what: $err"
+                exit 1
+        done
+     '''.format(meson.project_build_root() / 'src/cli/intp')],
+     suite: 'integration',
+     depends: intp_exe,
+)
+
 # What does not exist, or is not a number, is refused (exit 1 and 2). Up to
 # 0.10.2 intp measured the whole host instead, or took the 10 of "10G".
 test('cli/refuses-bad-targets-and-values',

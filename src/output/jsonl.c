@@ -109,7 +109,7 @@ static int jsonl_emit(struct intp_plugin_ctx *ctx,
 		first = false;
 	}
 	fprintf(f, "}}\n");
-	return 0;
+	return intp_output_flush(f);
 }
 
 static void jsonl_close(struct intp_plugin_ctx *ctx)

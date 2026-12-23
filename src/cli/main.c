@@ -387,7 +387,7 @@ static int run_list_backends(struct intp_ctx *ctx)
 	printf("\n# engine: %s  (lineage: stable = across-intp v2.1, ebpf = "
 	       "v3.3, both = shared)\n",
 	       intp_core_engine_name(intp_core_engine_get()));
-	return 0;
+	return intp_output_flush(stdout) == 0 ? 0 : -errno;
 }
 
 /* Run intp_probe_ebpf() and write a one-line human-readable status.
@@ -491,6 +491,11 @@ static void print_open_error(const struct intp_options *o, int rc)
 		fprintf(stderr, "intp: open failed: %s\n", intp_strerror(rc));
 }
 
+static void print_write_error(int err)
+{
+	fprintf(stderr, "intp: cannot write the output: %s\n", strerror(err));
+}
+
 #define MAX_NAMES 64
 
 /* A list that has n names takes at most MAX_NAMES. */
@@ -555,15 +560,12 @@ static int run_sampling(const struct intp_options *opts,
 		return 1;
 	}
 
-	if (list_backends) {
-		rc = run_list_backends(ctx);
+	if (list_backends || print_schema_only) {
+		rc = list_backends ? run_list_backends(ctx)
+				   : intp_print_schema(ctx, STDOUT_FILENO);
 		intp_close(ctx);
-		return rc ? 1 : 0;
-	}
-
-	if (print_schema_only) {
-		rc = intp_print_schema(ctx, STDOUT_FILENO);
-		intp_close(ctx);
+		if (rc)
+			print_write_error(-rc);
 		return rc ? 1 : 0;
 	}
 
@@ -651,8 +653,11 @@ static int run_sampling(const struct intp_options *opts,
 			exit_code = 1;
 			break;
 		}
-		if (sink->emit)
-			sink->emit(NULL, &s);
+		if (sink->emit && sink->emit(NULL, &s) != 0) {
+			print_write_error(errno);
+			exit_code = 1;
+			break;
+		}
 
 		if (duration_ms > 0) {
 			struct timespec now;

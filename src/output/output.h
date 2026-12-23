@@ -21,6 +21,10 @@ const struct intp_output_vtable *intp_output_find(const char *format_name);
 /* NULL-terminated list of the in-tree sinks, for help/usage text. */
 const struct intp_output_vtable *const *intp_output_list(void);
 
+/* How emit() ends: 0, or -1 with errno set when what was written to f did not
+ * reach the file, as on a full disk. */
+int intp_output_flush(FILE *f);
+
 /* The length in bytes of the UTF-8 character at s, or 0 when it is not one. */
 int intp_utf8_len(const char *s);
 
