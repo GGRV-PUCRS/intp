@@ -477,6 +477,11 @@ static void print_open_error(const struct intp_options *o, int rc)
 	else if (rc == -EACCES)
 		fprintf(stderr, "intp: /proc hides a target process from "
 				"this user\n");
+	else if (rc == -EREMOTE)
+		fprintf(stderr, "intp: /proc is that of another PID namespace, "
+				"where the same IDs are other processes: use "
+				"unshare(1) with --mount-proc, and nsenter(1) "
+				"with both -m and -p\n");
 	else if (rc == -ENOENT)
 		fprintf(stderr, "intp: no such cgroup: %s\n",
 			o->target.cgroup_path);

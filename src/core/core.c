@@ -245,6 +245,12 @@ static int open_target(const struct intp_options *opts,
 	if (extras && extras->portable_metrics && !opts->experimental)
 		return -EPERM;
 
+	/* What a target is made of are processes, which intp looks up there. */
+	if ((opts->target.kind != INTP_TARGET_SYSTEM ||
+	     (extras && extras->n_pids > 0)) &&
+	    procutil_is_foreign())
+		return -EREMOTE;
+
 	struct intp_ctx *ctx = calloc(1, sizeof(*ctx));
 
 	if (!ctx)

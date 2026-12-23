@@ -10,6 +10,7 @@
  *   - nic_speed_bps_override flows through netp_resolve_speed
  *   - a PID list is a "pid" target in the output, not "system" (intp)
  *   - a target that does not exist is refused (intp)
+ *   - so is one while /proc shows another PID namespace (intp)
  *   - a process named twice counts once (intp)
  *   - netp of a VM target is never the traffic of the host (intp)
  *   - a cgroup that is created again while intp opens (intp)
@@ -27,6 +28,7 @@
 #include <string.h>
 #include <unistd.h>
 
+#include "../../src/backends/common/procutil.h"
 #include "../../src/backends/netp/netp.h"
 #include "../../src/core/core.h"
 #include "intp_test.h"
@@ -214,6 +216,49 @@ static void test_missing_target(void)
 	expect_target(0, pids, 2, (long)getpid());
 }
 
+/* In the /proc of another PID namespace intp has another ID, or none when that
+ * is one below its own. */
+static void test_foreign_proc(void)
+{
+	char top[] = "/tmp/intp-proc-XXXXXX", proc[64], self[80];
+	char id[16];
+	pid_t me = getpid();
+	struct intp_options opts = {0};
+	struct intp_core_extras ex = {.pids = &me, .n_pids = 1};
+	struct intp_ctx *ctx = NULL;
+
+	INTP_EXPECT_NOT_NULL(mkdtemp(top));
+	snprintf(proc, sizeof(proc), "%s/proc", top);
+	snprintf(self, sizeof(self), "%s/self", proc);
+	INTP_EXPECT_EQ(mkdir(proc, 0755), 0);
+	procutil_set_root(top);
+	INTP_EXPECT(!procutil_is_foreign()); /* no /proc at all */
+
+	/* No link that readlink() can read, as in the /proc of a namespace
+	 * below, also when that shows only the processes (subset=pid). */
+	fclose(fopen(self, "w"));
+	INTP_EXPECT(procutil_is_foreign());
+	unlink(self);
+	snprintf(id, sizeof(id), "%d", (int)me);
+	INTP_EXPECT_EQ(symlink(id, self), 0);
+	INTP_EXPECT(!procutil_is_foreign());
+	unlink(self);
+	snprintf(id, sizeof(id), "%d", (int)me + 1);
+	INTP_EXPECT_EQ(symlink(id, self), 0);
+	INTP_EXPECT_EQ(open_target(INTP_TARGET_PID, me, NULL, NULL), -EREMOTE);
+	INTP_EXPECT_EQ(open_target(INTP_TARGET_CGROUP, 0, "/", NULL), -EREMOTE);
+	INTP_EXPECT_EQ(intp_core_open_ex(&opts, &ex, &ctx), -EREMOTE);
+	/* The whole host has no need for them. */
+	ex.n_pids = 0;
+	INTP_EXPECT_EQ(intp_core_open_ex(&opts, &ex, &ctx), 0);
+	intp_close(ctx);
+	procutil_set_root("");
+
+	unlink(self);
+	rmdir(proc);
+	INTP_EXPECT_EQ(rmdir(top), 0);
+}
+
 static pthread_barrier_t g_named;
 
 static void *thread_id(void *arg)
@@ -396,6 +441,7 @@ int main(void)
 	test_nic_speed_override();
 	test_pid_list_label();
 	test_missing_target();
+	test_foreign_proc();
 	test_process_counts_once();
 	test_vm_netp();
 	test_restart();

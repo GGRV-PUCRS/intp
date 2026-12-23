@@ -632,6 +632,18 @@ int procutil_read_net_softirqs(unsigned long *net_tx, unsigned long *net_rx)
 	return found == 2 ? 0 : -1;
 }
 
+int procutil_is_foreign(void)
+{
+	char buf[64], id[16] = "";
+	const char *self = procutil_path("/proc/self", buf, sizeof(buf));
+	struct stat sb;
+
+	/* A link that is there and leads nowhere: intp has no ID there. */
+	if (readlink(self, id, sizeof(id) - 1) < 0)
+		return lstat(self, &sb) == 0;
+	return atoi(id) != (int)getpid();
+}
+
 pid_t procutil_read_tgid(pid_t id)
 {
 	char path[64], buf[4096];

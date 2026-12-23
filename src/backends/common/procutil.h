@@ -101,6 +101,11 @@ int procutil_iface_name(const char *name, char out[IF_NAMESIZE]);
 /* Sum NET_TX and NET_RX softirq columns across all CPUs. */
 int procutil_read_net_softirqs(unsigned long *net_tx, unsigned long *net_rx);
 
+/* Whether /proc shows another PID namespace than that of intp, as after
+ * unshare --pid without --mount-proc. The kernel takes the IDs that are there
+ * for its own, which are those of other processes. */
+int procutil_is_foreign(void);
+
 /* The process (thread group) that `id` belongs to: /proc/<id> exists for
  * the ID of any thread. -1 when it is gone or cannot be read. */
 pid_t procutil_read_tgid(pid_t id);
