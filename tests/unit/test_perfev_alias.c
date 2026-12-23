@@ -2,25 +2,67 @@
 /*
  * test_perfev_alias.c — the events of the memory controllers: sysfs
  * event-alias resolution for the uncore IMC backend (ADR-0016), and the
- * events of AMD and ARM, on the fake trees in tests/fixtures/sysfs/.
+ * events of AMD and ARM, on the fake trees in tests/fixtures/sysfs/. A
+ * syscall() and an ioctl() of the test stand for the kernel that opens them.
  */
 
+#include <sys/ioctl.h>
+#include <sys/syscall.h>
+
+#include <linux/perf_event.h>
+
+#include <errno.h>
+#include <fcntl.h>
+#include <stdarg.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <unistd.h>
 
 #include "../../src/backends/common/perfev.h"
+#include "fake_files.h"
 #include "intp_test.h"
 
 static char g_dir[1024];
+static int opened[256]; /* events on each CPU */
+
+long syscall(long number, ...)
+{
+	va_list ap;
+
+	va_start(ap, number);
+	(void)va_arg(ap, const struct perf_event_attr *);
+	(void)va_arg(ap, pid_t);
+
+	int cpu = va_arg(ap, int);
+
+	va_end(ap);
+	if (number != __NR_perf_event_open) {
+		errno = ENOSYS;
+		return -1;
+	}
+	opened[cpu]++;
+	return open("/dev/null", O_RDONLY | O_CLOEXEC);
+}
+
+#ifdef __GLIBC__
+int ioctl(int fd, unsigned long request, ...)
+#else
+int ioctl(int fd, int request, ...)
+#endif
+{
+	(void)fd;
+	(void)request;
+	return 0;
+}
 
 static const char *pmu_of(const char *kind, const char *variant)
 {
-	const char *root = getenv("INTP_TEST_FIXTURE_DIR");
+	const char *fixtures = getenv("INTP_TEST_FIXTURE_DIR");
 
-	if (!root)
-		root = "tests/fixtures";
-	snprintf(g_dir, sizeof(g_dir), "%s/sysfs/%s/%s/%s_0", root, kind,
+	if (!fixtures)
+		fixtures = "tests/fixtures";
+	snprintf(g_dir, sizeof(g_dir), "%s/sysfs/%s/%s/%s_0", fixtures, kind,
 		 variant, kind);
 	return g_dir;
 }
@@ -179,11 +221,47 @@ static void test_other_vendors(void)
 	INTP_EXPECT_EQ(perfev_arm_cmn_event(pmu_of("arm_cmn", "hns"), ev), -1);
 }
 
+/* On each CPU that the PMU names, or not at all: without one of them the
+ * bandwidth would be too low. */
+static void test_every_socket(void)
+{
+	static const char mask[] =
+		"/sys/bus/event_source/devices/amd_df/cpumask";
+	int *fds = NULL;
+
+	if (begin_fake_files() != 0)
+		return;
+	put("/sys/bus/event_source/devices/amd_df/type", "10\n");
+	put(mask, "0,64\n");
+
+	int n = perfev_open_amd_df(&fds);
+
+	INTP_EXPECT_EQ(n, 2 * PERFEV_AMD_DF_EVENTS);
+	INTP_EXPECT_EQ(opened[0], PERFEV_AMD_DF_EVENTS);
+	INTP_EXPECT_EQ(opened[64], PERFEV_AMD_DF_EVENTS);
+	for (int i = 0; i < n; i++)
+		close(fds[i]);
+	free(fds);
+
+	put(mask, "0-64\n"); /* more than there is room for */
+	INTP_EXPECT_EQ(perfev_open_amd_df(&fds), -1);
+	INTP_EXPECT_EQ(errno, E2BIG);
+	put(mask, "\n");
+	INTP_EXPECT_EQ(perfev_open_amd_df(&fds), -1);
+	INTP_EXPECT_EQ(errno, EINVAL);
+	take(mask);
+	INTP_EXPECT_EQ(perfev_open_amd_df(&fds), -1);
+	INTP_EXPECT_EQ(errno, ENOENT);
+	INTP_EXPECT_EQ(opened[0], PERFEV_AMD_DF_EVENTS);
+	end_fake_files();
+}
+
 int main(void)
 {
 	INTP_TEST_BEGIN("backends/perfev-alias");
 	test_alias_parser();
 	test_imc_events();
 	test_other_vendors();
+	test_every_socket();
 	return INTP_TEST_END();
 }

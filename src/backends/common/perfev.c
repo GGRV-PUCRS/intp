@@ -399,7 +399,8 @@ static bool cpus_changed(const struct perfev_set *s)
 		const struct perfev_counter *c = &s->v[i];
 
 		if (c->fd >= 0 &&
-		    c->stood > 0.002 + 0.002 * passed(c->base_at, c->now_at))
+		    (c->now.value < c->base.value || /* it was set to 0 */
+		     c->stood > 0.002 + 0.002 * passed(c->base_at, c->now_at)))
 			return true;
 	}
 	return false;
@@ -923,45 +924,21 @@ static int pmu_type(const char *pmu_dir)
 	return t;
 }
 
-/* CPUs listed in <pmu>/cpumask: one per socket or die for uncore PMUs. Falls
- * back to CPU 0 when the file is missing. */
+/* The CPUs in <pmu>/cpumask, one per socket or die for uncore PMUs. Returns how
+ * many there are, or -1 with errno. */
 static int pmu_cpus(const char *pmu_dir, int *cpus, int max)
 {
 	char path[sizeof(PMU_DIR) + 272]; /* + a 255-byte name + "/cpumask" */
-	char buf[1024];
+	char list[1024];
 
 	snprintf(path, sizeof(path), PMU_DIR "/%s/cpumask", pmu_dir);
+	if (procutil_read_file(path, list, sizeof(list)) < 0)
+		return -1;
 
-	FILE *f = procutil_open(path);
-	int n = 0;
+	int n = perfev_parse_cpulist(list, cpus, max);
 
-	if (f) {
-		if (fgets(buf, sizeof(buf), f)) {
-			const char *p = buf;
-
-			while (*p && n < max) {
-				char *end;
-				long a = strtol(p, &end, 10);
-
-				if (end == p)
-					break;
-
-				long b = a;
-
-				if (*end == '-')
-					b = strtol(end + 1, &end, 10);
-				for (long c = a; c <= b && n < max; c++)
-					cpus[n++] = (int)c;
-				p = end;
-				if (*p == ',')
-					p++;
-			}
-		}
-		fclose(f);
-	}
-	if (n == 0)
-		cpus[n++] = 0;
-	return n;
+	errno = n > max ? E2BIG : EINVAL;
+	return n > 0 && n <= max ? n : -1;
 }
 
 /* The counters of the memory controllers, all of them or none: without one the
@@ -1012,6 +989,10 @@ static void uncore_open(struct uncore_fds *l, const char *name,
 {
 	int cpus[64];
 	int n_cpus = pmu_cpus(name, cpus, 64);
+
+	if (n_cpus < 0)
+		uncore_add(l, -1);
+
 	int t = pmu_type(name);
 
 	for (int i = 0; l->err == 0 && i < n * n_cpus; i++)

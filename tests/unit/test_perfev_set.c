@@ -706,6 +706,11 @@ static void test_cpus_changed(void)
 		INTP_EXPECT(!perfev_set_outdated(&s));
 		s.v[1].stood = 0.05;
 		INTP_EXPECT(perfev_set_outdated(&s) == (whole != 0));
+		s.v[1].stood = 0;
+
+		/* The memory counters of AMD can start over. */
+		s.v[1].base.value = 7;
+		INTP_EXPECT(perfev_set_outdated(&s) == (whole != 0));
 		perfev_set_free(&s);
 	}
 
