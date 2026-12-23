@@ -202,14 +202,14 @@ static int proc_stat_steal(unsigned long long *steal, unsigned long long *total)
  *   - known TID:  delta = cur - prev, clamped at 0 per TID (TID reuse);
  *   - new TID:    delta = cur when the thread was born since the last scan:
  *                 its whole counter belongs to the interval. One that is
- *                 older joined the target, or was behind the cap, and only
- *                 gets a baseline (born_since());
+ *                 older joined the target and only gets a baseline
+ *                 (born_since());
  *   - exited TID: drops out of the map; its last partial interval is lost.
  *
  * Per-TID baselines replace the old delta over a SUM of counters, where one
  * exiting task made the sum drop and the whole interval read 0. */
 
-#define PORTABLE_MAX_TIDS 16384u /* cap per scan; DEGRADED "tid_cap" past it */
+#define PORTABLE_MAX_TIDS 16384u /* cap per scan; no value from there on */
 #define TIDMAP_SLOTS	  32768u /* power of two, >= 2 x PORTABLE_MAX_TIDS */
 
 struct tid_ent {
@@ -223,7 +223,6 @@ struct tidacc {
 	struct tid_ent *prev; /* last interval's baselines */
 	struct tid_ent *cur;  /* scratch, swapped with prev after each scan */
 	int valid;
-	int capped;	       /* last collection hit PORTABLE_MAX_TIDS */
 	unsigned long long at; /* of the last scan, in ticks since boot */
 };
 
@@ -315,7 +314,7 @@ static unsigned long long ticks_since_boot(void)
 }
 
 /* Whether a thread is not older than `at`: field 22 of its stat. One that a
- * scan did not have can be: it was behind the cap, or it moved in. */
+ * scan did not have can be: it moved in. */
 static int born_since(pid_t tid, unsigned long long at)
 {
 	char path[80], buf[1024];
@@ -334,20 +333,36 @@ static int born_since(pid_t tid, unsigned long long at)
 }
 
 /* Read every target TID into a->cur and, when `delta` is non-NULL, sum the
- * per-TID deltas against a->prev. Returns -1 when no TID was readable, or
- * when one that is there was not: left out of the baselines, it would count
- * in the next scan as a thread that was born since this one. */
+ * per-TID deltas against a->prev. Returns -1 when no TID was readable, when
+ * there are too many for one scan (E2BIG), or when one that is there was not
+ * readable: left out of the baselines, it would count in the next scan as a
+ * thread that was born since this one. INTP_CORE_REBASED when there was
+ * nothing to compare with, see tidacc_init(). */
 static int tidacc_scan(struct tidacc *a, tid_reader_fn rd,
 		       unsigned long long *delta)
 {
 	unsigned long long now = ticks_since_boot();
-	int n = collect_target_tids(tid_buf, (int)PORTABLE_MAX_TIDS,
-				    &a->capped);
+	int capped;
+	int n = collect_target_tids(tid_buf, (int)PORTABLE_MAX_TIDS, &capped);
 
 	if (n == 0)
 		errno = ESRCH;
 	if (n <= 0)
 		return -1;
+	/* The sum over a part of them is too low. */
+	if (capped) {
+		static bool told;
+
+		if (!told)
+			fprintf(stderr,
+				"intp: schedlat and psp from /proc have no "
+				"value while the target has %u threads or "
+				"more\n",
+				PORTABLE_MAX_TIDS);
+		told = true;
+		errno = E2BIG;
+		return -1;
+	}
 	memset(a->cur, 0, TIDMAP_SLOTS * sizeof(struct tid_ent));
 
 	unsigned long long sum = 0;
@@ -380,13 +395,14 @@ static int tidacc_scan(struct tidacc *a, tid_reader_fn rd,
 	}
 
 	struct tid_ent *tmp = a->prev;
+	bool first = a->at == 0;
 
 	a->prev = a->cur;
 	a->cur = tmp;
 	a->at = now;
 	if (delta)
 		*delta = sum;
-	return 0;
+	return delta && first ? INTP_CORE_REBASED : 0;
 }
 
 static void tidacc_free(struct tidacc *a)
@@ -396,13 +412,15 @@ static void tidacc_free(struct tidacc *a)
 	memset(a, 0, sizeof(*a));
 }
 
-/* Allocate the maps and seed the baselines with the TIDs present at init. */
+/* Allocate the maps and seed the baselines with the TIDs present at init. When
+ * they are too many, the first scan that can read them all does it. */
 static int tidacc_init(struct tidacc *a, tid_reader_fn rd)
 {
 	tidacc_free(a);
 	a->prev = calloc(TIDMAP_SLOTS, sizeof(struct tid_ent));
 	a->cur = calloc(TIDMAP_SLOTS, sizeof(struct tid_ent));
-	if (!a->prev || !a->cur || tidacc_scan(a, rd, NULL) != 0) {
+	if (!a->prev || !a->cur ||
+	    (tidacc_scan(a, rd, NULL) != 0 && errno != E2BIG)) {
 		tidacc_free(a);
 		return -1;
 	}
@@ -754,9 +772,10 @@ static int schedlat_pid_read(struct intp_core_sample *out, double iv)
 		return -1;
 
 	unsigned long long d = 0;
+	int rc = tidacc_scan(&schedstat_acc, read_tid_runqdelay, &d);
 
-	if (tidacc_scan(&schedstat_acc, read_tid_runqdelay, &d) != 0)
-		return -1;
+	if (rc != 0)
+		return rc;
 	if (intp_core_cpus(&schedstat_cpus, false) != 0)
 		return INTP_CORE_REBASED;
 
@@ -764,9 +783,9 @@ static int schedlat_pid_read(struct intp_core_sample *out, double iv)
 
 	out->value = (avail_ns > 0.0) ? clamp_pct((double)d / avail_ns * 100.0)
 				      : 0.0;
-	out->status = schedstat_acc.capped ? INTP_CORE_DEGRADED : INTP_CORE_OK;
+	out->status = INTP_CORE_OK;
 	out->backend_id = "schedstat_pid";
-	out->note = schedstat_acc.capped ? "tid_cap" : NULL;
+	out->note = NULL;
 	return 0;
 }
 static void schedlat_pid_cleanup(void)
@@ -1281,13 +1300,14 @@ static int psp_read(struct intp_core_sample *out, double iv)
 		return -1;
 
 	unsigned long long d = 0;
+	int rc = tidacc_scan(&psp_acc, read_tid_nonvol, &d);
 
-	if (tidacc_scan(&psp_acc, read_tid_nonvol, &d) != 0)
-		return -1;
+	if (rc != 0)
+		return rc;
 	out->value = (iv > 0.0) ? (double)d / iv : 0.0; /* preemptions / s */
-	out->status = psp_acc.capped ? INTP_CORE_DEGRADED : INTP_CORE_OK;
+	out->status = INTP_CORE_OK;
 	out->backend_id = "nonvol_ctxt_pid";
-	out->note = psp_acc.capped ? "tid_cap" : NULL;
+	out->note = NULL;
 	return 0;
 }
 static void psp_cleanup(void)

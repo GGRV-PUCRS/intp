@@ -1005,6 +1005,19 @@ static void put_wait(int tid, long long wait_ns)
 	put(p, "5 %lld 1\n", wait_ns);
 }
 
+/* The thread 400, and others that have ended, n in all. */
+static void put_threads(int n)
+{
+	put("/sys/fs/cgroup/x/cgroup.threads", "400\n");
+
+	FILE *f = fopen(in_root("/sys/fs/cgroup/x/cgroup.threads"), "a");
+
+	for (int i = 1; f && i < n; i++)
+		fprintf(f, "%d\n", PID_A - i);
+	if (f)
+		fclose(f);
+}
+
 /* When it began, in ticks since boot. */
 static void put_start(int tid, const char *ticks)
 {
@@ -1112,6 +1125,27 @@ static void test_threads(void)
 	put_wait(400, 9000000000000);
 	INTP_EXPECT(isnan(read_portable(i)));
 	put("/sys/fs/cgroup/x/cgroup.threads", "400\n");
+	INTP_EXPECT(read_portable(i) == 100);
+
+	/* More threads than one scan takes: the wait of a part of them is too
+	 * low. */
+	put_wait(400, 18000000000000);
+	put_threads(16384);
+	INTP_EXPECT(isnan(read_portable(i)));
+	put_threads(1);
+	INTP_EXPECT(read_portable(i) == 100);
+	intp_portable_cleanup();
+
+	/* So many when it starts: the first scan that has all of them is what
+	 * the next one is compared with. */
+	put_threads(16384);
+	INTP_EXPECT_EQ(intp_portable_select_and_init(), 0);
+	i = portable("schedlat", "schedstat_pid");
+	INTP_EXPECT(isnan(read_portable(i)));
+	put_threads(1);
+	INTP_EXPECT(isnan(read_portable(i)));
+	INTP_EXPECT(read_portable(i) == 0);
+	put_wait(400, 27000000000000);
 	INTP_EXPECT(read_portable(i) == 100);
 	intp_portable_cleanup();
 	target.cgroup_path = NULL;
