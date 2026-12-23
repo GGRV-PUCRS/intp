@@ -23,10 +23,9 @@
 # One orig tarball serves every series.
 #
 # jammy (22.04) variant: jammy ships libbpf 0.5 (Build-Depends needs
-# >= 0.8) and no standalone bpftool, and Launchpad resolves only the
-# first alternative of a Build-Depends entry. The jammy copy drops
-# clang, bpftool, libbpf-dev and linux-bpf-dev and empties EBPF_ARCHES in
-# debian/rules: the pure-C engine only, same output schema (ADR-0003).
+# >= 0.8) and no standalone bpftool. The jammy copy drops clang, bpftool,
+# libbpf-dev and linux-bpf-dev and empties EBPF_ARCHES in debian/rules:
+# the pure-C engine only, same output schema (ADR-0003).
 #
 # noble (24.04) variant: noble has no real bpftool package. The name is
 # only a virtual package provided by linux-tools-common and
@@ -212,9 +211,15 @@ echo
 echo "==> artifacts:"
 ls -la "$ORIG" "${BUILT[@]}"
 echo
-echo "==> next: lintian -EvIL +pedantic <changes>; then"
+echo "==> next:"
 case "$SERIES_LIST" in
-none) echo "    dput mentors ${BUILT[*]}" ;;
-*) echo "    dput ppa:norohim/intp-staging ${BUILT[*]}" ;;
+none)
+	echo "    lintian --profile debian -EvIL +pedantic ${BUILT[*]}"
+	echo "    dput mentors ${BUILT[*]}"
+	;;
+*)
+	echo "    lintian -EvIL +pedantic ${BUILT[*]}"
+	echo "    dput ppa:norohim/intp-staging ${BUILT[*]}"
+	;;
 esac
 [ "$SIGNED" = 1 ] || echo "==> NOTE: built UNSIGNED (test mode); rerun with --signed for upload"
