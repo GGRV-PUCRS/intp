@@ -871,7 +871,9 @@ static bool stat_field(pid_t tid, int field, unsigned long long *v)
 {
 	char path[64], buf[1024];
 
-	snprintf(path, sizeof(path), "/proc/%d/stat", (int)tid);
+	/* Not /proc/<tid>/stat, which adds up all the threads of the process. */
+	snprintf(path, sizeof(path), "/proc/%d/task/%d/stat", (int)tid,
+		 (int)tid);
 
 	const char *p = procutil_read_file(path, buf, sizeof(buf)) > 0
 				? strrchr(buf, ')')

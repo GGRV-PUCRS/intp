@@ -573,12 +573,13 @@ static void test_llcocc_group(void)
 	take_resctrl();
 }
 
-/* The state and the flags of a thread, in its stat. */
+/* The state and the flags of a thread, in its own stat: for /proc/<tid>/stat
+ * the kernel adds up all the threads of the process. */
 static void put_state(int tid, char state, unsigned int flags)
 {
 	char p[64];
 
-	snprintf(p, sizeof(p), "/proc/%d/stat", tid);
+	snprintf(p, sizeof(p), "/proc/%d/task/%d/stat", tid, tid);
 	put(p, "%d (x) y) %c 1 1 1 0 -1 %u 0 0 0 0 0 0 0 0 20 0 1 0 5 0 0 0\n",
 	    tid, state, flags);
 }
@@ -1078,7 +1079,7 @@ static void put_thread(int pid, int tid, unsigned long long start)
 	put(p, "%s", "");
 	snprintf(p, sizeof(p), "/proc/%d/status", tid);
 	put(p, "Name:\tx) y\nTgid:\t%d\n", pid);
-	snprintf(p, sizeof(p), "/proc/%d/stat", tid);
+	snprintf(p, sizeof(p), "/proc/%d/task/%d/stat", tid, tid);
 	put(p, "%d (x) y) S 1 1 1 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 %llu 0 0 0\n",
 	    tid, start);
 }
@@ -1306,8 +1307,8 @@ static void end_thread(int pid, int tid)
 
 	snprintf(p, sizeof(p), "/proc/%d/task/%d", pid, tid);
 	remove_tree(in_root(p));
-	snprintf(p, sizeof(p), "/proc/%d/stat", tid);
-	take(p);
+	snprintf(p, sizeof(p), "/proc/%d/task/%d", tid, tid);
+	remove_tree(in_root(p));
 	snprintf(p, sizeof(p), "/proc/%d/status", tid);
 	take(p);
 }
