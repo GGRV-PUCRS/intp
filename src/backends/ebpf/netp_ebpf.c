@@ -15,8 +15,8 @@
  *	to the target cgroup, so agg_global.netp_* equals the target's
  *	bytes (the membw_est fidelity fix dropped the per-cgroup HASH
  *	update). Preserved as-is.
- *   VM target	   : host tap iface /sys/class/net/<tap>/statistics
- *	(cgroup_skb cannot see guest traffic).
+ *   VM target	   : host tap iface in /proc/net/dev (cgroup_skb cannot
+ *	see guest traffic).
  *   system-wide   : device-level bytes from net_dev_xmit /
  *	netif_receive_skb ('lo' excluded), v3.2 parity.
  *
@@ -86,7 +86,7 @@ static int netp_ebpf_init(void)
 	}
 
 	/* Each mode needs its program group attached (VM sources netp
-	 * from sysfs, no BPF program of its own). */
+	 * from procfs, no BPF program of its own). */
 	int bit = (ne.mode == NETP_EBPF_CG)    ? INTP_EBPF_NETP_CG
 		  : (ne.mode == NETP_EBPF_SYS) ? INTP_EBPF_NETP_DEV
 					       : 0;
@@ -107,7 +107,7 @@ static int netp_ebpf_init(void)
 
 	if (ne.mode == NETP_EBPF_VM) {
 		/* The base; there is nothing to compare it with yet. */
-		netp_sysfs_share(ne.tap, &ne.tap_prev, ne.nic_speed_bps);
+		netp_tap_share(ne.tap, &ne.tap_prev, ne.nic_speed_bps);
 		if (ne.tap_prev.n == 0)
 			fprintf(stderr,
 				"warn: cannot read tap iface '%s' statistics "
@@ -134,7 +134,7 @@ static int netp_ebpf_read(struct intp_core_sample *out, double interval_sec)
 
 	switch (ne.mode) {
 	case NETP_EBPF_VM:
-		v = netp_sysfs_share(ne.tap, &ne.tap_prev, ne.nic_speed_bps);
+		v = netp_tap_share(ne.tap, &ne.tap_prev, ne.nic_speed_bps);
 		if (v < 0)
 			return -1;
 		note = "vm_tap";

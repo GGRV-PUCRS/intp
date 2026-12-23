@@ -345,6 +345,57 @@ static void test_nets_packets(void)
 	b->cleanup();
 }
 
+/* ---- netp of a VM ------------------------------------------------------- */
+
+/* The interface intp-tap has one count in our network namespace, and another
+ * one in the /sys of the namespace that intp was started from. */
+static void put_tap(int here, int there)
+{
+	put("/proc/net/dev",
+	    "h1\nh2\n  eth0: 99999 1 0 0 0 0 0 0 0 1 0 0 0 0 0 0\n"
+	    "intp-tap: %d 1 0 0 0 0 0 0 0 1 0 0 0 0 0 0\n",
+	    here);
+	put("/sys/class/net/intp-tap/ifindex", "7\n");
+	put("/sys/class/net/intp-tap/statistics/rx_bytes", "%d\n", there);
+	put("/sys/class/net/intp-tap/statistics/tx_bytes", "0\n");
+}
+
+static void test_netp_tap(void)
+{
+	const struct intp_core_backend *b = backend("netp", "tap");
+	double t[4], v;
+
+	target.tap_iface = "intp-tap";
+	target.nic_speed_bps_override = 1000000000;
+	intp_core_target_set(&target);
+	INTP_EXPECT_EQ(backend("netp", "sysfs")->probe(), -1);
+	INTP_EXPECT_EQ(backend("netp", "procfs")->probe(), -1);
+
+	put_tap(1000, 5000);
+	INTP_EXPECT_EQ(b->probe(), 0);
+	t[0] = intp_core_now();
+	INTP_EXPECT_EQ(b->init(), 0);
+	t[1] = intp_core_now();
+	put_tap(1100, 900000);
+	t[2] = intp_core_now();
+	v = sample(b, 1);
+	t[3] = intp_core_now();
+
+	/* 100 bytes in this time, as a percentage of 1e9 a second. */
+	INTP_EXPECT(v >= 100 / 1e7 / (t[3] - t[0]) * 0.999 &&
+		    v <= 100 / 1e7 / (t[2] - t[1]) * 1.001);
+
+	/* It goes away, and only the other one is left. */
+	put("/proc/net/dev", "h1\nh2\n");
+	EXPECT_SAMPLE(b, 1, UNREAD);
+	INTP_EXPECT_EQ(b->probe(), -1);
+	b->cleanup();
+	INTP_EXPECT_EQ(b->init(), -1);
+	target.tap_iface = NULL;
+	target.nic_speed_bps_override = 0;
+	intp_core_target_set(&target);
+}
+
 /* ---- blk ---------------------------------------------------------------- */
 
 /* Of each disk "<name> <ms busy> [<requests done> [<waiting>]]", as many reads
@@ -983,6 +1034,7 @@ int main(void)
 	test_cpu_pid();
 	test_nets_softirq();
 	test_nets_packets();
+	test_netp_tap();
 	test_blk_disks();
 	test_blk_one("diskstats");
 	test_blk_one("sysfs");

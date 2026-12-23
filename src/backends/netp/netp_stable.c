@@ -8,7 +8,7 @@
  * from the per-metric accessor singleton to the ADR-0001 linker
  * section.
  *
- *   tap		/sys/class/net/<tap>/statistics (VM netp via
+ *   tap		/proc/net/dev of the host tap (VM netp via
  *			--target-vm)
  *   cgroup		per-container netns /proc/<pid>/net/dev (host NIC
  *			normalized)
@@ -246,7 +246,7 @@ static int sysfs_iface(const char *name, struct netp_ifaces *l)
 		snprintf(p, sizeof(p), "/sys/class/net/%.31s/%s", name,
 			 file[i]);
 
-		FILE *f = fopen(p, "r");
+		FILE *f = procutil_open(p);
 
 		if (!f)
 			return -1;
@@ -271,7 +271,7 @@ static int sysfs_ifaces(const char *only, struct netp_ifaces *l)
 	if (only && only[0])
 		return sysfs_iface(only, l) != 0 && out_of_resources() ? -1 : 0;
 
-	DIR *d = opendir("/sys/class/net/");
+	DIR *d = procutil_opendir("/sys/class/net/");
 
 	if (!d)
 		return -1;
@@ -292,19 +292,9 @@ static int sysfs_ifaces(const char *only, struct netp_ifaces *l)
 	return rc;
 }
 
-double netp_sysfs_share(const char *name, struct netp_ifaces *prev,
-			long speed_bps)
-{
-	struct netp_ifaces cur = {0};
-
-	if (sysfs_ifaces(name, &cur) != 0)
-		return -1;
-	return host_link_share(prev, &cur, speed_bps);
-}
-
 static int sysfs_probe(void)
 {
-	DIR *d = vm_target() ? NULL : opendir("/sys/class/net/");
+	DIR *d = vm_target() ? NULL : procutil_opendir("/sys/class/net/");
 
 	if (!d)
 		return -1;
@@ -335,8 +325,12 @@ static int sysfs_read(struct intp_core_sample *out, double interval_sec)
 	if (!sf.valid || interval_sec <= 0)
 		return -1;
 
-	double v =
-		netp_sysfs_share(sf.iface_override, &sf.prev, sf.nic_speed_bps);
+	struct netp_ifaces cur = {0};
+
+	if (sysfs_ifaces(sf.iface_override, &cur) != 0)
+		return -1;
+
+	double v = host_link_share(&sf.prev, &cur, sf.nic_speed_bps);
 
 	if (v < 0)
 		return -1;
@@ -380,7 +374,7 @@ static int procfs_ifaces(const char *only, struct netp_ifaces *l)
 
 static int procfs_probe(void)
 {
-	FILE *f = vm_target() ? NULL : fopen("/proc/net/dev", "r");
+	FILE *f = vm_target() ? NULL : procutil_open("/proc/net/dev");
 
 	if (!f)
 		return -1;
@@ -585,8 +579,8 @@ static int cgroup_read(struct intp_core_sample *out, double interval_sec)
 /* ---- tap backend (VM netp via host-side tap/vnet iface) ----------------- *
  *
  * A VM's traffic crosses a host tap/vnet iface rather than a cgroup or netns
- * the host can introspect, so per-VM netp is read from
- * /sys/class/net/<tap>/statistics for the tap named by --target-vm/--tap-iface.
+ * the host can introspect, so per-VM netp is read from the line of
+ * /proc/net/dev of the tap named by --target-vm/--tap-iface.
  * Bytes are normalized by the HOST physical NIC speed -- "this VM's share of
  * the physical link", the interference-relevant quantity, matching the cgroup
  * backend's semantics. The tap must be passed explicitly (the bench harness
@@ -601,24 +595,27 @@ static struct {
 	struct netp_ifaces prev;
 } tp;
 
+double netp_tap_share(const char *tap, struct netp_ifaces *prev, long speed_bps)
+{
+	struct netp_ifaces cur = {0};
+
+	if (procfs_ifaces(tap, &cur) != 0)
+		return -1;
+	return host_link_share(prev, &cur, speed_bps);
+}
+
 static int tap_probe(void)
 {
 	const struct intp_core_target *t = intp_core_target_get();
+	struct netp_ifaces l = {0};
 
-	if (!t || !t->tap_iface || !t->tap_iface[0])
+	if (!vm_target() || procfs_ifaces(t->tap_iface, &l) != 0)
 		return -1; /* VM mode only */
 
-	char p[256];
+	int n = l.n;
 
-	snprintf(p, sizeof(p), "/sys/class/net/%.63s/statistics/tx_bytes",
-		 t->tap_iface);
-
-	FILE *f = fopen(p, "r");
-
-	if (!f)
-		return -1;
-	fclose(f);
-	return 0;
+	netp_ifaces_free(&l);
+	return n > 0 ? 0 : -1;
 }
 
 static int tap_init(void)
@@ -632,7 +629,7 @@ static int tap_init(void)
 	 * tap. */
 	tp.nic_speed_bps = netp_resolve_speed(host_iface(t), &tp.assumed_speed);
 	netp_ifaces_free(&tp.prev);
-	if (sysfs_ifaces(tp.tap, &tp.prev) != 0 || tp.prev.n == 0)
+	if (procfs_ifaces(tp.tap, &tp.prev) != 0 || tp.prev.n == 0)
 		return -1;
 	tp.valid = 1;
 	return 0;
@@ -643,7 +640,7 @@ static int tap_read(struct intp_core_sample *out, double interval_sec)
 	if (!tp.valid || interval_sec <= 0)
 		return -1;
 
-	double v = netp_sysfs_share(tp.tap, &tp.prev, tp.nic_speed_bps);
+	double v = netp_tap_share(tp.tap, &tp.prev, tp.nic_speed_bps);
 
 	if (v < 0)
 		return -1;
@@ -664,9 +661,8 @@ static void tap_cleanup(void)
 static const struct intp_core_backend netp_tap_backend = {
 	.metric = "netp",
 	.id = "tap",
-	.description =
-		"VM netp via host tap/vnet /sys/class/net/<tap>/statistics "
-		"(host NIC-speed normalized)",
+	.description = "VM netp via the host tap/vnet in /proc/net/dev (host "
+		       "NIC-speed normalized)",
 	.model = "link_share_bytes",
 	.scope = "vm",
 	.requires = "requires a VM target with a readable host tap iface",

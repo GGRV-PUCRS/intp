@@ -168,12 +168,14 @@ int procutil_read_netdev_at(const char *path, struct netdev_entry *entries,
 		*colon = ' ';
 
 		char iface[32];
-		unsigned long rx_b, rx_p, rx_e, rx_d, rx_f, rx_fr, rx_c, rx_m;
-		unsigned long tx_b, tx_p, tx_e, tx_d, tx_f, tx_co, tx_ca,
+		unsigned long long rx_b, rx_p, rx_e, rx_d, rx_f, rx_fr, rx_c,
+			rx_m;
+		unsigned long long tx_b, tx_p, tx_e, tx_d, tx_f, tx_co, tx_ca,
 			tx_co2;
 		int matched = sscanf(line,
-				     "%31s %lu %lu %lu %lu %lu %lu %lu %lu "
-				     "%lu %lu %lu %lu %lu %lu %lu %lu",
+				     "%31s %llu %llu %llu %llu %llu %llu %llu "
+				     "%llu %llu %llu %llu %llu %llu %llu %llu "
+				     "%llu",
 				     iface, &rx_b, &rx_p, &rx_e, &rx_d, &rx_f,
 				     &rx_fr, &rx_c, &rx_m, &tx_b, &tx_p, &tx_e,
 				     &tx_d, &tx_f, &tx_co, &tx_ca, &tx_co2);

@@ -56,8 +56,8 @@ int procutil_read_diskstats(struct diskstats_entry *entries, size_t max);
 
 struct netdev_entry {
 	char iface[32];
-	unsigned long rx_bytes, tx_bytes;
-	unsigned long rx_packets, tx_packets;
+	unsigned long long rx_bytes, tx_bytes;
+	unsigned long long rx_packets, tx_packets;
 };
 
 int procutil_read_netdev(struct netdev_entry *entries, size_t max);

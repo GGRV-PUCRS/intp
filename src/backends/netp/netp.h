@@ -49,10 +49,11 @@ long long netp_ifaces_advance(struct netp_ifaces *prev,
 double netp_link_share(struct netp_ifaces *prev, struct netp_ifaces *cur,
 		       long speed_bps);
 
-/* Read the interface `name` of the host, or every one but lo when it is
- * empty, from /sys/class/net, and return the same share. When there is none
- * it is -1 and prev is empty. */
-double netp_sysfs_share(const char *name, struct netp_ifaces *prev,
-			long speed_bps);
+/* Read the interface of a VM and return the same share. It comes from
+ * /proc/net/dev, which is that of the network namespace of intp: nsenter -n
+ * leaves the old one in /sys, where another interface may have the same
+ * name. When there is none it is -1 and prev is empty. */
+double netp_tap_share(const char *tap, struct netp_ifaces *prev,
+		      long speed_bps);
 
 #endif /* INTP_BACKEND_NETP_H */
