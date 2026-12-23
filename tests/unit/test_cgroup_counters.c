@@ -22,6 +22,7 @@
 
 #include "../../src/core/core.h"
 #include "../../src/plugins/portable-metrics/portable.h"
+#include "fake_files.h"
 #include "intp_test.h"
 
 static const char *const files[] = {
@@ -248,18 +249,16 @@ struct metric {
 	double full; /* counts per second that read 100 % */
 	int core;    /* index in the context, or -1 */
 	int portable;
+	bool other_share; /* its next sample has two values for 100 % */
 };
 
 static struct metric metrics[] = {
-	{"blk", 5e6, -1, -1},	   {"cpu", 0, -1, -1},
-	{"schedlat", 1e6, -1, -1}, {"psi_mem", 1e6, -1, -1},
-	{"psi_io", 1e6, -1, -1},   {"schedthr", 1e6, -1, -1},
+	{"blk", 5e6, -1, -1, false},	  {"cpu", 0, -1, -1, false},
+	{"schedlat", 1e6, -1, -1, false}, {"psi_mem", 1e6, -1, -1, false},
+	{"psi_io", 1e6, -1, -1, false},	  {"schedthr", 1e6, -1, -1, false},
 };
 
 #define N_METRICS (sizeof(metrics) / sizeof(metrics[0]))
-
-static struct intp_ctx ctx;
-static struct intp_core_target target;
 
 static void open_metrics(void)
 {
@@ -273,9 +272,7 @@ static void open_metrics(void)
 	INTP_EXPECT_EQ(intp_core_init_backends(&ctx), 0);
 	INTP_EXPECT_EQ(intp_portable_select_and_init(), 0);
 
-	long cpus = sysconf(_SC_NPROCESSORS_ONLN);
-
-	metrics[1].full = 1e6 * (double)cpus;
+	metrics[1].full = 1e6 * procutil_online_cpus();
 	for (size_t m = 0; m < N_METRICS; m++) {
 		const char *id = NULL;
 
@@ -332,7 +329,8 @@ static void read_none(const char *why, int new_base)
 	}
 }
 
-/* Every metric shows `counts` over the time since its baseline. */
+/* Every metric shows `counts` over the time since its baseline, except one that
+ * is now the share of something else. */
 static void read_all(const char *why, unsigned long long counts)
 {
 	for (size_t m = 0; m < N_METRICS; m++) {
@@ -343,12 +341,21 @@ static void read_all(const char *why, unsigned long long counts)
 		double lo = all / (to - base[m].from);
 		double hi = all / (from - base[m].to);
 
-		if (isnan(v) || v < lo * 0.999 || v > hi * 1.001)
+		if (metrics[m].other_share
+			    ? !isnan(v)
+			    : isnan(v) || v < lo * 0.999 || v > hi * 1.001)
 			INTP_FAIL_("%s: %s reads %g, not %g to %g", why,
 				   metrics[m].name, v, lo, hi);
+		metrics[m].other_share = false;
 		base[m].from = from;
 		base[m].to = to;
 	}
+}
+
+static void share_of(double cpus)
+{
+	metrics[1].other_share = metrics[1].full != 1e6 * cpus;
+	metrics[1].full = 1e6 * cpus;
 }
 
 /* cpu is a share of `cpus` from now on, as --cpu-norm=cgroup makes it. 0
@@ -371,7 +378,16 @@ static void limit_cpu(double cpus)
 	fclose(f);
 	target.cpu_norm_cgroup = 1;
 	intp_core_target_set(&target);
-	metrics[1].full = 1e6 * cpus;
+	share_of(cpus);
+}
+
+/* The CPUs that are online from now on. NULL: those of this machine. */
+static void put_online(const char *list)
+{
+	if (list)
+		put("/sys/devices/system/cpu/online", "%s\n", list);
+	procutil_set_root(list ? root : "");
+	share_of(procutil_online_cpus());
 }
 
 static void pass_ms(long ms)
@@ -556,14 +572,39 @@ int main(void)
 	write_files(cg);
 	read_all("after its cgroup came back", 5000);
 
+	/* CPUs that go or come: no divisor is right for that sample. */
+	static const char *const lists[] = {"0-3,8-1031", "0-2", NULL};
+
+	INTP_EXPECT(mkdtemp(root) != NULL);
+	for (size_t i = 0; i < 3; i++) {
+		put_online(lists[i]);
+		pass_ms(20);
+		count += 1000;
+		write_files(cg);
+		read_all("with other CPUs", 1000);
+		pass_ms(20);
+		count += 1000;
+		write_files(cg);
+		read_all("with these CPUs", 1000);
+	}
+	remove_tree(root);
+
 	/* The limit of the cgroup is the one that it has at the sample: a new
 	 * cgroup gets it after its directory, and it can change. */
 	limit_cpu(0.5);
 	pass_ms(20);
 	count += 1000;
 	write_files(cg);
+	read_all("with a new limit", 1000);
+	pass_ms(20);
+	count += 1000;
+	write_files(cg);
 	read_all("with a limit", 1000);
 	limit_cpu(0.25);
+	pass_ms(20);
+	count += 1000;
+	write_files(cg);
+	read_all("with a new, lower limit", 1000);
 	pass_ms(20);
 	count += 1000;
 	write_files(cg);

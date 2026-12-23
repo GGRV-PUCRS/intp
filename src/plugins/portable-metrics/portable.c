@@ -470,13 +470,6 @@ static double clamp_pct(double v)
 	return v;
 }
 
-static long online_cpus(void)
-{
-	long n = sysconf(_SC_NPROCESSORS_ONLN);
-
-	return n < 1 ? 1 : n;
-}
-
 /* ==================================================================
  * eBPF-sourced backends (ADR-0013)
  *
@@ -486,7 +479,7 @@ static long online_cpus(void)
  * read them exactly as v3.3's intp_agg.c main loop does under
  * --portable-metrics:
  *
- *   schedlat     = wait_ns / (interval_ns x num_cores) x 100
+ *   schedlat     = wait_ns / (interval_ns x CPUs) x 100
  *   psp          = psp_count / interval           (events/s)
  *   idle_preempt = idle_preempt_count / interval  (events/s)
  *
@@ -501,7 +494,7 @@ static long online_cpus(void)
 struct pebpf_state {
 	int valid;
 	int cgroup_mode;
-	int num_cores;
+	double cpus;
 };
 
 static int pebpf_probe(void)
@@ -520,7 +513,7 @@ static int pebpf_init(struct pebpf_state *ps, int prog_bit)
 		return -1;
 	ps->valid = 1;
 	ps->cgroup_mode = intp_ebpf_have_cgroup();
-	ps->num_cores = detect_cached()->num_cores;
+	(void)intp_core_cpus(&ps->cpus, false);
 	return intp_ebpf_program_ok(prog_bit) ? 0 : -1;
 }
 
@@ -559,13 +552,10 @@ static int ebpf_schedlat_read(struct intp_core_sample *out, double iv)
 
 	if (!d)
 		return -1;
-
-	double avail_ns =
-		sec * 1.0e9 *
-		(pe_schedlat.num_cores > 0 ? pe_schedlat.num_cores : 1);
-
-	out->value =
-		intp_ebpf_safe_pct((double)d->schedlat_wait_ns_sum, avail_ns);
+	if (intp_core_cpus(&pe_schedlat.cpus, false) != 0)
+		return INTP_CORE_REBASED;
+	out->value = intp_ebpf_safe_pct((double)d->schedlat_wait_ns_sum,
+					sec * 1.0e9 * pe_schedlat.cpus);
 	out->status = INTP_CORE_OK;
 	out->backend_id = "ebpf_schedlat";
 	out->note = NULL;
@@ -737,7 +727,7 @@ static void schedlat_cg_cleanup(void)
  * quantity that must not be mixed with this series in a
  * cross-variant/cross-env comparison. Per-TID, not per-TGID (C38). */
 static struct tidacc schedstat_acc;
-static long schedstat_ncpus;
+static double schedstat_cpus;
 
 static int schedlat_pid_probe(void)
 {
@@ -755,7 +745,7 @@ static int schedlat_pid_init(void)
 {
 	if (tidacc_init(&schedstat_acc, read_tid_runqdelay) != 0)
 		return -1;
-	schedstat_ncpus = online_cpus();
+	(void)intp_core_cpus(&schedstat_cpus, false);
 	return 0;
 }
 static int schedlat_pid_read(struct intp_core_sample *out, double iv)
@@ -767,8 +757,10 @@ static int schedlat_pid_read(struct intp_core_sample *out, double iv)
 
 	if (tidacc_scan(&schedstat_acc, read_tid_runqdelay, &d) != 0)
 		return -1;
+	if (intp_core_cpus(&schedstat_cpus, false) != 0)
+		return INTP_CORE_REBASED;
 
-	double avail_ns = iv * 1.0e9 * (double)schedstat_ncpus;
+	double avail_ns = iv * 1.0e9 * schedstat_cpus;
 
 	out->value = (avail_ns > 0.0) ? clamp_pct((double)d / avail_ns * 100.0)
 				      : 0.0;

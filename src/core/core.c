@@ -494,10 +494,9 @@ static void print_cpu_norm(FILE *f, const struct intp_ctx *ctx,
 		fprintf(f, "      \"normalization_cpus\": %.2f,\n", cap);
 		return;
 	}
-	long n = sysconf(_SC_NPROCESSORS_ONLN);
-
 	fprintf(f, "      \"normalization\": \"online\",\n");
-	fprintf(f, "      \"normalization_cpus\": %ld,\n", n > 0 ? n : 1);
+	fprintf(f, "      \"normalization_cpus\": %d,\n",
+		procutil_online_cpus());
 }
 
 /* --print-schema: how the eBPF blk backend decides that a request is the

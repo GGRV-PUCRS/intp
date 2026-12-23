@@ -6,28 +6,26 @@
  *   variants/v3.3-ebpf-core-cgroup/src/intp_agg.c @ 2e87b30fc762
  * compute_sample()'s canonical cpu slice, verbatim:
  *
- *   cpu = cpu_on_ns_sum / (interval_ns * num_cores) * 100, clamped
+ *   cpu = cpu_on_ns_sum / (interval_ns * CPUs) * 100, clamped
  *
  * cpu_on_ns_sum is the runtime the kernel accounts in update_curr(),
  * summed from sched_stat_runtime and gated on the task's cgroup
  * identity (ancestor gate; ADR-0017). Per-cgroup the
  * sum comes from the target's agg_per_cgroup slot, system-wide from
- * agg_global (where the gate passes everything). num_cores resolves
- * through detect_cached(), v3.3's caps.num_cores.
+ * agg_global (where the gate passes everything). v3.3 counted the CPUs at
+ * the start only.
  */
 
+#include <errno.h>
 #include <string.h>
 
 #include "../../core/core.h"
-#include "../../core/detect.h"
-#include "../common/procutil.h"
 #include "ebpf_loader.h"
 
 static struct {
 	int valid;
 	int cgroup_mode;
-	int num_cores;
-	double basis; /* cpus in the divisor without --cpu-norm=cgroup */
+	double basis; /* CPUs in the divisor, see intp_core_cpus() */
 } cs;
 
 static struct intp_core_backend cpu_ebpf_backend;
@@ -62,14 +60,23 @@ static int cpu_ebpf_probe(void)
 	return 0;
 }
 
+static int take_basis(void)
+{
+	return intp_core_cpus(&cs.basis,
+			      cs.cgroup_mode &&
+				      intp_core_target_get()->cpu_norm_cgroup);
+}
+
 static int cpu_ebpf_init(void)
 {
 	if (intp_ebpf_acquire() != 0)
 		return -1;
 	cs.valid = 1;
 	cs.cgroup_mode = intp_ebpf_have_cgroup();
-	cs.num_cores = detect_cached()->num_cores;
-	cs.basis = (double)(cs.num_cores > 0 ? cs.num_cores : 1);
+	if (take_basis() < 0) {
+		errno = EOPNOTSUPP; /* the limits are in cgroup v1 */
+		return -1;
+	}
 	return intp_ebpf_program_ok(INTP_EBPF_CPU) ? 0 : -1;
 }
 
@@ -79,19 +86,20 @@ static int cpu_ebpf_read(struct intp_core_sample *out, double interval_sec)
 	if (!cs.valid)
 		return -1;
 
-	const struct intp_core_target *t = intp_core_target_get();
 	struct intp_counters d_cg, d_g;
-	double sec, basis = cs.basis;
+	double sec;
 
-	/* At every sample, as the cgroup backend does. */
-	if (cs.cgroup_mode && t->cpu_norm_cgroup)
-		basis = procutil_cgroup_cpu_capacity(t->cgroup_path);
-	if (basis <= 0.0 || intp_ebpf_read(&sec, &d_cg, &d_g) != 0)
+	if (intp_ebpf_read(&sec, &d_cg, &d_g) != 0)
 		return -1;
+
+	int rc = take_basis();
+
+	if (rc != 0)
+		return rc;
 
 	const struct intp_counters *d = cs.cgroup_mode ? &d_cg : &d_g;
 	double interval_ns = sec * 1e9;
-	double cpu_ns_available = interval_ns * basis;
+	double cpu_ns_available = interval_ns * cs.basis;
 
 	out->value =
 		intp_ebpf_safe_pct((double)d->cpu_on_ns_sum, cpu_ns_available);

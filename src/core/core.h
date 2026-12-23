@@ -147,6 +147,12 @@ typedef int (*intp_core_read_fn)(struct intp_core_sample *out,
 int intp_core_count(unsigned long long *prev, unsigned long long now,
 		    unsigned long long *count);
 
+/* The CPUs that the CPU time is compared with: the online ones, or what the
+ * target cgroup may use. Returns 0, INTP_CORE_REBASED when *cpus was another
+ * number, as none is right for both parts of that interval, or -1 when nobody
+ * knows. */
+int intp_core_cpus(double *cpus, bool of_cgroup);
+
 /* CLOCK_MONOTONIC, in seconds. */
 double intp_core_now(void);
 

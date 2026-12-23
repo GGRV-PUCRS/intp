@@ -142,6 +142,38 @@ static void test_cpu_pid(void)
 	intp_core_target_set(&target);
 }
 
+/* What a cgroup may use is not in its directory when the limits are those of
+ * cgroup v1 next to it. */
+static void test_cpu_capacity(void)
+{
+	static const char dir[] = "/sys/fs/cgroup/x";
+	static const struct {
+		const char *of_intp;
+		bool in_v2;
+	} v[] = {
+		{"0::/cpu\n", true},
+		{"1:name=systemd:/a:cpu:/b\n5:devices:/\n0::/\n", true},
+		{"4:cpu,cpuacct:/a\n0::/a\n", false},
+		{"2:cpuset:/\n0::/a\n", false},
+	};
+
+	put("/sys/fs/cgroup/x/cpu.max", "50000 100000\n");
+	put("/sys/devices/system/cpu/online", "0-3\n");
+	INTP_EXPECT(procutil_cgroup_cpu_capacity(in_root(dir)) == 0.5);
+	for (size_t i = 0; i < sizeof(v) / sizeof(v[0]); i++) {
+		put("/proc/self/cgroup", "%s", v[i].of_intp);
+
+		double cpus = procutil_cgroup_cpu_capacity(in_root(dir));
+
+		INTP_EXPECT(v[i].in_v2 ? cpus == 0.5 : cpus < 0);
+	}
+	take("/proc/self/cgroup");
+	put("/sys/fs/cgroup/x/cpu.max", "max 100000\n");
+	INTP_EXPECT(procutil_cgroup_cpu_capacity(in_root(dir)) == 4);
+	take("/sys/fs/cgroup/x/cpu.max");
+	take("/sys/devices/system/cpu/online");
+}
+
 /* ---- nets --------------------------------------------------------------- */
 
 static void put_softirqs(unsigned int net_tx, unsigned int net_rx, int timer)
@@ -163,8 +195,9 @@ static void put_softirq_time(int softirq, int idle)
 static void test_nets_softirq(void)
 {
 	const struct intp_core_backend *b = backend("nets", "procfs_softirq");
-	double cpus = detect_cached()->num_cores;
+	double cpus = 6;
 
+	put("/sys/devices/system/cpu/online", "0-3,6,8\n");
 	put_softirqs(100, 100, 1000);
 	put_softirq_time(100, 100000);
 	INTP_EXPECT_EQ(b->init(), 0);
@@ -198,7 +231,17 @@ static void test_nets_softirq(void)
 	put_softirqs(24, 230, 1160);
 	put("/proc/stat", "cpu  5000 0 0 154950 0 0 150 0 5000 0\n");
 	EXPECT_SAMPLE(b, 1, 0.1 * cpus);
+
+	/* Two CPUs went away, at an unknown time. */
+	put("/sys/devices/system/cpu/online", "0-3\n");
+	put_softirqs(34, 230, 1160);
+	put("/proc/stat", "cpu  5000 0 0 164940 0 0 160 0 5000 0\n");
+	EXPECT_SAMPLE(b, 1, REBASED);
+	put_softirqs(44, 230, 1160);
+	put("/proc/stat", "cpu  5000 0 0 174930 0 0 170 0 5000 0\n");
+	EXPECT_SAMPLE(b, 1, 0.1 * 4);
 	b->cleanup();
+	take("/sys/devices/system/cpu/online");
 }
 
 /* Packets of three interfaces: a negative count leaves one out. */
@@ -971,11 +1014,11 @@ static void put_start(int tid, const char *ticks)
  * as new in the next one, with all that it waited in its life. */
 static void test_threads(void)
 {
-	long cpus = sysconf(_SC_NPROCESSORS_ONLN);
-	double all = 6000.0 / 1e7 / (double)cpus; /* percent, in a second */
+	double all = 6000.0 / 1e7 / 5; /* percent, in a second */
 	double t[4], v;
 	size_t i;
 
+	put("/sys/devices/system/cpu/online", "1-5\n");
 	target.n_pids = 2;
 	target.pids[0] = 300;
 	target.pids[1] = 400;
@@ -1020,6 +1063,19 @@ static void test_threads(void)
 	t[3] = intp_core_now();
 	INTP_EXPECT(v >= all / (t[3] - t[0]) * 0.999 &&
 		    v <= all / (t[2] - t[1]) * 1.001);
+
+	/* A value is the share of 10 CPUs from now on. */
+	put("/sys/devices/system/cpu/online", "1-10\n");
+	put_wait(303, 9000000012000);
+	t[0] = intp_core_now();
+	INTP_EXPECT(isnan(read_portable(i)));
+	t[1] = intp_core_now();
+	put_wait(303, 9000000018000);
+	t[2] = intp_core_now();
+	v = read_portable(i);
+	t[3] = intp_core_now();
+	INTP_EXPECT(v >= all / 2 / (t[3] - t[0]) * 0.999 &&
+		    v <= all / 2 / (t[2] - t[1]) * 1.001);
 
 	/* The list of the threads of one of the processes. */
 	remove_tree(in_root("/proc/300/task"));
@@ -1128,6 +1184,7 @@ int main(void)
 
 	test_cpu_system();
 	test_cpu_pid();
+	test_cpu_capacity();
 	test_nets_softirq();
 	test_nets_packets();
 	test_netp_host();

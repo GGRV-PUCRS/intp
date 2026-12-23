@@ -34,6 +34,8 @@
 #include <time.h>
 #include <unistd.h>
 
+#include "../backends/common/procutil.h"
+
 static system_capabilities_t g_caps;
 static int g_caps_ready;
 
@@ -266,9 +268,7 @@ int detect_num_sockets(void)
 
 int detect_num_cores(void)
 {
-	int n = (int)sysconf(_SC_NPROCESSORS_ONLN);
-
-	return n > 0 ? n : 1;
+	return procutil_online_cpus();
 }
 
 /* RDT/QoS detection prefers /sys/fs/resctrl/info/L3_MON/mon_features (the

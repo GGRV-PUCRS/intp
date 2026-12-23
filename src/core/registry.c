@@ -24,6 +24,7 @@
 #include <string.h>
 #include <time.h>
 
+#include "../backends/common/procutil.h"
 #include "core.h"
 
 /* Linker-generated bounds of the registration section. */
@@ -144,6 +145,18 @@ int intp_core_count(unsigned long long *prev, unsigned long long now,
 		return INTP_CORE_REBASED;
 	*count = now - before;
 	return 0;
+}
+
+int intp_core_cpus(double *cpus, bool of_cgroup)
+{
+	const struct intp_core_target *t = intp_core_target_get();
+	double before = *cpus;
+
+	*cpus = of_cgroup ? procutil_cgroup_cpu_capacity(t->cgroup_path)
+			  : procutil_online_cpus();
+	if (*cpus <= 0.0)
+		return -1;
+	return *cpus == before ? 0 : INTP_CORE_REBASED;
 }
 
 static unsigned int g_tick;

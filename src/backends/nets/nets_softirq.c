@@ -46,6 +46,7 @@ enum { NET, ALL, SOFTIRQ_JIFFIES, JIFFIES, N_COUNTERS };
 static struct {
 	int valid;
 	unsigned long long prev[N_COUNTERS];
+	double cpus;
 } sf;
 
 static int read_softirq_jiffies(unsigned long *out, unsigned long *total)
@@ -146,6 +147,7 @@ static int softirq_init(void)
 {
 	if (read_counters(sf.prev) != 0)
 		return -1;
+	(void)intp_core_cpus(&sf.cpus, false);
 	sf.valid = 1;
 	return 0;
 }
@@ -167,6 +169,7 @@ static int softirq_read(struct intp_core_sample *out, double interval_sec)
 	/* A CPU counts softirqs in 32 bits and then starts over. */
 	for (int i = 0; i < N_COUNTERS; i++)
 		rc |= intp_core_count(&sf.prev[i], now[i], &d[i]);
+	rc |= intp_core_cpus(&sf.cpus, false);
 	if (rc != 0)
 		return INTP_CORE_REBASED;
 
@@ -180,13 +183,8 @@ static int softirq_read(struct intp_core_sample *out, double interval_sec)
 	 * dividing by num_cores), multiply by the core count —
 	 * recovering total CPU-seconds-in-softirq comparable to V0's
 	 * cumulative latency model. */
-	int num_cores = detect_cached()->num_cores;
-
-	if (num_cores <= 0)
-		num_cores = 1;
-
 	double softirq_pct = (double)d[SOFTIRQ_JIFFIES] / (double)d[JIFFIES] *
-			     100.0 * (double)num_cores;
+			     100.0 * sf.cpus;
 	double v = net_fraction * softirq_pct;
 
 	if (v < 0.0)

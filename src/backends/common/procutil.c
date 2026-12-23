@@ -825,6 +825,47 @@ int procutil_count_cpulist(const char *list)
 	return count;
 }
 
+int procutil_online_cpus(void)
+{
+	char list[4096];
+	int n = -1;
+
+	if (procutil_read_file("/sys/devices/system/cpu/online", list,
+			       sizeof(list)) > 0)
+		n = procutil_count_cpulist(list);
+	if (n <= 0)
+		n = (int)sysconf(_SC_NPROCESSORS_ONLN);
+	return n > 0 ? n : 1;
+}
+
+/* Whether cgroup v1 has the controllers that limit the CPUs and the CPU time.
+ * Next to it, v2 has the same cgroups without these limits. */
+static bool cpu_limits_in_v1(void)
+{
+	FILE *f = procutil_open("/proc/self/cgroup");
+	char *line = NULL;
+	size_t size = 0;
+	bool found = false;
+
+	/* "<hierarchy>:<controller>,<controller>:<path>", none for v2 */
+	while (f && getline(&line, &size, f) > 0) {
+		char *list = strchr(line, ':'), *save;
+		char *end = list ? strchr(list + 1, ':') : NULL;
+
+		if (!end)
+			continue;
+		*end = '\0';
+		for (char *c = strtok_r(list + 1, ",", &save); c;
+		     c = strtok_r(NULL, ",", &save))
+			found |= strcmp(c, "cpu") == 0 ||
+				 strcmp(c, "cpuset") == 0;
+	}
+	free(line);
+	if (f)
+		fclose(f);
+	return found;
+}
+
 double procutil_cgroup_cpu_capacity(const char *cgroup_path)
 {
 	char dir[PATH_MAX], path[PATH_MAX + 32], buf[4096];
@@ -832,7 +873,8 @@ double procutil_cgroup_cpu_capacity(const char *cgroup_path)
 
 	/* The limits of cgroup v1 are in the directories of two controllers. */
 	if (!cgroup_path || !realpath(cgroup_path, dir) ||
-	    statfs(dir, &fs) != 0 || fs.f_type == CGROUP_SUPER_MAGIC)
+	    statfs(dir, &fs) != 0 || fs.f_type == CGROUP_SUPER_MAGIC ||
+	    cpu_limits_in_v1())
 		return -1.0;
 
 	double cap = 0.0;
@@ -869,11 +911,8 @@ double procutil_cgroup_cpu_capacity(const char *cgroup_path)
 			break;
 		*slash = '\0';
 	}
-	if (cpus <= 0) {
-		long n = sysconf(_SC_NPROCESSORS_ONLN);
-
-		cpus = n > 0 ? (int)n : 1;
-	}
+	if (cpus <= 0)
+		cpus = procutil_online_cpus();
 	if (cap <= 0.0 || cap > cpus)
 		cap = cpus;
 	/* Without the cgroup its limits are not there either. */

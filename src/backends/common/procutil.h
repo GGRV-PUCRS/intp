@@ -149,6 +149,10 @@ size_t procutil_ids_missing(pid_t *have, size_t n_have, const pid_t *want,
  * error. */
 int procutil_count_cpulist(const char *list);
 
+/* How many CPUs are online. sysconf() has an answer of its own in musl: the
+ * CPUs that intp may run on. */
+int procutil_online_cpus(void);
+
 /* The CPU time (us) of all tasks that are or were in a cgroup and below it.
  * That of cgroup v1 is where the cpuacct controller is. Returns 0 or -1. */
 int procutil_cgroup_cpu_usec(const char *cgroup_path, unsigned long long *usec);
@@ -157,9 +161,9 @@ int procutil_cgroup_cpu_usec(const char *cgroup_path, unsigned long long *usec);
  * cpuset.cpus.effective, or of the nearest ancestor's that has one (online
  * CPUs when none has), capped by the tightest cpu.max quota/period on the
  * path or any ancestor. Fractional when a quota applies (e.g. 1.5). Returns
- * <= 0 when it cannot be determined, as for a cgroup v1 path. across-intp
- * v2.1/v3.3 --cpu-norm=cgroup looks for the first file in the cgroup only,
- * and for no limit at the root. */
+ * <= 0 when it cannot be determined, as when the limits are those of cgroup
+ * v1. across-intp v2.1/v3.3 --cpu-norm=cgroup looks for the first file in the
+ * cgroup only, and for no limit at the root. */
 double procutil_cgroup_cpu_capacity(const char *cgroup_path);
 
 /* Is `name` a whole token of a whitespace-separated controller list such

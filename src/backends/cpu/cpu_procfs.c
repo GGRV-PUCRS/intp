@@ -59,7 +59,7 @@ static struct {
 static struct {
 	int valid;
 	unsigned long long usage_usec; /* cumulative cgroup CPU time */
-	double ncpus; /* normalization basis, may be fractional */
+	double ncpus; /* normalization basis, see intp_core_cpus() */
 } cg_state;
 
 static int cpu_cgroup_probe(void)
@@ -68,23 +68,21 @@ static int cpu_cgroup_probe(void)
 
 	unsigned long long used;
 
-	return t && t->cgroup_path ? procutil_cgroup_cpu_usec(t->cgroup_path, &used)
-				   : -1;
+	return t && t->cgroup_path
+		       ? procutil_cgroup_cpu_usec(t->cgroup_path, &used)
+		       : -1;
 }
 
 static int cpu_cgroup_init(void)
 {
 	const struct intp_core_target *t = intp_core_target_get();
-	long online = sysconf(_SC_NPROCESSORS_ONLN);
 
 	if (procutil_cgroup_cpu_usec(t->cgroup_path, &cg_state.usage_usec) != 0)
 		return -1;
-	if (t->cpu_norm_cgroup &&
-	    procutil_cgroup_cpu_capacity(t->cgroup_path) <= 0.0) {
+	if (intp_core_cpus(&cg_state.ncpus, t->cpu_norm_cgroup) < 0) {
 		errno = EOPNOTSUPP; /* cgroup v1 */
 		return -1;
 	}
-	cg_state.ncpus = online > 0 ? (double)online : 1.0;
 	cg_state.valid = 1;
 	return 0;
 }
@@ -96,23 +94,25 @@ static int cpu_cgroup_read(struct intp_core_sample *out, double interval_sec)
 
 	const struct intp_core_target *t = intp_core_target_get();
 	unsigned long long now = 0, used = 0;
-	double ncpus = cg_state.ncpus;
+
+	if (procutil_cgroup_cpu_usec(t->cgroup_path, &now) != 0)
+		return -1;
 
 	/* --cpu-norm=cgroup: share of what the cgroup may use (cpuset,
 	 * cpu.max), so a pinned container and a guest of the same size read
 	 * the same value. The limits can change, and a cgroup that is created
 	 * again gets them a moment after its directory. */
-	if (t->cpu_norm_cgroup)
-		ncpus = procutil_cgroup_cpu_capacity(t->cgroup_path);
-	if (ncpus <= 0.0 || procutil_cgroup_cpu_usec(t->cgroup_path, &now) != 0)
+	int rc = intp_core_cpus(&cg_state.ncpus, t->cpu_norm_cgroup);
+
+	if (rc < 0)
 		return -1;
-	if (intp_core_count(&cg_state.usage_usec, now, &used) != 0)
+	if (intp_core_count(&cg_state.usage_usec, now, &used) != 0 || rc != 0)
 		return INTP_CORE_REBASED;
 
 	/* % of total machine CPU over the window — same normalization
 	 * basis as procfs_pid (target CPU time / total available CPU
 	 * time across cores). */
-	double avail_usec = ncpus * interval_sec * 1e6;
+	double avail_usec = cg_state.ncpus * interval_sec * 1e6;
 	double v =
 		(avail_usec > 0.0) ? ((double)used / avail_usec) * 100.0 : 0.0;
 

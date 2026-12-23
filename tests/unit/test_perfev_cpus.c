@@ -77,8 +77,8 @@ static void test_online_cpus(void)
 
 	INTP_EXPECT(n >= 1);
 	INTP_EXPECT(cpus != NULL);
-	if (onln > 0)
-		INTP_EXPECT_EQ(n, onln);
+	/* That of musl leaves out those where this process may not run. */
+	INTP_EXPECT(n >= onln);
 	for (int i = 1; cpus && i < n; i++)
 		INTP_EXPECT(cpus[i] > cpus[i - 1]);
 	if (cpus)
