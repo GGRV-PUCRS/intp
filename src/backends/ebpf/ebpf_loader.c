@@ -342,6 +342,7 @@ static struct {
 	int have_cgroup;
 	int vm_mode;
 	unsigned int attached; /* INTP_EBPF_* bitmask */
+	int llc_tried;	       /* intp_ebpf_open_llc() ran */
 
 	int cgroup_fd;
 	struct bpf_link *links[INTP_EBPF_MAX_LINKS];
@@ -454,6 +455,7 @@ static void teardown(void)
 		intp_agg_bpf__destroy(st.skel);
 	st.skel = NULL;
 	st.attached = 0;
+	st.llc_tried = 0;
 	st.have_cgroup = 0;
 	st.vm_mode = 0;
 	st.consumed_mask = 0;
@@ -462,6 +464,17 @@ static void teardown(void)
 	memset(&st.prev_c, 0, sizeof(st.prev_c));
 	memset(&st.d_g, 0, sizeof(st.d_g));
 	memset(&st.d_c, 0, sizeof(st.d_c));
+}
+
+/* Prime the snapshot baseline (v3.3 pre-loop reads). */
+static int prime_baseline(void)
+{
+	if (read_global_aggregate(&st.prev_g) != 0)
+		return -1;
+	memset(&st.prev_c, 0, sizeof(st.prev_c));
+	if (st.have_cgroup)
+		read_per_cgroup_aggregate(st.cfg.target_cgid, &st.prev_c);
+	return 0;
 }
 
 /* ---- public API ----------------------------------------------------------- */
@@ -533,7 +546,7 @@ int intp_ebpf_acquire(void)
 	/* ------- attach tracepoints, per program group -------
 	 * cgroup_skb ingress/egress (attached manually to the cgroup fd
 	 * below) and the perf_event LLC programs (attached manually
-	 * per-CPU via perf_event_open below) are never auto-attached.
+	 * per-CPU by intp_ebpf_open_llc()) are never auto-attached.
 	 * The schedlat/psp/idle_preempt programs (tp_sched_wakeup{,_new},
 	 * tp_schedlat) feed the system.portable.* eBPF backends
 	 * (ADR-0013) and get their own bits. blk needs insert, requeue
@@ -583,41 +596,8 @@ int intp_ebpf_acquire(void)
 		}
 	}
 
-	/* ------- perf_event programs for llcmr (cgroup mode when
-	 * targeted). Failure marks only the LLC bit. ------- */
-	{
-		int n_cpus = detect_num_cores();
-		int perf_cgroup_fd = (st.have_cgroup && st.cgroup_fd >= 0)
-					     ? st.cgroup_fd
-					     : -1;
-		int refs_ok =
-			open_cache_counters(st.skel->progs.perf_llc_refs,
-					    PERF_COUNT_HW_CACHE_RESULT_ACCESS,
-					    &st.perf_refs, n_cpus,
-					    perf_cgroup_fd,
-					    intp_core_log_level() > 0) == 0;
-		int miss_ok =
-			open_cache_counters(st.skel->progs.perf_llc_misses,
-					    PERF_COUNT_HW_CACHE_RESULT_MISS,
-					    &st.perf_miss, n_cpus,
-					    perf_cgroup_fd,
-					    intp_core_log_level() > 0) == 0;
-		if (refs_ok && miss_ok) {
-			st.attached |= INTP_EBPF_LLC;
-		} else {
-			/* miss ratio needs BOTH counters; a half-open
-			 * pair would read a fake 0 or 100. */
-			close_cache_counters(&st.perf_refs);
-			close_cache_counters(&st.perf_miss);
-		}
-	}
-
-	/* ------- prime the snapshot baseline (v3.3 pre-loop reads) ------- */
-	if (read_global_aggregate(&st.prev_g) != 0)
+	if (prime_baseline() != 0)
 		goto fail;
-	memset(&st.prev_c, 0, sizeof(st.prev_c));
-	if (st.have_cgroup)
-		read_per_cgroup_aggregate(st.cfg.target_cgid, &st.prev_c);
 
 	st.consumed_mask = 0;
 	st.refcnt = 1;
@@ -627,6 +607,44 @@ fail:
 	teardown();
 	st.failed = 1;
 	return -1;
+}
+
+/* The perf_event programs of llcmr and membw_est (cgroup mode when
+ * targeted). Failure leaves only the LLC bit off. */
+int intp_ebpf_open_llc(void)
+{
+	if (st.refcnt <= 0)
+		return 0;
+	if (st.llc_tried)
+		return intp_ebpf_program_ok(INTP_EBPF_LLC);
+	st.llc_tried = 1;
+
+	int n_cpus = detect_num_cores();
+	int perf_cgroup_fd =
+		(st.have_cgroup && st.cgroup_fd >= 0) ? st.cgroup_fd : -1;
+	int verbose = intp_core_log_level() > 0;
+	int refs_ok = open_cache_counters(st.skel->progs.perf_llc_refs,
+					  PERF_COUNT_HW_CACHE_RESULT_ACCESS,
+					  &st.perf_refs, n_cpus, perf_cgroup_fd,
+					  verbose) == 0;
+	int miss_ok = open_cache_counters(st.skel->progs.perf_llc_misses,
+					  PERF_COUNT_HW_CACHE_RESULT_MISS,
+					  &st.perf_miss, n_cpus, perf_cgroup_fd,
+					  verbose) == 0;
+
+	if (!refs_ok || !miss_ok) {
+		/* miss ratio needs BOTH counters; a half-open pair would
+		 * read a fake 0 or 100. */
+		close_cache_counters(&st.perf_refs);
+		close_cache_counters(&st.perf_miss);
+		return 0;
+	}
+	st.attached |= INTP_EBPF_LLC;
+	/* The references started counting before the misses. Start the
+	 * first interval after both, unless one was already read. */
+	if (st.consumed_mask == 0)
+		prime_baseline();
+	return 1;
 }
 
 void intp_ebpf_release(void)

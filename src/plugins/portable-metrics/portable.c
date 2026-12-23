@@ -451,7 +451,8 @@ static int pebpf_init(struct pebpf_state *ps, int prog_bit)
 {
 	if (intp_ebpf_acquire() != 0)
 		return -1;
-	if (!intp_ebpf_program_ok(prog_bit)) {
+	if (prog_bit == INTP_EBPF_LLC ? !intp_ebpf_open_llc()
+				      : !intp_ebpf_program_ok(prog_bit)) {
 		intp_ebpf_release();
 		return -1;
 	}
