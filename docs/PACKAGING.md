@@ -104,23 +104,21 @@ bpftrace plugin is still a stub, so it is not packaged.
 debhelper-compat (= 13),
 meson,
 ninja-build,
-pkg-config,
+pkgconf,
 clang,
-bpftool | linux-tools-generic,
-libbpf-dev (>= 0.8),
+bpftool,
+libbpf-dev,
 linux-bpf-dev [amd64 arm64 ppc64el riscv64 s390x],
-libelf-dev,
-zlib1g-dev,
 libmicrohttpd-dev,
-python3,
 ```
 
 `linux-bpf-dev` has the kernel types the BPF objects compile against
-([BUILDING.md](BUILDING.md#kernel-types-vmlinuxh)). On the architectures
-not listed (`EBPF_ARCHES` in `debian/rules`) its header holds only an
-`#error` or the package does not exist, and intp ships the pure-C engine
-only. The BPF objects were compiled once for all five and loaded on
-amd64 only.
+([BUILDING.md](BUILDING.md#kernel-types-vmlinuxh)). On loong64 its header
+holds only an `#error`, so intp ships the pure-C engine there
+(`EBPF_ARCHES` in `debian/rules`). The 32-bit architectures are left out
+because the code keeps byte rates in a `long`. The test suite passes on
+all six, natively on amd64 and under qemu-user on the others; the BPF
+objects were loaded on amd64 only.
 
 Optional builds (`gpu-nvml`, `otel`, etc.) get their own
 `Build-Depends:` lines under separate `Build-Profiles:` so they don't

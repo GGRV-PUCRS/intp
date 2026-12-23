@@ -31,9 +31,9 @@
 # noble (24.04) variant: noble has no real bpftool package. The name is
 # only a virtual package provided by linux-tools-common and
 # linux-lowlatency-tools-common, which ship at most the /usr/sbin/bpftool
-# wrapper; with first-alternative resolution the builder ends up without
-# a working bpftool and meson stops at configure. The noble copy names
-# linux-tools-generic first, which pulls a versioned
+# wrapper, so the builder would end up without a working bpftool and
+# meson would stop at configure. The noble copy names
+# linux-tools-generic instead, which pulls a versioned
 # /usr/lib/linux-tools/<kver>/bpftool that the meson probe finds.
 #
 # Usage: packaging/make-source-package.sh [options]
@@ -140,14 +140,13 @@ apply_jammy_variant() {
 	fi
 }
 
-# Name linux-tools-generic as the only bpftool provider.
+# Take bpftool from linux-tools-generic.
 apply_noble_variant() {
 	local d="$1"
 
-	sed -i -E 's/^ bpftool \[linux-any\] \| linux-tools-generic \[linux-any\],$/ linux-tools-generic [linux-any],/' \
-		"$d/control"
+	sed -i 's/^ bpftool,$/ linux-tools-generic,/' "$d/control"
 	if grep -q -E '^ bpftool[ ,(\[]' "$d/control" ||
-		! grep -q -E '^ linux-tools-generic \[linux-any\],$' "$d/control"; then
+		! grep -q '^ linux-tools-generic,$' "$d/control"; then
 		echo "ERROR: noble variant did not apply cleanly" >&2
 		exit 1
 	fi

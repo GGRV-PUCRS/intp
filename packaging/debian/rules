@@ -10,7 +10,8 @@ export DEB_BUILD_MAINT_OPTIONS = hardening=+all
 include /usr/share/dpkg/architecture.mk
 
 # The architectures where linux-bpf-dev holds the kernel types; keep in
-# step with Build-Depends. The others ship the pure-C engine (ADR-0003).
+# step with Build-Depends and with the Depends of libintp-dev. The others
+# ship the pure-C engine (ADR-0003).
 # The path is explicit so that a missing header fails the build.
 EBPF_ARCHES = amd64 arm64 ppc64el riscv64 s390x
 
