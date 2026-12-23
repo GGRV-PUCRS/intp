@@ -263,14 +263,16 @@ static char *prom_render_metrics(struct prom_serve_state *st, size_t *out_len)
 	}
 
 	for (size_t i = 0; i < st->snap.n && !rc; i++) {
-		const char *sname = intp_prom_short_name(st->snap.v[i].name);
+		char sname[INTP_PROM_NAME_LEN], help[INTP_PROM_HELP_LEN];
 		const char *suffix = intp_prom_unit_suffix(st->snap.v[i].unit);
 		const char *type = intp_prom_type_for(st->snap.v[i].unit,
 						      st->snap.v[i].kind);
-		const char *help = st->snap.v[i].help && st->snap.v[i].help[0]
-					   ? st->snap.v[i].help
-					   : st->snap.v[i].name;
+		const char *text = st->snap.v[i].help;
 
+		intp_prom_short_name(sname, sizeof(sname), st->snap.v[i].name);
+		intp_prom_escape_help(help, sizeof(help),
+				      text && text[0] ? text
+						      : st->snap.v[i].name);
 		rc = prom_buf_appendf(&b,
 				      "# HELP intp_%s_%s %s\n"
 				      "# TYPE intp_%s_%s %s\n"

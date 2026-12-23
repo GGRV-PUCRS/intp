@@ -15,8 +15,10 @@
 
 #include <stddef.h>
 
-/* "system.interference.cpu" -> "cpu"; "system.portable.psp" -> "psp" */
-const char *intp_prom_short_name(const char *full);
+/* "system.interference.cpu" -> "cpu"; "system.portable.psp" -> "psp". '_'
+ * stands for what a name cannot have, as "p-99" of a plugin. Returns dst. */
+#define INTP_PROM_NAME_LEN 128
+char *intp_prom_short_name(char *dst, size_t cap, const char *full);
 
 /* Metric-name unit suffix: ratio / percent / bytes / bytes_per_second /
  * ops_per_second / nanoseconds / .../ seconds / total (counters). Never
@@ -27,10 +29,15 @@ const char *intp_prom_unit_suffix(enum intp_unit u);
 const char *intp_prom_type_for(enum intp_unit u, enum intp_value_kind k);
 
 /* Escape a Prometheus label VALUE: '\\' -> "\\\\", '"' -> "\\\"",
- * newline -> "\\n". '/' is legal unescaped and passes through (cgroup
- * paths). Writes at most cap-1 bytes plus NUL into dst; always
+ * newline -> "\\n", a byte that is not UTF-8 -> U+FFFD. '/' is legal
+ * unescaped and passes through (cgroup paths). Writes at most cap-1 bytes
+ * plus NUL into dst; always
  * NUL-terminates. Returns dst. */
 char *intp_prom_escape_label(char *dst, size_t cap, const char *src);
+
+/* The same for the text of a # HELP line, where '"' stands as it is. */
+#define INTP_PROM_HELP_LEN 512
+char *intp_prom_escape_help(char *dst, size_t cap, const char *src);
 
 /* Build the shared identity label block into dst, e.g.
  *   {instance="h",target_kind="container",cgroup="/sys/.../pg",pid="42"}

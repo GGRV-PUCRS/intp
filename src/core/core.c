@@ -22,6 +22,7 @@
 #include <unistd.h>
 
 #include "../backends/common/procutil.h"
+#include "../output/output.h"
 #include "../plugins/portable-metrics/portable.h"
 #include "detect.h"
 #include "plugin_loader.h"
@@ -439,32 +440,6 @@ void intp_core_close(struct intp_ctx *ctx)
 /* JSON schema dump                                                          */
 /* ------------------------------------------------------------------------ */
 
-static void json_escape(FILE *f, const char *s)
-{
-	for (; s && *s; s++) {
-		switch (*s) {
-		case '"':
-			fputs("\\\"", f);
-			break;
-		case '\\':
-			fputs("\\\\", f);
-			break;
-		case '\n':
-			fputs("\\n", f);
-			break;
-		case '\t':
-			fputs("\\t", f);
-			break;
-		default:
-			if ((unsigned char)*s < 0x20)
-				fprintf(f, "\\u%04x", *s);
-			else
-				fputc(*s, f);
-			break;
-		}
-	}
-}
-
 /* Defined in the mbw backend: "imc_sysfs_alias", "imc_fixed_skx", or NULL
  * when the uncore IMC backend is not active (ADR-0016). */
 extern const char *intp_mbw_event_encoding(void);
@@ -491,7 +466,7 @@ static void print_mbw_ceiling(FILE *f, const struct intp_ctx *ctx)
 	fprintf(f, "      \"ceiling_bps\": %ld,\n",
 		detect_memory_bandwidth_max_bps());
 	fprintf(f, "      \"ceiling_source\": \"");
-	json_escape(f, detect_memory_bandwidth_source());
+	intp_json_text(f, detect_memory_bandwidth_source());
 	fprintf(f, "\",\n");
 	fprintf(f, "      \"ceiling_fallback\": %s,\n",
 		detect_memory_bandwidth_is_fallback() ? "true" : "false");
@@ -587,12 +562,12 @@ static void print_metric(FILE *f, const struct intp_metric_schema *s,
 			 const char *stability)
 {
 	fprintf(f, ",\n    \"");
-	json_escape(f, s->name);
+	intp_json_text(f, s->name);
 	fprintf(f, "\": {\n      \"unit\": \"%s\",\n", intp_unit_name(s->unit));
 	if (stability)
 		fprintf(f, "      \"stability\": \"%s\",\n", stability);
 	fprintf(f, "      \"description\": \"");
-	json_escape(f, s->description);
+	intp_json_text(f, s->description);
 	fprintf(f, "\",\n");
 }
 
@@ -619,7 +594,7 @@ int intp_core_print_schema(struct intp_ctx *ctx, int fd)
 	fprintf(f, "  \"intp_version\": \"%s\",\n", intp_version_string());
 	fprintf(f, "  \"schema_version\": \"%s\",\n", INTP_SCHEMA_VERSION_STR);
 	fprintf(f, "  \"host\": \"");
-	json_escape(f, ctx->host);
+	intp_json_text(f, ctx->host);
 	fprintf(f, "\",\n");
 
 	fprintf(f, "  \"target\": { \"kind\": \"%s\"", target_kind_str(ctx));
@@ -628,7 +603,7 @@ int intp_core_print_schema(struct intp_ctx *ctx, int fd)
 		fprintf(f, ", \"pid\": %d", (int)ctx->opts.target.pid);
 	if (ctx->opts.target.kind == INTP_TARGET_CGROUP) {
 		fprintf(f, ", \"cgroup\": \"");
-		json_escape(f, ctx->cgroup_path_buf);
+		intp_json_text(f, ctx->cgroup_path_buf);
 		fprintf(f, "\"");
 	}
 	fprintf(f, " },\n");
@@ -650,7 +625,7 @@ int intp_core_print_schema(struct intp_ctx *ctx, int fd)
 		 * experimental until its validation campaign passes. */
 		fprintf(f, "      \"stability\": \"stable\",\n");
 		fprintf(f, "      \"description\": \"");
-		json_escape(f, metric_descriptions[m]);
+		intp_json_text(f, metric_descriptions[m]);
 		fprintf(f, "\",\n");
 		fprintf(f, "      \"available\": %s,\n", b ? "true" : "false");
 		if (sel->disabled)
@@ -691,7 +666,7 @@ int intp_core_print_schema(struct intp_ctx *ctx, int fd)
 				"%s\n        { \"backend\": \"%s\", "
 				"\"reason\": \"",
 				n++ ? "," : "", sel->candidates[i]->id);
-			json_escape(f, sel->rejected[i]);
+			intp_json_text(f, sel->rejected[i]);
 			fprintf(f, "\" }");
 		}
 		fprintf(f, "%s]\n    }", n ? "\n      " : "");
@@ -725,7 +700,7 @@ int intp_core_print_schema(struct intp_ctx *ctx, int fd)
 			print_metric(f, s, NULL);
 			fprintf(f, "      \"available\": true,\n"
 				   "      \"plugin\": \"");
-			json_escape(f, plugin->name);
+			intp_json_text(f, plugin->name);
 			fprintf(f, "\"\n    }");
 		}
 	}

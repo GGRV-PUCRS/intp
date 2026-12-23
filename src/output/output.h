@@ -13,10 +13,23 @@
 
 #include <intp/plugin.h>
 
+#include <stdio.h>
+
 /* Look up an in-tree sink by --format name; NULL if unknown. */
 const struct intp_output_vtable *intp_output_find(const char *format_name);
 
 /* NULL-terminated list of the in-tree sinks, for help/usage text. */
 const struct intp_output_vtable *const *intp_output_list(void);
+
+/* The length in bytes of the UTF-8 character at s, or 0 when it is not one. */
+int intp_utf8_len(const char *s);
+
+/* The character at s as it stands in a JSON string: U+FFFD for a byte that is
+ * not UTF-8. Returns how many bytes of s it took. */
+#define INTP_JSON_CHAR_LEN 8
+int intp_json_char(const char *s, char out[INTP_JSON_CHAR_LEN]);
+
+/* Write a whole string that way, without the quotes. NULL is empty. */
+void intp_json_text(FILE *f, const char *s);
 
 #endif /* INTP_OUTPUT_H */

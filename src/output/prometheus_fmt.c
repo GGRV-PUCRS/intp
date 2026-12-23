@@ -76,14 +76,16 @@ static int prom_emit(struct intp_plugin_ctx *ctx,
 		if (v->kind == INTP_VALUE_DOUBLE && isnan(v->d))
 			continue;
 
-		const char *sname = intp_prom_short_name(v->name);
+		char sname[INTP_PROM_NAME_LEN], help[INTP_PROM_HELP_LEN];
 		const char *suffix = intp_prom_unit_suffix(v->unit);
 		const char *type = intp_prom_type_for(v->unit, v->kind);
-		const char *help = intp_core_metric_help(v->name);
+		const char *text = intp_core_metric_help(v->name);
 
+		intp_prom_short_name(sname, sizeof(sname), v->name);
+		intp_prom_escape_help(help, sizeof(help),
+				      text[0] ? text : v->name);
 		fprintf(g_out, "# HELP intp_%s_%s %s\n# TYPE intp_%s_%s %s\n",
-			sname, suffix, help[0] ? help : v->name, sname, suffix,
-			type);
+			sname, suffix, help, sname, suffix, type);
 		fprintf(g_out, "intp_%s_%s%s ", sname, suffix, labels);
 		switch (v->kind) {
 		case INTP_VALUE_DOUBLE:
