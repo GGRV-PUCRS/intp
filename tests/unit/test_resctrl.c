@@ -1559,6 +1559,12 @@ static void test_other_intp_process(void)
 
 int main(void)
 {
+	/* Here PID 1 is another intp, so the test cannot be that process. */
+	pid_t child = getpid() == 1 ? fork() : 0;
+	int status;
+
+	if (child > 0)
+		return waitpid(child, &status, 0) != child || status != 0;
 	INTP_TEST_BEGIN("backends/resctrl-groups");
 	if (begin_fake_files() != 0)
 		return INTP_TEST_END();
