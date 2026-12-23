@@ -460,7 +460,7 @@ void intp_core_close(struct intp_ctx *ctx)
  * when the uncore IMC backend is not active (ADR-0016). */
 extern const char *intp_mbw_event_encoding(void);
 
-/* --print-schema: what a backend without a scope of its own measures. */
+/* What a backend without a scope of its own measures. */
 static const char *target_scope(const struct intp_core_target *t)
 {
 	if (t->cgroup_path)
@@ -510,21 +510,146 @@ static void print_cpu_norm(FILE *f, const struct intp_ctx *ctx,
 		procutil_online_cpus());
 }
 
-/* --print-schema: how the eBPF blk backend decides that a request is the
- * cgroup target's (ADR-0015). The request owner (bio blkcg) when the target
- * has its own io controller, else the submitting task; the loader reads the
- * same file once at attach. */
-static void print_blk_attribution(FILE *f, const struct intp_ctx *ctx,
-				  const struct intp_core_backend *b)
+/* Whether b is one of the BPF programs and measures the target cgroup. */
+static bool is_ebpf_of_cgroup(const struct intp_core_backend *b, const char *id)
+{
+	return strcmp(b->id, id) == 0 && b->scope &&
+	       strcmp(b->scope, "cgroup") == 0;
+}
+
+/* How the eBPF blk backend decides that a request is the cgroup target's
+ * (ADR-0015). The request owner (bio blkcg) when the target has its own io
+ * controller, else the submitting task; the loader reads the same file once
+ * at attach. NULL for another backend. */
+static const char *blk_attribution(const struct intp_ctx *ctx,
+				   const struct intp_core_backend *b)
 {
 	const char *cg = ctx->target.cgroup_path;
 
-	if (!cg || strcmp(b->id, "ebpf_svctm") != 0 || !b->scope ||
-	    strcmp(b->scope, "cgroup") != 0)
+	if (!cg || !is_ebpf_of_cgroup(b, "ebpf_svctm"))
+		return NULL;
+	return procutil_cgroup_has_controller(cg, "io") == 1 ? "request_owner"
+							     : "submitter";
+}
+
+/* The metrics that a backend of the whole host serves although intp has a
+ * target. */
+static void print_host_metrics(FILE *f, const struct intp_ctx *ctx)
+{
+	bool any = false;
+
+	if (ctx->opts.target.kind == INTP_TARGET_SYSTEM)
 		return;
-	fprintf(f, "      \"attribution\": \"%s\",\n",
-		procutil_cgroup_has_controller(cg, "io") == 1 ? "request_owner"
-							      : "submitter");
+	for (size_t m = 0; m < INTP_CORE_METRICS_COUNT; m++) {
+		const struct intp_core_backend *b = ctx->sel[m].active;
+		const char *scope =
+			b && b->scope ? b->scope : target_scope(&ctx->target);
+
+		if (!b || strcmp(scope, "system") != 0)
+			continue;
+		fprintf(f, "%s%s",
+			any ? ", " : "intp: ", intp_core_metric_short_names[m]);
+		any = true;
+	}
+	for (size_t i = 0; ctx->portable_enabled && i < intp_portable_count();
+	     i++) {
+		if (!intp_portable_of_host(i))
+			continue;
+		fprintf(f, "%s%s", any ? ", " : "intp: ",
+			strrchr(intp_portable_name(i), '.') + 1);
+		any = true;
+	}
+	if (any)
+		fprintf(f, ": of the whole host, not only of the target\n");
+}
+
+/* What 100 % of the metric is, when that is a guess. */
+static void print_guess(FILE *f, const struct intp_core_target *t,
+			const char *metric, const char *backend)
+{
+	if (strcmp(metric, "netp") == 0 && t->nic_speed_bps_override <= 0) {
+		const char *iface = t->iface && t->iface[0]
+					    ? t->iface
+					    : detect_default_iface();
+
+		if (detect_nic_speed_bps(iface) <= 0)
+			fprintf(f,
+				"intp: netp: 100 %% is a guess, 1 Gbit/s: the "
+				"speed of %s is not known (--nic-speed-bps "
+				"sets it)\n",
+				iface[0] ? iface : "the network");
+	}
+	if (strcmp(metric, "blk") == 0 && strcmp(backend, "cgroup") == 0 &&
+	    t->disk_bw_max_bps_override <= 0) {
+		long bps = detect_disk_max_bps(t->disk);
+
+		fprintf(f,
+			"intp: blk: 100 %% is a guess, %ld MB/s%s "
+			"(--disk-bw-max-bps sets it)\n",
+			bps > 0 ? bps / 1000000 : 500,
+			bps > 0 ? " for this kind of disk" : "");
+	}
+	if (strcmp(metric, "mbw") == 0 && t->mem_bw_max_bps_override <= 0 &&
+	    detect_memory_bandwidth_is_fallback())
+		fprintf(f,
+			"intp: mbw: 100 %% is a guess, %s (--mem-bw-max-bps "
+			"sets it)\n",
+			detect_memory_bandwidth_source());
+}
+
+void intp_core_print_caveats(FILE *f, const struct intp_ctx *ctx)
+{
+	const char *family = intp_llcmr_event_family();
+
+	print_host_metrics(f, ctx);
+	for (size_t m = 0; m < INTP_CORE_METRICS_COUNT; m++) {
+		const struct intp_core_backend *b = ctx->sel[m].active;
+		const char *metric = intp_core_metric_short_names[m];
+
+		if (!b)
+			continue;
+		print_guess(f, &ctx->target, metric, b->id);
+		/* The raw codes, which are for Intel, count the same. */
+		if (strcmp(metric, "llcmr") == 0 && family &&
+		    strcmp(family, "ll_read") != 0)
+			fprintf(f, "intp: llcmr: %s\n",
+				detect_cached()->vendor == VENDOR_INTEL
+					? "from the generic cache events, not "
+					  "comparable with other hosts"
+					: "not of the last-level cache, which "
+					  "the cores of this CPU do not count");
+		if (strcmp(b->id, "procfs_throughput") == 0)
+			fprintf(f, "intp: nets: a guess by the number of "
+				   "packets, 1 us for each\n");
+		if (b->model &&
+		    strcmp(b->model, "softirq_byteshare_proxy") == 0)
+			fprintf(f, "intp: nets: a guess by the bytes of the "
+				   "sockets that were made in the cgroup\n");
+		if (strcmp(metric, "netp") == 0 && strcmp(b->id, "cgroup") == 0)
+			fprintf(f, "intp: netp: of all processes in the "
+				   "network namespace of the target\n");
+		if (is_ebpf_of_cgroup(b, "ebpf_bytes"))
+			fprintf(f, "intp: netp: only of the sockets that were "
+				   "made in the cgroup\n");
+
+		const char *by = blk_attribution(ctx, b);
+
+		if (by && strcmp(by, "submitter") == 0)
+			fprintf(f, "intp: blk: without what the kernel writes "
+				   "back later, since the cgroup has no io "
+				   "controller\n");
+		if (strcmp(b->id, "proxy_from_miss_ratio") == 0)
+			fprintf(f, "intp: llcocc: repeats llcmr, it is not the "
+				   "occupancy of the cache\n");
+	}
+	for (size_t i = 0; ctx->portable_enabled && i < intp_portable_count();
+	     i++) {
+		const char *note = intp_portable_note(i);
+
+		if (note)
+			fprintf(f, "intp: %s: %s\n",
+				strrchr(intp_portable_name(i), '.') + 1, note);
+	}
 }
 
 static const char *target_kind_str(const struct intp_ctx *ctx)
@@ -668,8 +793,12 @@ int intp_core_print_schema(struct intp_ctx *ctx, int fd)
 				print_mbw_ceiling(f, ctx);
 			if (strcmp(metric, "cpu") == 0)
 				print_cpu_norm(f, ctx, b);
-			if (strcmp(metric, "blk") == 0)
-				print_blk_attribution(f, ctx, b);
+
+			const char *by = blk_attribution(ctx, b);
+
+			if (by)
+				fprintf(f, "      \"attribution\": \"%s\",\n",
+					by);
 		}
 		fprintf(f, "      \"rejected\": [");
 		int n = 0;

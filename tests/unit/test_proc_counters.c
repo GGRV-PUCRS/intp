@@ -1179,8 +1179,17 @@ static void test_portable_disabled(void)
 	choose(NULL, NULL);
 	i = portable("schedlat", "schedstat_pid");
 	steal = portable("steal", "proc_stat");
+	INTP_EXPECT(!intp_portable_of_host(i));
+	INTP_EXPECT(intp_portable_of_host(steal));
+	/* A virtual machine whose cgroup is not given. */
+	target.n_pids = 0;
+	intp_core_target_set(&target);
+	INTP_EXPECT(intp_portable_of_host(i));
+	target.n_pids = 1;
+	intp_core_target_set(&target);
 	choose(NULL, "schedstat_pid");
 	(void)portable("schedlat", "psi_cpu_system");
+	INTP_EXPECT(intp_portable_of_host(i));
 	choose(NULL, "schedlat:schedstat_pid");
 	(void)portable("schedlat", "psi_cpu_system");
 	INTP_EXPECT(!intp_portable_disabled(i));
@@ -1190,6 +1199,7 @@ static void test_portable_disabled(void)
 	choose("schedlat", NULL);
 	(void)portable("steal", "proc_stat");
 	INTP_EXPECT(!intp_portable_backend(i));
+	INTP_EXPECT(!intp_portable_of_host(i));
 	INTP_EXPECT(intp_portable_disabled(i));
 	INTP_EXPECT(!intp_portable_disabled(steal));
 

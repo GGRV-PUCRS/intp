@@ -81,6 +81,14 @@ bool intp_portable_disabled(size_t i);
  * or NULL when the metric is unavailable. */
 const char *intp_portable_backend(size_t i);
 
+/* Whether that backend gives the value of the whole host, whatever the target
+ * is. */
+bool intp_portable_of_host(size_t i);
+
+/* What the value of metric i is when that is not what the metric stands for,
+ * or NULL. */
+const char *intp_portable_note(size_t i);
+
 /* Candidate j of metric i in chain order: fills *id, *desc and *lineage
  * (enum intp_core_lineage bits, 0 = stable) and returns 0, or -1 past the
  * end. For --list-backends. */

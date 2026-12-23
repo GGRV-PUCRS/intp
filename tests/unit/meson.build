@@ -332,6 +332,20 @@ test('backends/perfev-set',
      suite: 'unit',
 )
 
+# What intp says when it starts of values that go by a guess.
+test_unit_caveats = executable(
+        'test-unit-caveats',
+        'test_caveats.c',
+        include_directories: [test_common_inc],
+        dependencies: intp_internal_dep,
+        install: false,
+)
+
+test('core/caveats',
+     test_unit_caveats,
+     suite: 'unit',
+)
+
 # The cache events of Intel, AMD and ARM, with a syscall() of the test.
 test_unit_cpu_vendor = executable(
         'test-unit-cpu-vendor',

@@ -91,6 +91,8 @@ struct portable_backend {
 	unsigned int lineage; /* enum intp_core_lineage; 0 = stable */
 	bool of_cgroup;	      /* is opened again when the target is a cgroup
 			       * that was created again */
+	bool of_host;	      /* is of the whole host, whatever the target */
+	const char *note;     /* see intp_portable_note() */
 	bool disabled;	      /* --disable-backend */
 	int (*probe)(void);
 	int (*init)(void);
@@ -806,8 +808,13 @@ static int schedlat_sys_read(struct intp_core_sample *out, double iv)
 	return psi_sample(&schedlat_st, out, iv, "psi_cpu_system");
 }
 
+#define PSI_CPU_NOTE                                         \
+	"the share of the time in which a task waited, not " \
+	"comparable with the other backends"
+
 static struct portable_backend schedlat_cg = {
 	.backend_id = "psi_cpu_cgroup",
+	.note = PSI_CPU_NOTE,
 	.description = "PSI cpu.pressure 'some' over the target cgroup",
 	.of_cgroup = true,
 	.probe = schedlat_cg_probe,
@@ -826,7 +833,9 @@ static struct portable_backend schedlat_pid = {
 };
 static struct portable_backend schedlat_sys = {
 	.backend_id = "psi_cpu_system",
+	.note = PSI_CPU_NOTE,
 	.description = "system PSI /proc/pressure/cpu 'some'",
+	.of_host = true,
 	.probe = schedlat_sys_probe,
 	.init = schedlat_sys_init,
 	.read = schedlat_sys_read,
@@ -903,6 +912,7 @@ static struct portable_backend psi_mem_sys = {
 	.backend_id = "psi_mem_system",
 	.lineage = INTP_LINEAGE_STABLE | INTP_LINEAGE_EBPF,
 	.description = "system PSI /proc/pressure/memory 'some'",
+	.of_host = true,
 	.probe = psi_mem_sys_probe,
 	.init = psi_mem_sys_init,
 	.read = psi_mem_sys_read,
@@ -969,6 +979,7 @@ static struct portable_backend psi_io_sys = {
 	.backend_id = "psi_io_system",
 	.lineage = INTP_LINEAGE_STABLE | INTP_LINEAGE_EBPF,
 	.description = "system PSI /proc/pressure/io 'some'",
+	.of_host = true,
 	.probe = psi_io_sys_probe,
 	.init = psi_io_sys_init,
 	.read = psi_io_sys_read,
@@ -1107,6 +1118,7 @@ static struct portable_backend steal_b = {
 	.backend_id = "proc_stat",
 	.lineage = INTP_LINEAGE_STABLE | INTP_LINEAGE_EBPF,
 	.description = "/proc/stat field 8 (hypervisor-stolen) %",
+	.of_host = true,
 	.probe = steal_probe,
 	.init = steal_init,
 	.read = steal_read,
@@ -1126,6 +1138,7 @@ static struct portable_metric steal_m = {
 static struct {
 	struct perfev_set misses;
 	int valid;
+	bool generic; /* not the events of the last-level cache */
 	const char *bid;
 } mb;
 
@@ -1149,6 +1162,7 @@ static int mb_start(const char *bid, int rc)
 		return -1;
 	}
 	mb.bid = bid;
+	mb.generic = rc == PERFEV_LLC_ARCH;
 	mb.valid = 1;
 	return 0;
 }
@@ -1404,6 +1418,30 @@ const char *intp_portable_backend(size_t i)
 	if (i >= INTP_PORTABLE_COUNT || !portable_all[i]->active)
 		return NULL;
 	return portable_all[i]->active->backend_id;
+}
+
+bool intp_portable_of_host(size_t i)
+{
+	const struct portable_backend *b =
+		i < INTP_PORTABLE_COUNT ? portable_all[i]->active : NULL;
+	const struct intp_core_target *t = intp_core_target_get();
+
+	/* The BPF programs know the tasks of a cgroup, not those of a list of
+	 * processes. A virtual machine without its cgroup has neither. */
+	return b && (b->of_host ||
+		     (!t->cgroup_path &&
+		      (b->lineage == INTP_LINEAGE_EBPF || t->n_pids == 0)));
+}
+
+const char *intp_portable_note(size_t i)
+{
+	const struct portable_backend *b =
+		i < INTP_PORTABLE_COUNT ? portable_all[i]->active : NULL;
+
+	if (b && portable_all[i] == &membw_est_m && mb.generic)
+		return "from the generic cache events, not comparable with "
+		       "other hosts";
+	return b ? b->note : NULL;
 }
 
 int intp_portable_candidate(size_t i, size_t j, const char **id,

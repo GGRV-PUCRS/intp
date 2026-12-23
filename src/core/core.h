@@ -42,6 +42,7 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
+#include <stdio.h>
 #include <time.h>
 
 #define INTP_CORE_MAX_PIDS	 4096
@@ -357,6 +358,11 @@ int intp_core_open(const struct intp_options *opts, struct intp_ctx **out);
 void intp_core_close(struct intp_ctx *ctx);
 int intp_core_sample(struct intp_ctx *ctx, struct intp_sample *out);
 int intp_core_print_schema(struct intp_ctx *ctx, int fd);
+
+/* Say what the values go by where that is a guess, and which ones are not what
+ * the metric or the target asks for. No format of the samples has a place for
+ * it. */
+void intp_core_print_caveats(FILE *f, const struct intp_ctx *ctx);
 
 /* Extended open used by the CLI (static link): carries the operator
  * knobs that are not yet part of the public ABI — backend forcing,

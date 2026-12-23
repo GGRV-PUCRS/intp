@@ -108,4 +108,16 @@ if ! echo "$schema" | grep -q 'init failed: Operation not permitted'; then
     exit 1
 fi
 
+# The programs know the tasks of a cgroup, not those of a process. intp says
+# which metrics are of the whole host then.
+said="$("$BIN" -p $$ --engine=ebpf --experimental --portable-metrics \
+    -i 100ms -d 100ms 2>&1 > /dev/null || true)"
+for metric in cpu schedlat psp idle_preempt; do
+    if ! echo "$said" | grep -qE "^intp: (.*, )?$metric(, .*)?: of the whole host"; then
+        echo "FAIL: not said that $metric is of the whole host for a process (messages follow)"
+        echo "$said"
+        exit 1
+    fi
+done
+
 echo "OK: produced $lines JSONL samples, ebpf_* backends bound, no leaked programs"

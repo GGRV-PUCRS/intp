@@ -284,6 +284,41 @@ test('cli/cpu-norm-schema-declares-basis',
      depends: intp_exe,
 )
 
+# The samples have no place for it, so intp says when it starts which values go
+# by a guess, such as the share of a link whose speed the kernel does not know.
+test('cli/caveats',
+     find_program('sh'),
+     args: ['-c', '''
+        guess="^intp: netp: 100 % is a guess, .* lo "
+        for format in jsonl tsv-legacy-v1; do
+                @0@ --iface lo -f $format -i 20ms -d 1ms 2>&1 >/dev/null |
+                        grep -q "$guess" || exit 1
+                @0@ --iface lo --nic-speed-bps 1000 -f $format -i 20ms -d 1ms \
+                        2>&1 >/dev/null | grep -q "$guess" && exit 1
+        done
+        # These two show it on their own.
+        for what in --print-schema --list-backends; do
+                @0@ --iface lo $what 2>&1 >/dev/null | grep -q "$guess" && exit 1
+        done
+        # Of the whole host, although the target is a process: two that always
+        # are, and one that is not where the kernel has the times of a thread.
+        host=$(@0@ -p $$ --engine=stable --experimental --portable-metrics \
+                -i 20ms -d 1ms 2>&1 >/dev/null |
+                sed -n 's/^intp: \(.*\): of the whole host.*/, \1,/p')
+        for metric in nets steal; do
+                case "$host" in *", $metric,"*) ;; *) exit 1 ;; esac
+        done
+        case "$host" in *", psp,"*) exit 1 ;; esac
+        # The kernel has 0 there when it does not count (CONFIG_SCHED_INFO).
+        if read -r _ _ runs < /proc/self/schedstat && [ "$runs" -gt 0 ]; then
+                case "$host" in *", schedlat,"*) exit 1 ;; esac
+        fi
+        exit 0
+     '''.format(meson.project_build_root() / 'src/cli/intp')],
+     suite: 'integration',
+     depends: intp_exe,
+)
+
 # When the output cannot be written, as on a full disk, intp says so and stops.
 # Up to 0.11.0 it lost the samples without a word.
 test('cli/full-disk',

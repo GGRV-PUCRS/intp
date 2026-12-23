@@ -163,6 +163,14 @@ int main(void)
 		INTP_EXPECT(s.value > 24.9 && s.value < 25.1);
 		INTP_EXPECT_EQ(intp_portable_backend(MEMBW_EST) != NULL,
 			       hosts[i].membw_est);
+
+		const char *note = intp_portable_note(MEMBW_EST);
+
+		INTP_EXPECT_EQ(note != NULL, hosts[i].membw_est && degraded);
+		if (note)
+			INTP_EXPECT_STREQ(note, "from the generic cache "
+						"events, not comparable with "
+						"other hosts");
 		intp_close(ctx);
 	}
 

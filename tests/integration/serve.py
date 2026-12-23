@@ -4,6 +4,7 @@
 when it cannot, and ends with a signal."""
 
 import http.client
+import os
 import signal
 import socket
 import subprocess
@@ -25,11 +26,16 @@ def serve(port, *options):
          *options], stderr=subprocess.PIPE, text=True)
 
 
-def serving(port):
-    intp = serve(port)
-    while "serving" not in (said := intp.stderr.readline()):
-        if not said:
+def serving(port, *options, before=""):
+    """intp once it serves, which said `before` until then."""
+    intp = serve(port, *options)
+    said = ""
+    while "serving" not in (line := intp.stderr.readline()):
+        if not line:
             sys.exit(f"exit {intp.wait()} and never serving")
+        said += line
+    if before not in said:
+        sys.exit(f"no {before!r} before it serves: {said!r}")
     return intp
 
 
@@ -64,7 +70,8 @@ while time.monotonic() < end:
     if intp.wait(timeout=60):
         sys.exit(f"exit {intp.returncode} after SIGTERM")
 
-intp = serving(port)
+intp = serving(port, f"--pid={os.getpid()}",
+               before=": of the whole host, not only of the target")
 try:
     conn = http.client.HTTPConnection("127.0.0.1", port, timeout=60)
     conn.request("GET", "/metrics")

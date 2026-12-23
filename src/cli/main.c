@@ -587,6 +587,7 @@ static int run_sampling(const struct intp_options *opts,
 			.ready = announce_server,
 		};
 
+		intp_core_print_caveats(stderr, ctx);
 		rc = intp_core_serve_prometheus_ex(ctx, &so);
 		intp_close(ctx);
 		if (rc == -ENOSYS) {
@@ -638,6 +639,8 @@ static int run_sampling(const struct intp_options *opts,
 		intp_close(ctx);
 		return 1;
 	}
+
+	intp_core_print_caveats(stderr, ctx);
 
 	struct sigaction sigact = {.sa_handler = on_signal};
 
