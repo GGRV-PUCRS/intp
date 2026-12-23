@@ -43,7 +43,7 @@ struct ctrl_list {
 /* The kernel lets a thread into the monitoring groups of its own control group
  * only. intp has one, always of the same name, in each control group that has
  * a thread of the target. For the whole host it makes none and reads the
- * control group itself. */
+ * control groups themselves. */
 static struct {
 	struct ctrl_list ctrl;
 	char name[32];
@@ -286,6 +286,18 @@ find_counter(const struct resctrl_event *ev, ino_t id)
 	return NULL;
 }
 
+static int add_counter(struct resctrl_event *ev, struct resctrl_counter c)
+{
+	struct resctrl_counter *v =
+		realloc(ev->v, (size_t)(ev->n + 1) * sizeof(*v));
+
+	if (!v)
+		return -1;
+	v[ev->n++] = c;
+	ev->v = v;
+	return 0;
+}
+
 /* The counters of one group. Some CPUs (AMD) have no count for a cache where
  * the group has moved nothing yet ("Unavailable"), and that is no failure.
  * For a cache that had a count, it means that this one is lost. */
@@ -309,27 +321,46 @@ static int read_counters(const char *base, const char *file,
 
 		int got = read_counter(p, &c);
 
-		if (got < 0) {
+		if (got > 0) {
+			rc = add_counter(now, c);
+		} else if (got < 0) {
 			rc = -1;
-		} else if (got == 0) {
-			if (find_counter(last, c.id)) {
-				errno = ENODATA;
-				rc = -1;
-			}
-		} else {
-			struct resctrl_counter *v =
-				realloc(now->v,
-					(size_t)(now->n + 1) * sizeof(*v));
-
-			if (v) {
-				v[now->n++] = c;
-				now->v = v;
-			} else {
-				rc = -1;
-			}
+		} else if (find_counter(last, c.id)) {
+			errno = ENODATA;
+			rc = -1;
 		}
 	}
 	closedir(d);
+	return rc;
+}
+
+/* The whole host is every control group, and they come and go. The count of
+ * one has those of its monitoring groups in it, so these are in the list too,
+ * with a count of 0: what one of them had counted goes away with it. */
+static int list_host(struct resctrl_event *now)
+{
+	struct ctrl_list l = {0};
+	int rc = control_groups(&l);
+
+	for (int i = 0; rc == 0 && i < l.n; i++) {
+		char groups[RESCTRL_PATH_MAX];
+		struct dirent *e;
+
+		in_ctrl(groups, l.v[i], "mon_groups");
+
+		DIR *d = procutil_opendir(groups);
+
+		while (rc == 0 && d && (e = readdir(d)) != NULL) {
+			struct resctrl_counter c = {.id = e->d_ino};
+
+			if (e->d_name[0] != '.')
+				rc = add_counter(now, c);
+		}
+		if (d)
+			closedir(d);
+	}
+	free(g_tgt.ctrl.v);
+	g_tgt.ctrl = l;
 	return rc;
 }
 
@@ -337,7 +368,8 @@ int resctrl_read_event(const char *file, struct resctrl_event *ev,
 		       unsigned long long *held, unsigned long long *counted)
 {
 	struct resctrl_event now = {0};
-	int rc = 0;
+	int rc = g_tgt.host ? list_host(&now) : 0;
+	int groups = now.n;
 
 	for (int i = 0; rc == 0 && i < g_tgt.ctrl.n; i++) {
 		char base[RESCTRL_PATH_MAX];
@@ -345,7 +377,7 @@ int resctrl_read_event(const char *file, struct resctrl_event *ev,
 		in_group(base, g_tgt.ctrl.v[i], "mon_data");
 		rc = read_counters(base, file, ev, &now);
 	}
-	if (rc == 0 && now.n == 0) {
+	if (rc == 0 && now.n == groups) {
 		errno = ENODATA;
 		rc = -1;
 	}
@@ -366,7 +398,7 @@ int resctrl_read_event(const char *file, struct resctrl_event *ev,
 
 		if (c)
 			kept++;
-		else if (g_tgt.host)
+		else if (g_tgt.host && i >= groups)
 			rc = INTP_CORE_REBASED;
 		*held += now.v[i].v;
 		if (intp_core_count(&from, now.v[i].v, &n) != 0)
@@ -695,8 +727,6 @@ int resctrl_target_group_acquire(const pid_t *pids, size_t n_pids,
 
 	g_tgt.host = n_pids == 0 && !cgroup_path;
 	if (g_tgt.host) {
-		if (ctrl_add(&g_tgt.ctrl, ".") != 0)
-			return -1;
 		g_tgt.refcount = 1;
 		return 0;
 	}

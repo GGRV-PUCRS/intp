@@ -299,30 +299,70 @@ static void test_newborn(void)
 	take_resctrl();
 }
 
-/* The whole host: the group was there before intp, and so may be what a cache
- * says that it counted. */
+static void put_host_l3(const char *ctrl, int cache, const char *event,
+			const char *count)
+{
+	char p[128];
+
+	snprintf(p, sizeof(p), "/sys/fs/resctrl/%s/mon_data/mon_L3_%02d/%s",
+		 ctrl, cache, event);
+	put(p, "%s\n", count);
+}
+
+/* The whole host: the groups were there before intp, and so may be what a
+ * cache says that they counted. */
 static void test_host(void)
 {
 	const struct intp_core_backend *b = backend("mbw", "resctrl_mbm");
-	static const char l3_0[] =
-		"/sys/fs/resctrl/mon_data/mon_L3_00/mbm_total_bytes";
-	static const char l3_1[] =
-		"/sys/fs/resctrl/mon_data/mon_L3_01/mbm_total_bytes";
+	const struct intp_core_backend *occ = backend("llcocc", "resctrl");
 
 	put_resctrl(1);
 	target.cgroup_path = NULL;
 	intp_core_target_set(&target);
-	put(l3_0, "1000\n");
-	put(l3_1, "Unavailable\n");
+	put_host_l3(".", 0, MBM, "Unavailable");
+	put_host_l3(".", 1, MBM, "Unavailable");
+	INTP_EXPECT(b->init() < 0);
+	put_host_l3(".", 0, MBM, "1000");
 	INTP_EXPECT_EQ(b->init(), 0);
 	INTP_EXPECT(!is_there(in_group(".", "")));
-	put(l3_0, "1050\n");
+	put_host_l3(".", 0, MBM, "1050");
 	EXPECT_SAMPLE(b, 1, 5);
-	put(l3_1, "5000\n");
+	put_host_l3(".", 1, MBM, "5000");
 	EXPECT_SAMPLE(b, 1, REBASED);
-	put(l3_1, "5030\n");
+	put_host_l3(".", 1, MBM, "5030");
 	EXPECT_SAMPLE(b, 1, 3);
+
+	/* What the default control group counts leaves the others out. */
+	put_control_group("web", "101\n");
+	put_host_l3("web", 0, MBM, "2000");
+	EXPECT_SAMPLE(b, 1, REBASED);
+	put_host_l3("web", 0, MBM, "2020");
+	put_host_l3(".", 0, MBM, "1060");
+	EXPECT_SAMPLE(b, 1, 3);
+	put_host_l3(".", 0, OCCUPANCY, "150");
+	put_host_l3(".", 1, OCCUPANCY, "50");
+	put_host_l3("web", 0, OCCUPANCY, "300");
+	INTP_EXPECT_EQ(occ->init(), 0);
+	EXPECT_SAMPLE(occ, 1, 50);
+
+	/* One that goes away takes along what it had counted, and the others
+	 * counted more than that. The same for a monitoring group, which is
+	 * in the count of its control group. */
+	remove_tree(in_root("/sys/fs/resctrl/web"));
+	put_host_l3(".", 0, MBM, "9060");
+	EXPECT_SAMPLE(b, 1, REBASED);
+	EXPECT_SAMPLE(occ, 1, 20);
+	put("/sys/fs/resctrl/mon_groups/new/tasks", "%s", "");
+	put_host_l3(".", 0, MBM, "9070");
+	EXPECT_SAMPLE(b, 1, 1);
+	INTP_EXPECT(rmdir(in_root("/sys/fs/resctrl/mon_groups/other")) == 0);
+	put_host_l3(".", 0, MBM, "9080");
+	EXPECT_SAMPLE(b, 1, REBASED);
+	put_host_l3(".", 0, MBM, "9090");
+	EXPECT_SAMPLE(b, 1, 1);
 	b->cleanup();
+	occ->cleanup();
+	INTP_EXPECT(is_there("/sys/fs/resctrl/mon_groups/new"));
 	take_resctrl();
 }
 
