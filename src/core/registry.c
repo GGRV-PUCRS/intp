@@ -210,21 +210,24 @@ int intp_core_read_backend(const struct intp_core_ops *b,
 	return rc == 0 && reopened ? INTP_CORE_REBASED : rc;
 }
 
+bool intp_core_names_backend(const char *name, const char *metric,
+			     const char *id)
+{
+	size_t n = strlen(metric);
+
+	if (strncmp(name, metric, n) == 0 && name[n] == ':')
+		name += n + 1;
+	return strcmp(name, id) == 0;
+}
+
 static bool backend_disabled(const struct intp_ctx *ctx,
 			     const struct intp_core_backend *b)
 {
-	const char *const *p;
-	char spec[80];
+	const char *const *p = ctx->opts.disabled_backends;
 
-	if (!ctx->opts.disabled_backends)
-		return false;
-
-	/* Match either the bare backend id or "metric:id". */
-	snprintf(spec, sizeof(spec), "%s:%s", b->metric, b->id);
-	for (p = ctx->opts.disabled_backends; *p; p++) {
-		if (strcmp(*p, b->id) == 0 || strcmp(*p, spec) == 0)
+	for (; p && *p; p++)
+		if (intp_core_names_backend(*p, b->metric, b->id))
 			return true;
-	}
 	return false;
 }
 

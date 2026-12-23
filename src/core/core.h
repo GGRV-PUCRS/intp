@@ -412,6 +412,9 @@ void intp_core_cleanup_backends(struct intp_ctx *ctx);
 int intp_core_force_backend(struct intp_ctx *ctx, const char *metric,
 			    const char *backend_id);
 void intp_core_disable_metric(struct intp_ctx *ctx, const char *metric);
+/* Whether `name`, "id" or "metric:id", stands for this backend. */
+bool intp_core_names_backend(const char *name, const char *metric,
+			     const char *id);
 
 /* Frozen short-name order: netp nets blk mbw llcmr llcocc cpu. */
 extern const char *const intp_core_metric_short_names[INTP_CORE_METRICS_COUNT];

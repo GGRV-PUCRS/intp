@@ -27,6 +27,7 @@
 #ifndef INTP_PORTABLE_H
 #define INTP_PORTABLE_H
 
+#include <stdbool.h>
 #include <stddef.h>
 
 #include "../../core/core.h"
@@ -55,15 +56,26 @@ int intp_portable_select_and_init(void);
  * Safe to call without a prior intp_portable_select_and_init(). */
 void intp_portable_read(size_t i, struct intp_core_sample *out);
 
-/* Operator override (--force-backend metric:backend_id), recorded before
- * intp_portable_select_and_init(): the named backend is bound if its
- * probe and init pass, regardless of --engine; otherwise normal selection
- * runs and a warning is printed. `metric` is the short name ("schedlat").
- * Returns 0 when the pair exists, -ENOENT otherwise. */
+/* What the operator chose, recorded before intp_portable_select_and_init().
+ * Each returns -ENOENT when there is no such metric or backend.
+ *
+ * --disable-metric: the metric reads unavailable. */
+int intp_portable_disable_metric(const char *metric);
+
+/* --disable-backend: `name` is "id", for every metric that has it, or
+ * "metric:id". */
+int intp_portable_disable_backend(const char *name);
+
+/* --force-backend: the named backend is bound if its probe and init pass,
+ * regardless of --engine; otherwise normal selection runs and a warning is
+ * printed. Returns -ECANCELED when it was disabled before. */
 int intp_portable_force(const char *metric, const char *backend_id);
 
-/* Drop every recorded override (also done by intp_portable_cleanup). */
-void intp_portable_force_clear(void);
+/* Drop all of these (also done by intp_portable_cleanup). */
+void intp_portable_forget_choices(void);
+
+/* Whether --disable-metric named metric i. */
+bool intp_portable_disabled(size_t i);
 
 /* Backend id bound for metric i after intp_portable_select_and_init(),
  * or NULL when the metric is unavailable. */

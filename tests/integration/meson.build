@@ -48,6 +48,22 @@ test('cli/force-backend-in-schema',
      depends: intp_exe,
 )
 
+# --disable-metric and --disable-backend also reach the portable metrics.
+test('cli/disable-portable',
+     find_program('sh'),
+     args: ['-c', '''
+        steal() {
+                @0@ --experimental --portable-metrics --print-schema "$@" |
+                        grep -A6 '"system.portable.steal"'
+        }
+        steal | grep -q '"backend": "proc_stat"' || exit 1
+        steal --disable-metric steal | grep -q '"disabled": true' || exit 1
+        steal --disable-backend proc_stat | grep -q '"available": false'
+     '''.format(meson.project_build_root() / 'src/cli/intp')],
+     suite: 'integration',
+     depends: intp_exe,
+)
+
 # Plugin loader (ADR-0004): with the hello-world example built, loading it
 # via --plugin-dir publishes its metric (app.hello.tick, starting at 0,
 # proving init + private storage + the sample loop), and --disable-plugin

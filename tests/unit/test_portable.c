@@ -93,7 +93,7 @@ static void test_force_lookup(void)
 	INTP_EXPECT_EQ(intp_portable_force("psp", "no_such"), -ENOENT);
 	INTP_EXPECT_EQ(intp_portable_force("no_such", "proc_stat"), -ENOENT);
 	INTP_EXPECT_EQ(intp_portable_force(NULL, "proc_stat"), -ENOENT);
-	intp_portable_force_clear();
+	intp_portable_forget_choices();
 }
 
 /* Chain introspection: every metric lists at least one candidate, and

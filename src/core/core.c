@@ -163,6 +163,28 @@ static int resolve_target(struct intp_ctx *ctx, const struct intp_options *opts)
 	return 0;
 }
 
+/* --force-backend, for a core metric or for one of the portable provider. */
+static void force_backend(struct intp_ctx *ctx, const struct intp_core_force *f)
+{
+	int rc = intp_core_force_backend(ctx, f->metric, f->backend_id);
+	const char *why = NULL;
+
+	if (rc == -ENOENT) {
+		rc = intp_portable_force(f->metric, f->backend_id);
+		if (rc == 0 && !ctx->portable_enabled)
+			why = " needs --experimental --portable-metrics";
+	}
+	if (rc == -ENOENT)
+		why = ": no such metric or backend (see --list-backends)";
+	else if (rc == -ECANCELED)
+		why = ": left out by --disable-metric or --disable-backend";
+	else if (rc)
+		why = " failed (probe rejected); keeping the selected backend";
+	if (why)
+		fprintf(stderr, "intp: --force-backend %s:%s%s\n", f->metric,
+			f->backend_id, why);
+}
+
 int intp_core_open_ex(const struct intp_options *opts,
 		      const struct intp_core_extras *extras,
 		      struct intp_ctx **out)
@@ -278,12 +300,14 @@ int intp_core_open_ex(const struct intp_options *opts,
 		return rc;
 	}
 
-	if (extras && extras->disabled_metrics) {
-		const char *const *p;
-
-		for (p = extras->disabled_metrics; *p; p++)
-			intp_core_disable_metric(ctx, *p);
+	/* The portable provider has its own chains. */
+	for (const char *const *p = extras ? extras->disabled_metrics : NULL;
+	     p && *p; p++) {
+		intp_core_disable_metric(ctx, *p);
+		(void)intp_portable_disable_metric(*p);
 	}
+	for (const char *const *p = ctx->opts.disabled_backends; p && *p; p++)
+		(void)intp_portable_disable_backend(*p);
 
 	/* Selection or init binding nothing is not an open() failure:
 	 * the context stays introspectable (--print-schema explains why
@@ -293,46 +317,8 @@ int intp_core_open_ex(const struct intp_options *opts,
 	/* Operator forcing overrides the selection before init (the
 	 * v2.1 flow: --force-backend falls back to normal selection
 	 * when the forced backend's probe rejects). */
-	if (extras) {
-		for (size_t i = 0; i < extras->n_forces; i++) {
-			const struct intp_core_force *fc = &extras->forces[i];
-
-			int frc = intp_core_force_backend(ctx, fc->metric,
-							  fc->backend_id);
-
-			/* A system.portable.* metric is forced in its
-			 * own provider, below. */
-			if (frc == -ENOENT &&
-			    intp_portable_force(fc->metric, fc->backend_id) ==
-				    0) {
-				if (!ctx->portable_enabled)
-					fprintf(stderr,
-						"intp: --force-backend %s:%s "
-						"needs --experimental "
-						"--portable-metrics\n",
-						fc->metric, fc->backend_id);
-				continue;
-			}
-			if (frc == -ENOENT)
-				fprintf(stderr,
-					"intp: --force-backend %s:%s: no such "
-					"metric or backend (see "
-					"--list-backends)\n",
-					fc->metric, fc->backend_id);
-			else if (frc == -ECANCELED)
-				fprintf(stderr,
-					"intp: --force-backend %s:%s: left out "
-					"by --disable-metric or "
-					"--disable-backend\n",
-					fc->metric, fc->backend_id);
-			else if (frc != 0)
-				fprintf(stderr,
-					"intp: --force-backend %s:%s failed "
-					"(probe rejected); keeping the "
-					"selected backend\n",
-					fc->metric, fc->backend_id);
-		}
-	}
+	for (size_t i = 0; extras && i < extras->n_forces; i++)
+		force_backend(ctx, &extras->forces[i]);
 
 	(void)intp_core_init_backends(ctx);
 	for (size_t m = 0; m < INTP_CORE_METRICS_COUNT; m++) {
@@ -351,7 +337,7 @@ int intp_core_open_ex(const struct intp_options *opts,
 	if (ctx->portable_enabled)
 		(void)intp_portable_select_and_init();
 	else
-		intp_portable_force_clear();
+		intp_portable_forget_choices();
 
 	for (size_t m = 0; m < INTP_CORE_METRICS_COUNT; m++) {
 		ctx->schema[m].name = intp_core_metric_names[m];
@@ -675,6 +661,8 @@ int intp_core_print_schema(struct intp_ctx *ctx, int fd)
 
 			fprintf(f, "      \"available\": %s",
 				pb ? "true" : "false");
+			if (intp_portable_disabled(i))
+				fprintf(f, ",\n      \"disabled\": true");
 			if (pb)
 				fprintf(f, ",\n      \"backend\": \"%s\"", pb);
 			fprintf(f, "\n    }%s\n", (i + 1 < n) ? "," : "");

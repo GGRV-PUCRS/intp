@@ -90,6 +90,7 @@ struct portable_backend {
 	unsigned int lineage; /* enum intp_core_lineage; 0 = stable */
 	bool of_cgroup;	      /* is opened again when the target is a cgroup
 			       * that was created again */
+	bool disabled;	      /* --disable-backend */
 	int (*probe)(void);
 	int (*init)(void);
 	intp_core_read_fn read; /* the contract of the core backends */
@@ -102,6 +103,7 @@ struct portable_metric {
 	int n_backends;
 	struct portable_backend *active; /* selected at probe time */
 	struct portable_backend *forced; /* --force-backend, or NULL */
+	bool disabled;			 /* --disable-metric */
 	struct intp_core_base base;
 };
 
@@ -1406,6 +1408,12 @@ enum intp_unit intp_portable_unit(size_t i)
 					 : INTP_UNIT_UNSPECIFIED;
 }
 
+/* Whether the operator lets backend b be chosen. */
+static bool portable_allowed(const struct portable_backend *b)
+{
+	return !b->disabled && intp_core_lineage_allowed(b->lineage);
+}
+
 /* Ported metric_select_backend(): first backend whose probe passes. */
 static int portable_select_backend(struct portable_metric *m)
 {
@@ -1418,7 +1426,7 @@ static int portable_select_backend(struct portable_metric *m)
 
 		if (!b || !b->probe)
 			continue;
-		if (!intp_core_lineage_allowed(b->lineage))
+		if (!portable_allowed(b))
 			continue;
 		if (b->probe() == 0) {
 			m->active = b;
@@ -1450,7 +1458,7 @@ static int portable_init_metric(struct portable_metric *m)
 
 		if (!b || !b->init)
 			continue;
-		if (!intp_core_lineage_allowed(b->lineage))
+		if (!portable_allowed(b))
 			continue;
 		/* Re-check the probe when falling through. */
 		if (i > start && b->probe && b->probe() != 0)
@@ -1467,31 +1475,77 @@ static int portable_init_metric(struct portable_metric *m)
 	return -1;
 }
 
-int intp_portable_force(const char *metric, const char *backend_id)
+static struct portable_metric *portable_find(const char *metric)
 {
-	if (!metric || !backend_id)
+	for (size_t i = 0; i < INTP_PORTABLE_COUNT; i++)
+		if (strcmp(portable_all[i]->metric_name, metric) == 0)
+			return portable_all[i];
+	return NULL;
+}
+
+int intp_portable_disable_metric(const char *metric)
+{
+	struct portable_metric *m = portable_find(metric);
+
+	if (!m)
 		return -ENOENT;
+	m->disabled = true;
+	return 0;
+}
+
+int intp_portable_disable_backend(const char *name)
+{
+	int rc = -ENOENT;
+
 	for (size_t i = 0; i < INTP_PORTABLE_COUNT; i++) {
 		struct portable_metric *m = portable_all[i];
 
-		if (strcmp(m->metric_name, metric) != 0)
-			continue;
 		for (int j = 0; j < m->n_backends; j++) {
-			if (strcmp(m->backends[j]->backend_id, backend_id) ==
-			    0) {
-				m->forced = m->backends[j];
-				return 0;
+			struct portable_backend *b = m->backends[j];
+
+			if (intp_core_names_backend(name, m->metric_name,
+						    b->backend_id)) {
+				b->disabled = true;
+				rc = 0;
 			}
 		}
-		return -ENOENT;
+	}
+	return rc;
+}
+
+int intp_portable_force(const char *metric, const char *backend_id)
+{
+	struct portable_metric *m =
+		metric && backend_id ? portable_find(metric) : NULL;
+
+	for (int j = 0; m && j < m->n_backends; j++) {
+		struct portable_backend *b = m->backends[j];
+
+		if (strcmp(b->backend_id, backend_id) != 0)
+			continue;
+		if (m->disabled || b->disabled)
+			return -ECANCELED;
+		m->forced = b;
+		return 0;
 	}
 	return -ENOENT;
 }
 
-void intp_portable_force_clear(void)
+void intp_portable_forget_choices(void)
 {
-	for (size_t i = 0; i < INTP_PORTABLE_COUNT; i++)
-		portable_all[i]->forced = NULL;
+	for (size_t i = 0; i < INTP_PORTABLE_COUNT; i++) {
+		struct portable_metric *m = portable_all[i];
+
+		m->forced = NULL;
+		m->disabled = false;
+		for (int j = 0; j < m->n_backends; j++)
+			m->backends[j]->disabled = false;
+	}
+}
+
+bool intp_portable_disabled(size_t i)
+{
+	return i < INTP_PORTABLE_COUNT && portable_all[i]->disabled;
 }
 
 /* Bind the operator-forced backend (engine ignored). 0 on success. */
@@ -1526,6 +1580,8 @@ int intp_portable_select_and_init(void)
 	for (size_t i = 0; i < INTP_PORTABLE_COUNT; i++) {
 		struct portable_metric *m = portable_all[i];
 
+		if (m->disabled)
+			continue;
 		if (!m->forced || portable_bind_forced(m) != 0) {
 			portable_select_backend(m);
 			if (!m->active || portable_init_metric(m) != 0)
@@ -1577,6 +1633,6 @@ void intp_portable_cleanup(void)
 				b->cleanup();
 		}
 		m->active = NULL;
-		m->forced = NULL;
 	}
+	intp_portable_forget_choices();
 }

@@ -114,14 +114,14 @@ static const char usage_text[] =
 	"(only the\n"
 	"                             eBPF lineage, across-intp v3.3; alias "
 	"v3.3)\n"
-	"      --disable-backend NAME force a core backend off (NAME or "
+	"      --disable-backend NAME force a backend off (NAME or "
 	"metric:NAME)\n"
 	"      --force-backend M:ID   force a backend, e.g. mbw:resctrl_mbm "
 	"or\n"
 	"                             schedlat:ebpf_schedlat (repeatable; "
 	"overrides\n"
 	"                             --engine for that metric)\n"
-	"      --disable-metric M     skip core metric M entirely\n"
+	"      --disable-metric M     skip metric M entirely\n"
 	"\n"
 	"Hardware overrides (0/absent = autodetect):\n"
 	"      --nic-speed-bps N      link capacity for netp, in bytes/s\n"
@@ -353,9 +353,10 @@ static int run_list_backends(struct intp_ctx *ctx)
 	for (size_t m = 0; m < INTP_CORE_METRICS_COUNT; m++) {
 		const struct intp_core_selection *sel = &ctx->sel[m];
 		const char *bid = sel->active ? sel->active->id : "none";
-		const char *desc = sel->active
-					   ? sel->active->description
-					   : "no backend probed successfully";
+		const char *desc = sel->active	   ? sel->active->description
+				   : sel->disabled ? "disabled by operator"
+						   : "no backend probed "
+						     "successfully";
 
 		printf("  %-7s %-22s %s\n", sel->metric, bid, desc);
 	}

@@ -12,6 +12,7 @@
 #include <sys/stat.h>
 
 #include <dirent.h>
+#include <errno.h>
 #include <math.h>
 #include <stdarg.h>
 #include <stdio.h>
@@ -1017,6 +1018,68 @@ static void test_threads(void)
 	intp_core_target_set(&target);
 }
 
+/* The metrics chosen after `metric` and `name` were disabled, if any. */
+static void choose(const char *metric, const char *name)
+{
+	intp_portable_cleanup();
+	if (metric)
+		INTP_EXPECT_EQ(intp_portable_disable_metric(metric), 0);
+	if (name)
+		INTP_EXPECT_EQ(intp_portable_disable_backend(name), 0);
+	INTP_EXPECT_EQ(intp_portable_select_and_init(), 0);
+}
+
+/* The portable metrics follow --disable-metric and --disable-backend: the
+ * next backend of the chain, or none. */
+static void test_portable_disabled(void)
+{
+	size_t i, steal;
+
+	target.n_pids = 1;
+	target.pids[0] = 500;
+	intp_core_target_set(&target);
+	put_wait(500, 5000);
+	put_steal(0, 0);
+	put("/proc/pressure/cpu", "some avg10=0.00 total=1000\n");
+
+	choose(NULL, NULL);
+	i = portable("schedlat", "schedstat_pid");
+	steal = portable("steal", "proc_stat");
+	choose(NULL, "schedstat_pid");
+	(void)portable("schedlat", "psi_cpu_system");
+	choose(NULL, "schedlat:schedstat_pid");
+	(void)portable("schedlat", "psi_cpu_system");
+	INTP_EXPECT(!intp_portable_disabled(i));
+	choose(NULL, "steal:proc_stat");
+	(void)portable("schedlat", "schedstat_pid");
+	INTP_EXPECT(!intp_portable_backend(steal));
+	choose("schedlat", NULL);
+	(void)portable("steal", "proc_stat");
+	INTP_EXPECT(!intp_portable_backend(i));
+	INTP_EXPECT(intp_portable_disabled(i));
+	INTP_EXPECT(!intp_portable_disabled(steal));
+
+	/* A disabled one cannot be forced. */
+	INTP_EXPECT_EQ(intp_portable_force("schedlat", "psi_cpu_system"),
+		       -ECANCELED);
+	INTP_EXPECT_EQ(intp_portable_disable_backend("proc_stat"), 0);
+	INTP_EXPECT_EQ(intp_portable_force("steal", "proc_stat"), -ECANCELED);
+
+	/* One of another metric, and what does not exist. */
+	INTP_EXPECT_EQ(intp_portable_disable_metric("cpu"), -ENOENT);
+	INTP_EXPECT_EQ(intp_portable_disable_backend("schedthr:schedstat_pid"),
+		       -ENOENT);
+	INTP_EXPECT_EQ(intp_portable_disable_backend("steal"), -ENOENT);
+
+	/* The next context starts without them. */
+	choose(NULL, NULL);
+	(void)portable("schedlat", "schedstat_pid");
+	(void)portable("steal", "proc_stat");
+	intp_portable_cleanup();
+	target.n_pids = 0;
+	intp_core_target_set(&target);
+}
+
 int main(void)
 {
 	INTP_TEST_BEGIN("backends/proc-counters");
@@ -1048,6 +1111,7 @@ int main(void)
 	test_llcocc_group();
 	test_steal();
 	test_threads();
+	test_portable_disabled();
 
 	procutil_set_root("");
 	remove_tree(root);
