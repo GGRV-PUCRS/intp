@@ -45,6 +45,23 @@ static void write_cg_file(const char *dir, const char *name, const char *body)
 	}
 }
 
+/* Remove a directory and the files write_cg_file() made in it. */
+static void rm_cg_dir(const char *dir)
+{
+	static const char *const names[] = {
+		"cgroup.controllers",
+		"cpu.max",
+		"cpuset.cpus.effective",
+	};
+	char p[512];
+
+	for (size_t i = 0; i < sizeof(names) / sizeof(names[0]); i++) {
+		snprintf(p, sizeof(p), "%s/%s", dir, names[i]);
+		unlink(p);
+	}
+	INTP_EXPECT(rmdir(dir) == 0);
+}
+
 static int near(double a, double b)
 {
 	double d = a - b;
@@ -91,6 +108,10 @@ static void test_cpu_capacity(void)
 	INTP_EXPECT(near(procutil_cgroup_cpu_capacity(leaf), 1.0));
 
 	INTP_EXPECT(procutil_cgroup_cpu_capacity(NULL) <= 0.0);
+
+	rm_cg_dir(leaf);
+	rm_cg_dir(child);
+	rm_cg_dir(top);
 }
 
 /* eBPF per-cgroup blk decides by request owner only when the target has
@@ -132,6 +153,9 @@ static void test_has_controller(void)
 	snprintf(missing, sizeof(missing), "%s/absent", top);
 	INTP_EXPECT_EQ(procutil_cgroup_has_controller(missing, "io"), -1);
 	INTP_EXPECT_EQ(procutil_cgroup_has_controller(NULL, "io"), -1);
+
+	rm_cg_dir(child);
+	rm_cg_dir(top);
 }
 
 /* Build a fake nested cgroup tree (top has NO direct procs, the payload
