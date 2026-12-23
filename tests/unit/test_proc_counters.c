@@ -779,6 +779,16 @@ static void put_wait(int tid, long long wait_ns)
 	put(p, "5 %lld 1\n", wait_ns);
 }
 
+/* When it began, in ticks since boot. */
+static void put_start(int tid, const char *ticks)
+{
+	char p[64];
+
+	snprintf(p, sizeof(p), "/proc/%d/task/%d/stat", tid, tid);
+	put(p, "%d (a) b) S 1 1 1 0 -1 0 1 2 3 4 5 6 0 0 20 0 1 0 %s 0\n", tid,
+	    ticks);
+}
+
 /* schedlat follows each thread. One that a scan leaves out must not count
  * as new in the next one, with all that it waited in its life. */
 static void test_threads(void)
@@ -807,6 +817,26 @@ static void test_threads(void)
 
 	/* 1000 and 5000 ns since the start. */
 	put_wait(301, 9000000005000);
+	t[2] = intp_core_now();
+	v = read_portable(i);
+	t[3] = intp_core_now();
+	INTP_EXPECT(v >= all / (t[3] - t[0]) * 0.999 &&
+		    v <= all / (t[2] - t[1]) * 1.001);
+
+	/* Two that were not in the list: one is new, with 6000 ns, and the
+	 * other one was there before. */
+	put("/proc/300/task/302/comm", "a thread\n");
+	put_wait(302, 6000);
+	put_start(302, "99999999999");
+	put("/proc/300/task/303/comm", "a thread\n");
+	put_wait(303, 9000000000000);
+	put_start(303, "1");
+	t[0] = intp_core_now();
+	v = read_portable(i);
+	t[1] = intp_core_now();
+	INTP_EXPECT(v >= all / (t[1] - t[2]) * 0.999 &&
+		    v <= all / (t[0] - t[3]) * 1.001);
+	put_wait(303, 9000000006000);
 	t[2] = intp_core_now();
 	v = read_portable(i);
 	t[3] = intp_core_now();

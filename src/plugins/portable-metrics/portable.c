@@ -67,6 +67,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 #include <unistd.h>
 
 #include "../../backends/common/perfev.h"
@@ -199,9 +200,10 @@ static int proc_stat_steal(unsigned long long *steal, unsigned long long *total)
  * per-TID baseline:
  *
  *   - known TID:  delta = cur - prev, clamped at 0 per TID (TID reuse);
- *   - new TID:    delta = cur. The thread was born inside the interval, so
- *                 its whole counter belongs to it. The map is seeded at
- *                 init(), so this only applies to threads born mid-run;
+ *   - new TID:    delta = cur when the thread was born since the last scan:
+ *                 its whole counter belongs to the interval. One that is
+ *                 older joined the target, or was behind the cap, and only
+ *                 gets a baseline (born_since());
  *   - exited TID: drops out of the map; its last partial interval is lost.
  *
  * Per-TID baselines replace the old delta over a SUM of counters, where one
@@ -221,7 +223,8 @@ struct tidacc {
 	struct tid_ent *prev; /* last interval's baselines */
 	struct tid_ent *cur;  /* scratch, swapped with prev after each scan */
 	int valid;
-	int capped; /* last collection hit PORTABLE_MAX_TIDS */
+	int capped;	       /* last collection hit PORTABLE_MAX_TIDS */
+	unsigned long long at; /* of the last scan, in ticks since boot */
 };
 
 static pid_t tid_buf[PORTABLE_MAX_TIDS];
@@ -301,6 +304,35 @@ static void tidmap_put(struct tid_ent *map, pid_t tid, unsigned long long val)
 	}
 }
 
+static unsigned long long ticks_since_boot(void)
+{
+	unsigned long long hz = (unsigned long long)sysconf(_SC_CLK_TCK);
+	struct timespec ts;
+
+	clock_gettime(CLOCK_BOOTTIME, &ts);
+	return (unsigned long long)ts.tv_sec * hz +
+	       (unsigned long long)ts.tv_nsec / (1000000000ull / hz);
+}
+
+/* Whether a thread is not older than `at`: field 22 of its stat. One that a
+ * scan did not have can be: it was behind the cap, or it moved in. */
+static int born_since(pid_t tid, unsigned long long at)
+{
+	char path[80], buf[1024];
+
+	snprintf(path, sizeof(path), "/proc/%d/task/%d/stat", (int)tid,
+		 (int)tid);
+
+	const char *p = procutil_read_file(path, buf, sizeof(buf)) > 0
+				? strrchr(buf, ')')
+				: NULL;
+
+	/* From the state, which is field 3. */
+	for (int field = 2; p && field < 22; field++)
+		p = strchr(p + 1, ' ');
+	return p && strtoull(p, NULL, 10) >= at;
+}
+
 /* Read every target TID into a->cur and, when `delta` is non-NULL, sum the
  * per-TID deltas against a->prev. Returns -1 when no TID was readable, or
  * when one that is there was not: left out of the baselines, it would count
@@ -308,6 +340,7 @@ static void tidmap_put(struct tid_ent *map, pid_t tid, unsigned long long val)
 static int tidacc_scan(struct tidacc *a, tid_reader_fn rd,
 		       unsigned long long *delta)
 {
+	unsigned long long now = ticks_since_boot();
 	int n = collect_target_tids(tid_buf, (int)PORTABLE_MAX_TIDS,
 				    &a->capped);
 
@@ -337,7 +370,7 @@ static int tidacc_scan(struct tidacc *a, tid_reader_fn rd,
 		const struct tid_ent *p = tidmap_find(a->prev, tid_buf[i]);
 
 		if (!p)
-			sum += v; /* born this interval */
+			sum += born_since(tid_buf[i], a->at) ? v : 0;
 		else if (v >= p->val)
 			sum += v - p->val;
 	}
@@ -350,6 +383,7 @@ static int tidacc_scan(struct tidacc *a, tid_reader_fn rd,
 
 	a->prev = a->cur;
 	a->cur = tmp;
+	a->at = now;
 	if (delta)
 		*delta = sum;
 	return 0;
