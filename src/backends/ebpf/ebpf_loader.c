@@ -546,9 +546,8 @@ int intp_ebpf_acquire(void)
 		/* Per-cgroup blk trusts the request owner (bio->bi_blkg)
 		 * only when the target has its own io css; otherwise the
 		 * blkcg is an ancestor and the submitter decides (ADR-0015;
-		 * v3.3 since across-intp v0.2.3). Read once, like the
-		 * cpu-norm basis; --print-schema reports it as blk
-		 * "attribution". */
+		 * v3.3 since across-intp v0.2.3). Read once;
+		 * --print-schema reports it as blk "attribution". */
 		st.cfg.target_has_io =
 			procutil_cgroup_has_controller(t->cgroup_path, "io") ==
 					1

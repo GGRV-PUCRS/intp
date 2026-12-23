@@ -119,14 +119,13 @@ static struct metric metrics[] = {
 #define N_METRICS (sizeof(metrics) / sizeof(metrics[0]))
 
 static struct intp_ctx ctx;
+static struct intp_core_target target;
 
 static void open_metrics(void)
 {
-	static struct intp_core_target t;
-
-	t.cgroup_path = cg;
-	t.disk_bw_max_bps_override = 5000000;
-	intp_core_target_set(&t);
+	target.cgroup_path = cg;
+	target.disk_bw_max_bps_override = 5000000;
+	intp_core_target_set(&target);
 	intp_core_engine_set(INTP_ENGINE_STABLE);
 
 	INTP_EXPECT_EQ(intp_core_registry_build(&ctx), 0);
@@ -212,6 +211,29 @@ static void read_all(const char *why, unsigned long long counts)
 	}
 }
 
+/* cpu is a share of `cpus` from now on, as --cpu-norm=cgroup makes it. 0
+ * removes the file. */
+static void limit_cpu(double cpus)
+{
+	char p[128];
+	FILE *f;
+
+	snprintf(p, sizeof(p), "%s/cpu.max", cg);
+	if (cpus <= 0) {
+		unlink(p);
+		return;
+	}
+	f = fopen(p, "w");
+	INTP_EXPECT_NOT_NULL(f);
+	if (!f)
+		return;
+	fprintf(f, "%.0f 100000\n", cpus * 100000);
+	fclose(f);
+	target.cpu_norm_cgroup = 1;
+	intp_core_target_set(&target);
+	metrics[1].full = 1e6 * cpus;
+}
+
 static void pass_ms(long ms)
 {
 	struct timespec t = {.tv_nsec = ms * 1000000};
@@ -289,9 +311,23 @@ int main(void)
 	write_files(cg);
 	read_all("after its cgroup came back", 5000);
 
+	/* The limit of the cgroup is the one that it has at the sample: a new
+	 * cgroup gets it after its directory, and it can change. */
+	limit_cpu(0.5);
+	pass_ms(20);
+	count += 1000;
+	write_files(cg);
+	read_all("with a limit", 1000);
+	limit_cpu(0.25);
+	pass_ms(20);
+	count += 1000;
+	write_files(cg);
+	read_all("with a lower limit", 1000);
+
 	intp_core_cleanup_backends(&ctx);
 	intp_portable_cleanup();
 	remove_files(cg);
+	limit_cpu(0);
 	INTP_EXPECT(rmdir(cg) == 0);
 	INTP_EXPECT(rmdir(top) == 0);
 	return INTP_TEST_END();

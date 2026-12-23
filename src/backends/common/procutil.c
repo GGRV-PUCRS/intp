@@ -847,7 +847,8 @@ double procutil_cgroup_cpu_capacity(const char *cgroup_path)
 		if (strcmp(dir, "/sys/fs/cgroup") == 0)
 			break;
 	}
-	return cap;
+	/* Without the cgroup its limits are not there either. */
+	return access(cgroup_path, F_OK) == 0 ? cap : -1.0;
 }
 
 int procutil_controller_listed(const char *list, const char *name)
