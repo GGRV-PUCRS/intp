@@ -162,8 +162,9 @@ struct intp_ctx;
  * Returns 0 on success; a negative errno-style code on failure, among
  * them -ESRCH, -ENOENT and -ENODEV when the process, the cgroup or the
  * tap interface of the target does not exist, -EACCES when /proc hides the
- * process from the user, and -EBUSY when the program already has a context
- * open.
+ * process from the user, -ESTALE when the cgroup was created again each time
+ * that intp opened its backends, and -EBUSY when the program already has a
+ * context open.
  */
 int intp_open(const struct intp_options *opts, struct intp_ctx **out);
 

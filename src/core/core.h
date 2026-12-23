@@ -163,6 +163,10 @@ struct intp_core_ops {
 	void (*cleanup)(void);
 };
 
+/* Which cgroup the target is now: the inode number of its directory, which
+ * the kernel does not use twice, or 0 when it is not there. */
+ino_t intp_core_target_cgroup(void);
+
 /* Note that a backend has just taken its first baseline. of_cgroup: it
  * measures the cgroup of the target, when the target is one. */
 void intp_core_start_base(struct intp_core_base *base, bool of_cgroup);
@@ -310,6 +314,7 @@ struct intp_ctx {
 	struct intp_options opts; /* shallow copy; lists owned by caller */
 	struct intp_core_target target;
 	char cgroup_path_buf[512];
+	ino_t cgroup; /* intp_core_target_cgroup() before anything was opened */
 	char tap_iface_buf[IF_NAMESIZE];
 	char host[256];
 

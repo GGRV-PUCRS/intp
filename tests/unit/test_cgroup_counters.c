@@ -1,7 +1,8 @@
 /* SPDX-License-Identifier: MIT */
 /*
  * test_cgroup_counters.c — the metrics that read the files of a cgroup:
- * what a value covers, and what happens when the counters start over.
+ * what a value covers, and what happens when the counters start over or the
+ * cgroup is created again.
  *
  * The target is a directory of the test with files in the format of the
  * kernel, all with the same count. Each metric reads 100 % at some number
@@ -10,7 +11,9 @@
 
 #include <sys/stat.h>
 
+#include <errno.h>
 #include <math.h>
+#include <stdbool.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -22,7 +25,8 @@
 #include "intp_test.h"
 
 static const char *const files[] = {
-	"cpu.stat", "io.stat", "cpu.pressure", "memory.pressure", "io.pressure",
+	"cpu.stat",	   "io.stat",	  "cpu.pressure",
+	"memory.pressure", "io.pressure", "cgroup.procs",
 };
 
 #define N_FILES (sizeof(files) / sizeof(files[0]))
@@ -61,6 +65,8 @@ static void write_files(const char *dir)
 			fprintf(f,
 				"8:0 rbytes=%llu wbytes=%llu rios=1 wios=1\n",
 				count / 2, count - count / 2);
+		else if (i == 5)
+			fprintf(f, "%d\n", (int)getpid());
 		else
 			fprintf(f,
 				"some avg10=0.00 avg60=0.00 avg300=0.00 "
@@ -102,6 +108,107 @@ static void put_another(unsigned long long start)
 	make_cgroup(start);
 	remove_files(old);
 	INTP_EXPECT(rmdir(old) == 0);
+}
+
+/* ---- a counter of the cgroup that it was opened for ---------------------- */
+
+/* As a perf event or a BPF program, it counts nothing more once that cgroup
+ * is gone. The target can restart while init() runs. */
+static ino_t opened_for;
+static int restarts;   /* in so many of the next calls */
+static bool goes_away; /* in the next one, and does not come back */
+
+static ino_t target_inode(void)
+{
+	struct stat sb;
+
+	return stat(cg, &sb) == 0 ? sb.st_ino : 0;
+}
+
+static int bound_probe(void)
+{
+	return 0;
+}
+
+static int bound_init(void)
+{
+	opened_for = target_inode();
+	if (goes_away || restarts > 0)
+		take_away();
+	goes_away = false;
+	if (restarts > 0) {
+		restarts--;
+		put_another(count);
+	}
+	return 0;
+}
+
+static int bound_read(struct intp_core_sample *out, double interval_sec)
+{
+	(void)interval_sec;
+	out->value = opened_for == target_inode() ? 50.0 : 0.0;
+	out->status = INTP_CORE_OK;
+	out->backend_id = "bound";
+	out->note = NULL;
+	return 0;
+}
+
+static const struct intp_core_backend bound = {
+	.metric = "mbw",
+	.id = "bound",
+	.description = "test backend that counts for one cgroup",
+	.model = "test",
+	.scope = "cgroup",
+	.requires = "always available",
+	.priority = INTP_PRIORITY_HIGHEST,
+	.probe = bound_probe,
+	.init = bound_init,
+	.read = bound_read,
+};
+
+INTP_BACKEND_REGISTER(bound);
+
+/* What is opened must be of the cgroup that is there in the end. */
+static void restart_while_opening(void)
+{
+	static const char *const others[] = {
+		"netp", "nets", "blk", "llcmr", "llcocc", NULL,
+	};
+	const struct intp_options opts = {
+		.target = {.kind = INTP_TARGET_CGROUP, .cgroup_path = cg},
+		.interval_ms = 20,
+	};
+	const struct intp_core_extras extras = {
+		.engine = INTP_ENGINE_STABLE,
+		.disabled_metrics = others,
+	};
+	struct intp_ctx *c = NULL;
+	struct intp_sample s;
+
+	restarts = 2;
+	INTP_EXPECT_EQ(intp_core_open_ex(&opts, &extras, &c), 0);
+	if (c && intp_core_sample(c, &s) == 0) {
+		const struct intp_metric_value *v =
+			intp_sample_find(&s, INTP_METRIC_MBW);
+
+		INTP_EXPECT(v && v->d > 0.49);
+	}
+	intp_core_close(c);
+
+	/* It gives up on one that restarts all the time. */
+	restarts = 1000;
+	INTP_EXPECT_EQ(intp_core_open_ex(&opts, &extras, &c), -ESTALE);
+	INTP_EXPECT(restarts > 900);
+	restarts = 0;
+
+	/* cpu.stat is gone, so that cpu would be that of the processes that
+	 * the cgroup had, or of the whole host. */
+	goes_away = true;
+	INTP_EXPECT_EQ(intp_core_open_ex(&opts, &extras, &c), -ENOENT);
+	put_another(count);
+
+	INTP_EXPECT_EQ(intp_core_open_ex(&opts, &extras, &c), 0);
+	intp_core_close(c);
 }
 
 /* ---- the metrics -------------------------------------------------------- */
@@ -395,8 +502,11 @@ int main(void)
 
 	intp_core_cleanup_backends(&ctx);
 	intp_portable_cleanup();
-	remove_files(cg);
+
 	limit_cpu(0);
+	restart_while_opening();
+
+	remove_files(cg);
 	INTP_EXPECT(rmdir(cg) == 0);
 	INTP_EXPECT(rmdir(top) == 0);
 	return INTP_TEST_END();

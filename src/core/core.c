@@ -13,6 +13,8 @@
 
 #include "core.h"
 
+#include <sys/stat.h>
+
 #include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -96,13 +98,15 @@ static int bind_cgroup(struct intp_ctx *ctx, const char *path)
 	struct intp_core_target *t = &ctx->target;
 	char procs[sizeof(ctx->cgroup_path_buf) + 16];
 	size_t len = strlen(path);
+	struct stat sb;
 
 	if (len >= sizeof(ctx->cgroup_path_buf))
 		return -ENAMETOOLONG;
 	memcpy(ctx->cgroup_path_buf, path, len + 1);
 	snprintf(procs, sizeof(procs), "%s/cgroup.procs", ctx->cgroup_path_buf);
-	if (access(procs, F_OK) != 0)
+	if (stat(path, &sb) != 0 || access(procs, F_OK) != 0)
 		return -ENOENT;
+	ctx->cgroup = sb.st_ino;
 	t->cgroup_path = ctx->cgroup_path_buf;
 	t->n_pids = procutil_read_cgroup_procs_rec(t->cgroup_path, t->pids,
 						   INTP_CORE_MAX_PIDS);
@@ -213,9 +217,11 @@ static void force_backend(struct intp_ctx *ctx, const struct intp_core_force *f)
 			f->backend_id, why);
 }
 
-int intp_core_open_ex(const struct intp_options *opts,
-		      const struct intp_core_extras *extras,
-		      struct intp_ctx **out)
+/* intp_core_open_ex(), or -ESTALE when the cgroup of the target went away
+ * meanwhile. */
+static int open_target(const struct intp_options *opts,
+		       const struct intp_core_extras *extras,
+		       struct intp_ctx **out)
 {
 	static const struct intp_options defaults;
 
@@ -357,6 +363,11 @@ int intp_core_open_ex(const struct intp_options *opts,
 	else if (intp_portable_select_and_init() == 0)
 		ctx->n_active++; /* one or more */
 
+	if (intp_core_target_cgroup() != ctx->cgroup) {
+		intp_core_close(ctx);
+		return -ESTALE;
+	}
+
 	for (size_t m = 0; m < INTP_CORE_METRICS_COUNT; m++) {
 		ctx->schema[m].name = intp_core_metric_names[m];
 		ctx->schema[m].unit = INTP_UNIT_RATIO;
@@ -388,6 +399,21 @@ int intp_core_open_ex(const struct intp_options *opts,
 	g_open_ctx = ctx;
 	*out = ctx;
 	return 0;
+}
+
+int intp_core_open_ex(const struct intp_options *opts,
+		      const struct intp_core_extras *extras,
+		      struct intp_ctx **out)
+{
+	int rc = -ESTALE;
+
+	/* To open takes a while, and a service may restart just then. What was
+	 * opened is of the old cgroup, or was chosen while there was none, for
+	 * the whole host: start over with the new one. Not without end: one
+	 * that cannot start may be restarted all the time. */
+	for (int i = 0; rc == -ESTALE && i < 5; i++)
+		rc = open_target(opts, extras, out);
+	return rc;
 }
 
 int intp_core_open(const struct intp_options *opts, struct intp_ctx **out)

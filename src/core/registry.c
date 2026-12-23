@@ -176,9 +176,7 @@ bool intp_core_reopening(void)
 	return g_reopening;
 }
 
-/* Which cgroup the target is now: the inode number of its directory, which
- * the kernel does not use twice, or 0 when it is not there. */
-static ino_t target_cgroup(void)
+ino_t intp_core_target_cgroup(void)
 {
 	const struct intp_core_target *t = intp_core_target_get();
 	struct stat sb;
@@ -190,14 +188,14 @@ static ino_t target_cgroup(void)
 void intp_core_start_base(struct intp_core_base *base, bool of_cgroup)
 {
 	base->at = intp_core_now();
-	base->cgroup = of_cgroup ? target_cgroup() : 0;
+	base->cgroup = of_cgroup ? intp_core_target_cgroup() : 0;
 }
 
 int intp_core_read_backend(const struct intp_core_ops *b,
 			   struct intp_core_base *base,
 			   struct intp_core_sample *out)
 {
-	ino_t cgroup = base->cgroup ? target_cgroup() : 0;
+	ino_t cgroup = base->cgroup ? intp_core_target_cgroup() : 0;
 	bool reopened = false;
 
 	if (cgroup != base->cgroup) {

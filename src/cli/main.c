@@ -480,6 +480,10 @@ static void print_open_error(const struct intp_options *o, int rc)
 	else if (rc == -ENOENT)
 		fprintf(stderr, "intp: no such cgroup: %s\n",
 			o->target.cgroup_path);
+	else if (rc == -ESTALE)
+		fprintf(stderr,
+			"intp: the cgroup is created again all the time: %s\n",
+			o->target.cgroup_path);
 	else if (rc == -ENODEV)
 		fprintf(stderr, "intp: no such network interface: %s\n",
 			o->target.tap_iface);
