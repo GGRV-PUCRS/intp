@@ -316,11 +316,10 @@ static void test_cgroup_threads_recursion(void)
 		}
 	}
 
-	pid_t tids[16];
+	pid_t *tids;
 
-	INTP_EXPECT_EQ(procutil_read_cgroup_threads_rec(top, tids, 16), 4);
-	/* The cap is honoured. */
-	INTP_EXPECT_EQ(procutil_read_cgroup_threads_rec(top, tids, 2), 2);
+	INTP_EXPECT_EQ(procutil_read_all_cgroup_threads(top, &tids), 4);
+	free(tids);
 
 	for (int i = 2; i >= 0; i--) {
 		snprintf(p, sizeof(p), "%s/cgroup.threads", dirs[i]);

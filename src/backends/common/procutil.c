@@ -373,17 +373,6 @@ int procutil_read_cgroup_procs_rec(const char *cgroup_path, pid_t *out,
 	return (int)l.n;
 }
 
-int procutil_read_cgroup_threads_rec(const char *cgroup_path, pid_t *out,
-				     size_t max)
-{
-	struct id_list l = {.v = out, .cap = max, .fixed = true};
-
-	if (!cgroup_path || !out || max == 0)
-		return 0;
-	add_cgroup_ids(&l, cgroup_path, "cgroup.threads", 0);
-	return l.partial ? -1 : (int)l.n;
-}
-
 /* The count, and the list to the caller; -1 when it is not whole. */
 static int give_ids(struct id_list *l, pid_t **out)
 {

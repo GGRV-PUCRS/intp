@@ -232,7 +232,8 @@ static pid_t tid_buf[PORTABLE_MAX_TIDS];
  * and nested k8s pods place them under the cgroup v2 "no internal
  * processes" rule), else /proc/<pid>/task of each static --pids PID.
  * *capped is set when the PORTABLE_MAX_TIDS cap was reached. Returns the
- * count, or -1 when a list cannot be read. */
+ * count, or -1 when a list cannot be read or has a thread without an ID
+ * here, one of another PID namespace. */
 static int collect_target_tids(pid_t *out, int max, int *capped)
 {
 	const struct intp_core_target *t = intp_core_target_get();
@@ -242,8 +243,20 @@ static int collect_target_tids(pid_t *out, int max, int *capped)
 	if (!t)
 		return 0;
 	if (t->cgroup_path) {
-		n = procutil_read_cgroup_threads_rec(t->cgroup_path, out,
-						     (size_t)max);
+		pid_t *all;
+		int got =
+			procutil_read_all_cgroup_threads(t->cgroup_path, &all);
+
+		if (got < 0)
+			return -1;
+		got = got < max ? got : max;
+		for (; n < got && all[n] != 0; n++)
+			out[n] = all[n];
+		free(all);
+		if (n < got) {
+			errno = ESRCH;
+			return -1;
+		}
 	} else {
 		for (int i = 0; i < t->n_pids && n < max; i++) {
 			int got = procutil_read_proc_tasks(t->pids[i], out + n,

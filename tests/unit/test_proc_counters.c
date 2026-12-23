@@ -783,6 +783,22 @@ static void test_threads(void)
 	INTP_EXPECT(isnan(read_portable(i)));
 	intp_portable_cleanup();
 	target.n_pids = 0;
+
+	/* One of another PID namespace is listed as 0, and nothing can be read
+	 * of it. */
+	target.cgroup_path = "/sys/fs/cgroup/x";
+	intp_core_target_set(&target);
+	put("/sys/fs/cgroup/x/cgroup.threads", "400\n");
+	INTP_EXPECT_EQ(intp_portable_select_and_init(), 0);
+	i = portable("schedlat", "schedstat_pid");
+	INTP_EXPECT(read_portable(i) == 0);
+	put("/sys/fs/cgroup/x/cgroup.threads", "400\n0\n");
+	put_wait(400, 9000000000000);
+	INTP_EXPECT(isnan(read_portable(i)));
+	put("/sys/fs/cgroup/x/cgroup.threads", "400\n");
+	INTP_EXPECT(read_portable(i) == 100);
+	intp_portable_cleanup();
+	target.cgroup_path = NULL;
 	intp_core_target_set(&target);
 }
 
