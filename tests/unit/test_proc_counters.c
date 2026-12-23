@@ -345,6 +345,417 @@ static void test_nets_packets(void)
 	b->cleanup();
 }
 
+/* ---- blk ---------------------------------------------------------------- */
+
+/* Of each disk "<name> <ms busy> [<requests done> [<waiting>]]", as many reads
+ * as writes; "" ends the list. */
+static void put_disks(const char *const *d)
+{
+	char text[2048];
+	size_t n = 0;
+
+	for (int i = 0; d[i][0]; i++) {
+		char p[96], name[32], stat[96];
+		unsigned int ms = 0, done = 0, waiting = 0;
+
+		(void)sscanf(d[i], "%31s %u %u %u", name, &ms, &done, &waiting);
+		snprintf(stat, sizeof(stat),
+			 "%u 0 40 7 %u 0 48 9 %u %u 16 0 0 0 0 0 0\n",
+			 (done + 1) / 2, done / 2, waiting, ms);
+		n += (size_t)snprintf(text + n, sizeof(text) - n,
+				      "%4d %7d %s %s", 8, i, name, stat);
+		snprintf(p, sizeof(p), "/sys/class/block/%s/stat", name);
+		put(p, "%s", stat);
+	}
+	put("/proc/diskstats", "%s", text);
+}
+
+#define DISKS(...) put_disks((const char *const[]){__VA_ARGS__, ""})
+
+static void put_iostats(const char *disk, int v)
+{
+	char p[96];
+
+	snprintf(p, sizeof(p), "/sys/class/block/%s/queue/iostats", disk);
+	put(p, "%d\n", v);
+}
+
+static void set_disk(const char *name)
+{
+	target.disk = name;
+	intp_core_target_set(&target);
+}
+
+/* Every whole disk, whatever its name, and only those. */
+static void test_blk_disks(void)
+{
+	const struct intp_core_backend *b = backend("blk", "diskstats");
+
+	put("/sys/class/block/sda1/partition", "1\n");
+	put("/sys/class/block/bcache0/slaves/sda", "a link\n");
+	DISKS("sda 1000", "sda1 9000", "nvme0n1 500", "nvme0n1p1 9000",
+	      "rbd0 100", "md0 9000", "loop0 9000", "dm-0 9000", "zram0 9000",
+	      "zd0 9000", "md_data 9000", "sr0 9000", "fd0 9000",
+	      "bcache0 9000", "xvda1 9000");
+	/* Nothing tells what this one is. */
+	remove_tree(in_root("/sys/class/block/xvda1"));
+	set_disk(NULL);
+	INTP_EXPECT_EQ(b->init(), 0);
+	DISKS("sda 1100", "sda1 9999", "nvme0n1 550", "nvme0n1p1 9999",
+	      "rbd0 120", "md0 9999", "loop0 9999", "dm-0 9999", "zram0 9999",
+	      "zd0 9999", "md_data 9999", "sr0 9999", "fd0 9999",
+	      "bcache0 9999", "xvda1 9999");
+	remove_tree(in_root("/sys/class/block/xvda1"));
+	EXPECT_SAMPLE(b, 1, 17);
+
+	/* The file cannot be read: the next value covers that time too. */
+	take("/proc/diskstats");
+	EXPECT_SAMPLE(b, 1, UNREAD);
+	DISKS("sda 1300", "nvme0n1 550", "rbd0 120");
+	EXPECT_SAMPLE(b, 2, 10);
+
+	/* A disk comes, starts over, and goes. */
+	DISKS("sda 1300", "nvme0n1 600", "rbd0 120", "sdb 50");
+	EXPECT_SAMPLE(b, 1, 10);
+	DISKS("sda 1400", "nvme0n1 600", "rbd0 120", "sdb 3");
+	EXPECT_SAMPLE(b, 1, REBASED);
+	DISKS("sda 1400", "rbd0 120", "sdb 13");
+	EXPECT_SAMPLE(b, 1, REBASED);
+	DISKS("sda 1400", "rbd0 130", "sdb 23");
+	EXPECT_SAMPLE(b, 1, 2);
+
+	/* What it did before nobody knows, and it is not of one second. */
+	DISKS("sda 1450", "rbd0 130", "sdb 23", "sdc 1001");
+	EXPECT_SAMPLE(b, 1, REBASED);
+	DISKS("sda 1500", "rbd0 130", "sdb 23", "sdc 1011");
+	EXPECT_SAMPLE(b, 1, 6);
+
+	/* No disk at all is not an idle one. */
+	DISKS("loop0 9000");
+	EXPECT_SAMPLE(b, 1, REBASED);
+	EXPECT_SAMPLE(b, 1, REBASED);
+	b->cleanup();
+}
+
+/* The disk of --disk goes away and comes back. */
+static void test_blk_one(const char *id)
+{
+	const struct intp_core_backend *b = backend("blk", id);
+
+	set_disk("sdc");
+	DISKS("sda 1000", "sdc 1000");
+	INTP_EXPECT_EQ(b->init(), 0);
+	DISKS("sda 1500", "sdc 1100");
+	EXPECT_SAMPLE(b, 1, 10);
+	remove_tree(in_root("/sys/class/block/sdc"));
+	DISKS("sda 2000");
+	EXPECT_SAMPLE(b, 1, REBASED);
+	EXPECT_SAMPLE(b, 1, REBASED);
+	DISKS("sda 2500", "sdc 200");
+	EXPECT_SAMPLE(b, 1, 20);
+
+	/* The kernel counts nothing: that is not an idle disk. */
+	put_iostats("sdc", 0);
+	EXPECT_SAMPLE(b, 1, REBASED);
+	EXPECT_SAMPLE(b, 1, REBASED);
+	put_iostats("sdc", 1);
+	DISKS("sda 2500", "sdc 210");
+	EXPECT_SAMPLE(b, 1, REBASED);
+	DISKS("sda 2500", "sdc 260");
+	EXPECT_SAMPLE(b, 1, 5);
+	EXPECT_SAMPLE(b, 1, 0);
+
+	/* Some drivers count even so, and of a disk with a request intp cannot
+	 * ask for the flag. */
+	put_iostats("sdc", 0);
+	EXPECT_SAMPLE(b, 1, REBASED);
+	DISKS("sda 2500", "sdc 300");
+	EXPECT_SAMPLE(b, 1, 4);
+	EXPECT_SAMPLE(b, 1, REBASED);
+	DISKS("sda 2500", "sdc 310 0 1");
+	EXPECT_SAMPLE(b, 1, REBASED);
+	b->cleanup();
+
+	/* A partition has the flag of its disk. */
+	put("/sys/devices/sdd/queue/iostats", "0\n");
+	put("/sys/devices/sdd/sdd1/partition", "1\n");
+	INTP_EXPECT(symlink("../../devices/sdd/sdd1",
+			    in_root("/sys/class/block/sdd1")) == 0);
+	DISKS("sdd1 100");
+	set_disk("sdd1");
+	INTP_EXPECT_EQ(b->init(), 0);
+	EXPECT_SAMPLE(b, 1, REBASED);
+	b->cleanup();
+	take("/sys/class/block/sdd1");
+
+	/* These count whatever it is, so this one is idle. */
+	DISKS("drbd0 100");
+	put_iostats("drbd0", 0);
+	set_disk("drbd0");
+	INTP_EXPECT_EQ(b->init(), 0);
+	EXPECT_SAMPLE(b, 1, 0);
+	b->cleanup();
+	set_disk(NULL);
+	remove_tree(in_root("/sys/class/block/sdc"));
+}
+
+/* A disk that nobody measures does not hide the others. */
+static void test_blk_some(void)
+{
+	const struct intp_core_backend *b = backend("blk", "diskstats");
+
+	put_iostats("sdc", 1);
+	DISKS("sda 1000", "sdc 1000");
+	INTP_EXPECT_EQ(b->init(), 0);
+	DISKS("sda 1100", "sdc 1050");
+	EXPECT_SAMPLE(b, 1, 15);
+	put_iostats("sdc", 0);
+	DISKS("sda 1200", "sdc 1050");
+	EXPECT_SAMPLE(b, 1, REBASED);
+	DISKS("sda 1300", "sdc 1050");
+	EXPECT_SAMPLE(b, 1, 10);
+	b->cleanup();
+	INTP_EXPECT_EQ(b->init(), 0);
+	DISKS("sda 1400", "sdc 1050");
+	EXPECT_SAMPLE(b, 1, 10);
+	b->cleanup();
+	remove_tree(in_root("/sys/class/block/sdc"));
+}
+
+/* What a sample says. */
+static const char *said(const struct intp_core_backend *b)
+{
+	static char text[512];
+	int fds[2], err = dup(STDERR_FILENO);
+	ssize_t n;
+
+	INTP_EXPECT(pipe(fds) == 0 && dup2(fds[1], STDERR_FILENO) >= 0);
+	(void)sample(b, 1);
+	INTP_EXPECT(dup2(err, STDERR_FILENO) >= 0);
+	close(err);
+	close(fds[1]);
+	n = read(fds[0], text, sizeof(text) - 1);
+	close(fds[0]);
+	text[n > 0 ? n : 0] = '\0';
+	return text;
+}
+
+/* Why there is no value for a disk is said once. */
+static void test_blk_messages(void)
+{
+	const struct intp_core_backend *b = backend("blk", "diskstats");
+	char disk[] = "sda";
+
+	for (; disk[2] <= 'f'; disk[2]++)
+		put_iostats(disk, 0);
+	put("/sys/class/block/sdb/size", "0\n"); /* no medium */
+	DISKS("sda 0", "sdb 0", "sdc 0", "sdd 0", "sde 0", "sdf 0");
+	INTP_EXPECT_EQ(b->init(), 0);
+	INTP_EXPECT_STREQ(said(b),
+			  "intp: blk cannot measure sda, sdc, sdd, sde "
+			  "and 1 more: the kernel does not count the "
+			  "I/O of a disk while its queue/iostats is "
+			  "0\n");
+	INTP_EXPECT_STREQ(said(b), "");
+	b->cleanup();
+
+	/* A request may take a second. */
+	set_disk("sda");
+	DISKS("sda 0 0 1");
+	INTP_EXPECT_EQ(b->init(), 0);
+	INTP_EXPECT_STREQ(said(b), "");
+	INTP_EXPECT_STREQ(said(b), "intp: blk cannot measure sda: it has "
+				   "requests, but the kernel shows no busy "
+				   "time (queue/iostats is 0, or the disk does "
+				   "not answer)\n");
+	INTP_EXPECT_STREQ(said(b), "");
+	b->cleanup();
+	set_disk(NULL);
+	for (disk[2] = 'a'; disk[2] <= 'f'; disk[2]++) {
+		char p[64];
+
+		snprintf(p, sizeof(p), "/sys/class/block/%s", disk);
+		remove_tree(in_root(p));
+	}
+}
+
+/* Requests that do not end. */
+static void test_blk_waiting(const char *id)
+{
+	const struct intp_core_backend *b = backend("blk", id);
+
+	set_disk("sdc");
+	put_iostats("sdc", 1);
+	DISKS("sdc 100 5 0");
+	INTP_EXPECT_EQ(b->init(), 0);
+
+	/* Many are so fast that the clock does not move. */
+	put_iostats("sdc", 0);
+	DISKS("sdc 100 6 0");
+	EXPECT_SAMPLE(b, 1, 0);
+	DISKS("sdc 100 7 0");
+	EXPECT_SAMPLE(b, 1, 0);
+	DISKS("sdc 101 9 1");
+	EXPECT_SAMPLE(b, 0.1, 1);
+
+	/* Linux 5.15 counts the time of a long one at its end, and the
+	 * samples until then have no value. The flag is not read. */
+	DISKS("sdc 101 9 1");
+	EXPECT_SAMPLE(b, 1, REBASED);
+	EXPECT_SAMPLE(b, 1, REBASED);
+	EXPECT_SAMPLE(b, 1, REBASED);
+	DISKS("sdc 3401 10 1");
+	EXPECT_SAMPLE(b, 0.5, 99);
+	DISKS("sdc 3411 11 0");
+	EXPECT_SAMPLE(b, 0.5, 2);
+
+	/* It shows also those that it does not count. The flag is not read
+	 * again before they end, and is then on, for an idle disk too. */
+	EXPECT_SAMPLE(b, 1, REBASED);
+	put_iostats("sdc", 1);
+	DISKS("sdc 3411 11 2");
+	EXPECT_SAMPLE(b, 1, REBASED);
+	EXPECT_SAMPLE(b, 1, REBASED);
+	DISKS("sdc 3411 11 0");
+	EXPECT_SAMPLE(b, 1, REBASED);
+	EXPECT_SAMPLE(b, 1, 0);
+	DISKS("sdc 3421 12 0");
+	EXPECT_SAMPLE(b, 1, 1);
+	DISKS("sdc 3441 12 0");
+	EXPECT_SAMPLE(b, 1, 2);
+	EXPECT_SAMPLE(b, 1, 0);
+	DISKS("sdc 3441 12 1");
+	EXPECT_SAMPLE(b, 1, REBASED);
+
+	/* Another disk by the same name. */
+	DISKS("sdc 3451 2 0");
+	EXPECT_SAMPLE(b, 1, REBASED);
+	b->cleanup();
+	set_disk(NULL);
+	if (strcmp(id, "sysfs") == 0)
+		return;
+
+	/* One disk that takes long is one disk, and does not hide another. */
+	DISKS("sda 1000 5 0", "sdc 0 5 1");
+	INTP_EXPECT_EQ(b->init(), 0);
+	DISKS("sda 1100 6 0", "sdc 0 5 1");
+	EXPECT_SAMPLE(b, 1, 10);
+	DISKS("sda 1100 6 0", "sdc 9000 6 0");
+	EXPECT_SAMPLE(b, 10, 90);
+	b->cleanup();
+	remove_tree(in_root("/sys/class/block/sdc"));
+}
+
+/* An NVMe disk with two paths has a line for each of the three. */
+static void test_blk_paths(void)
+{
+	const struct intp_core_backend *b = backend("blk", "diskstats");
+
+	for (int named = 0; named < 2; named++) {
+		set_disk(named ? "nvme0n1" : NULL);
+		put_iostats("nvme0n1", 1);
+		DISKS("nvme0c0n1 100", "nvme0n1 100", "nvme0c1n1 0");
+		INTP_EXPECT_EQ(b->init(), 0);
+		DISKS("nvme0c0n1 200", "nvme0n1 250", "nvme0c1n1 50");
+		EXPECT_SAMPLE(b, 1, 15);
+		b->cleanup();
+
+		/* Before Linux 6.2 the disk counts nothing, whatever its
+		 * flag says. */
+		put_iostats("nvme0n1", named);
+		DISKS("nvme0c0n1 100", "nvme0n1 0", "nvme0c1n1 0");
+		INTP_EXPECT_EQ(b->init(), 0);
+		DISKS("nvme0c0n1 200", "nvme0n1 0", "nvme0c1n1 50");
+		EXPECT_SAMPLE(b, 1, 15);
+
+		/* No path counts either. */
+		put_iostats("nvme0n1", 0);
+		EXPECT_SAMPLE(b, 1, 0);
+		put_iostats("nvme0c0n1", 0);
+		EXPECT_SAMPLE(b, 1, 0);
+		put_iostats("nvme0c1n1", 0);
+		EXPECT_SAMPLE(b, 1, REBASED);
+		EXPECT_SAMPLE(b, 1, REBASED);
+		remove_tree(in_root("/sys/class/block/nvme0c0n1"));
+		remove_tree(in_root("/sys/class/block/nvme0c1n1"));
+		b->cleanup();
+
+		/* A path that does not answer. */
+		put_iostats("nvme0n1", 1);
+		DISKS("nvme0c0n1 100 5 1", "nvme0n1 0");
+		INTP_EXPECT_EQ(b->init(), 0);
+		EXPECT_SAMPLE(b, 1, REBASED);
+		b->cleanup();
+	}
+
+	/* Each path belongs to one disk. */
+	set_disk(NULL);
+	DISKS("nvme0c0n1 100", "nvme0n1 0", "nvme1c0n1 100", "nvme1n1 0");
+	INTP_EXPECT_EQ(b->init(), 0);
+	DISKS("nvme0c0n1 200", "nvme0n1 0", "nvme1c0n1 150", "nvme1n1 0");
+	EXPECT_SAMPLE(b, 1, 15);
+	b->cleanup();
+
+	/* Its partitions are never counted, but those of another disk are. */
+	set_disk("nvme0n1p1");
+	put_iostats("nvme0n1", 1);
+	for (int i = 0; i < 2; i++) {
+		b = backend("blk", i ? "sysfs" : "diskstats");
+		DISKS("nvme0c0n1 100", "nvme0n1 100", "nvme0n1p1 0");
+		INTP_EXPECT_EQ(b->init(), 0);
+		EXPECT_SAMPLE(b, 1, REBASED);
+		b->cleanup();
+		remove_tree(in_root("/sys/class/block/nvme0c0n1"));
+		DISKS("nvme0c0n2 100", "nvme0n1 100", "nvme0n1p1 0");
+		INTP_EXPECT_EQ(b->init(), 0);
+		EXPECT_SAMPLE(b, 1, 0);
+		b->cleanup();
+	}
+	set_disk(NULL);
+}
+
+static void test_blk_cgroup(void)
+{
+	const struct intp_core_backend *b = backend("blk", "cgroup");
+	static const char io_stat[] = "/sys/fs/cgroup/x/io.stat";
+
+	target.cgroup_path = "/sys/fs/cgroup/x";
+	target.disk_bw_max_bps_override = 1000;
+	intp_core_target_set(&target);
+
+	/* No I/O so far. The first bytes for a disk come in a new line. */
+	put(io_stat, "%s", "");
+	INTP_EXPECT_EQ(b->init(), 0);
+	EXPECT_SAMPLE(b, 1, 0);
+	put(io_stat, "8:0 rbytes=60 wbytes=40 rios=2 wios=1 dbytes=0 dios=0\n");
+	EXPECT_SAMPLE(b, 1, 10);
+	put(io_stat, "(unknown) rbytes=0 wbytes=0 rios=9 wios=0\n"
+		     "259:1 rbytes=20 wbytes=0 rios=9 wios=0\n"
+		     "8:0 rbytes=70 wbytes=40 rios=2 wios=1 dbytes=0 dios=0\n");
+	EXPECT_SAMPLE(b, 1, 3);
+
+	/* Linux 5.15 does not end the line of a disk without I/O. */
+	put(io_stat, "7:1 7:0 259:1 rbytes=20 wbytes=0 rios=9 wios=0\n"
+		     "11:0 8:0 rbytes=70 wbytes=50 rios=2 wios=1\n");
+	EXPECT_SAMPLE(b, 1, 1);
+
+	/* A disk goes away, and what it carried hides nothing. */
+	put(io_stat, "8:0 rbytes=170 wbytes=40 rios=2 wios=1\n");
+	EXPECT_SAMPLE(b, 1, REBASED);
+	put(io_stat, "8:0 rbytes=170 wbytes=60 rios=2 wios=1\n");
+	EXPECT_SAMPLE(b, 1, 2);
+	take(io_stat);
+	EXPECT_SAMPLE(b, 1, UNREAD);
+	put(io_stat, "8:0 rbytes=170 wbytes=100 rios=2 wios=1\n");
+	EXPECT_SAMPLE(b, 2, 2);
+	put(io_stat, "8:0 rbytes=170 wbytes=0 rios=2 wios=1\n");
+	EXPECT_SAMPLE(b, 1, REBASED);
+	b->cleanup();
+	target.cgroup_path = NULL;
+	target.disk_bw_max_bps_override = 0;
+	intp_core_target_set(&target);
+}
+
 /* ---- the portable metrics ----------------------------------------------- */
 
 static size_t portable(const char *metric, const char *id)
@@ -468,6 +879,15 @@ int main(void)
 	test_cpu_pid();
 	test_nets_softirq();
 	test_nets_packets();
+	test_blk_disks();
+	test_blk_one("diskstats");
+	test_blk_one("sysfs");
+	test_blk_some();
+	test_blk_messages();
+	test_blk_waiting("diskstats");
+	test_blk_waiting("sysfs");
+	test_blk_paths();
+	test_blk_cgroup();
 	test_steal();
 	test_threads();
 

@@ -131,6 +131,7 @@ int procutil_read_diskstats(struct diskstats_entry *entries, size_t max)
 		e->writes_completed = w_compl;
 		e->read_ms = r_ms;
 		e->write_ms = w_ms;
+		e->in_flight = inflight;
 		e->io_ticks = io_ticks;
 		e->time_in_queue = tiq;
 	}

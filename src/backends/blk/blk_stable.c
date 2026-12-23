@@ -16,9 +16,14 @@
  *			whole devices, or single device when a disk
  *			target is given). This is iostat's %util.
  *   sysfs		/sys/block/<dev>/stat (same fields, per-device).
+ *
+ * Unlike the origin, which took the difference of a sum, each device has a
+ * baseline of its own.
  */
 
+#include <errno.h>
 #include <math.h>
+#include <stdbool.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -27,6 +32,103 @@
 #include "../../core/core.h"
 #include "../../core/detect.h"
 #include "../common/procutil.h"
+
+/* ---- what each device has counted ---------------------------------------- */
+
+/* Why the count of a disk did not move: it had no I/O, or a reason why the
+ * kernel does not show it. */
+enum why { IDLE, WAITS, OFF, PART, REASONS };
+
+struct dev {
+	char name[32];
+	unsigned long long count; /* bytes, or milliseconds busy */
+
+	/* The rest is of a disk. */
+	unsigned long long done; /* requests */
+	bool waits;		 /* for a request that has not ended */
+	char path_to[32];	 /* the disk that it is a path to, or "" */
+	enum why why;
+	double silent;	   /* seconds that it waits with no count */
+	unsigned int told; /* a bit for each reason */
+};
+
+struct devs {
+	struct dev *v;
+	int n, cap;
+};
+
+/* A new entry with its name and count, or NULL. */
+static struct dev *devs_add(struct devs *l, const char *name,
+			    unsigned long long count)
+{
+	if (l->n == l->cap) {
+		int cap = l->cap ? 2 * l->cap : 16;
+		struct dev *v = realloc(l->v, (size_t)cap * sizeof(*v));
+
+		if (!v)
+			return NULL;
+		l->v = v;
+		l->cap = cap;
+	}
+
+	struct dev *d = &l->v[l->n++];
+
+	memset(d, 0, sizeof(*d));
+	snprintf(d->name, sizeof(d->name), "%s", name);
+	d->count = count;
+	return d;
+}
+
+static void devs_free(struct devs *l)
+{
+	free(l->v);
+	memset(l, 0, sizeof(*l));
+}
+
+/* The order seldom changes: the search starts at position i. */
+static const struct dev *devs_find(const struct devs *l, const char *name,
+				   int i)
+{
+	for (int k = 0; k < l->n; k++)
+		if (strcmp(l->v[(i + k) % l->n].name, name) == 0)
+			return &l->v[(i + k) % l->n];
+	return NULL;
+}
+
+/* The last reading takes the place of the one before. */
+static void devs_keep(struct devs *prev, struct devs *cur)
+{
+	devs_free(prev);
+	*prev = *cur;
+	memset(cur, 0, sizeof(*cur));
+}
+
+/* What the devices counted since prev was read; cur then takes its place.
+ * All that a new device has counted is from this time. Returns
+ * INTP_CORE_REBASED when part of it is not known, since a device went away
+ * or its count started over. */
+static int devs_advance(struct devs *prev, struct devs *cur,
+			unsigned long long *count)
+{
+	int rc = 0, stayed = 0;
+
+	*count = 0;
+	for (int i = 0; i < cur->n; i++) {
+		const struct dev *c = &cur->v[i];
+		const struct dev *p = devs_find(prev, c->name, i);
+		unsigned long long before = p ? p->count : 0;
+
+		if (c->count < before)
+			rc = INTP_CORE_REBASED;
+		else
+			*count += c->count - before;
+		stayed += p != NULL;
+	}
+	if (stayed < prev->n)
+		rc = INTP_CORE_REBASED;
+	devs_keep(prev, cur);
+	return rc;
+}
 
 /* ---- cgroup backend: native per-cgroup block I/O via cgroup v2 io.stat ----
  *
@@ -53,40 +155,55 @@ static struct {
 	int valid;
 	int bw_ok; /* 1 => status ok; 0 => degraded (flat default) */
 	long bw_bps;
-	const char *bw_note;	       /* NULL for an explicit override */
-	unsigned long long prev_bytes; /* cumulative rbytes+wbytes summed */
+	const char *bw_note; /* NULL for an explicit override */
+	struct devs prev;    /* rbytes + wbytes */
 } cg;
 
-/* Sum rbytes+wbytes across every device line in <cgroup>/io.stat.
- * Line format: "<maj>:<min> rbytes=N wbytes=N rios=N wios=N dbytes=N dios=N" */
-static int blk_cgroup_bytes(const char *cgpath, unsigned long long *out)
+/* rbytes + wbytes of each device in <cgroup>/io.stat. Line format:
+ * "<maj>:<min> rbytes=N wbytes=N rios=N wios=N dbytes=N dios=N" */
+static int blk_cgroup_bytes(const char *cgpath, struct devs *l)
 {
 	char path[512];
 
 	snprintf(path, sizeof(path), "%s/io.stat", cgpath);
 
-	FILE *f = fopen(path, "r");
+	FILE *f = procutil_open(path);
 
 	if (!f)
 		return -1;
 
-	unsigned long long total = 0;
-	char line[512];
+	char *line = NULL;
+	size_t size = 0;
+	int rc = 0;
 
-	while (fgets(line, sizeof(line), f)) {
-		char *p;
-		unsigned long long v;
+	while (rc == 0 && getline(&line, &size, f) > 0) {
+		unsigned int maj, min;
+		unsigned long long r = 0, w = 0;
+		char *p = strstr(line, " rbytes="), *dev = line;
+		char name[32];
 
-		if ((p = strstr(line, "rbytes=")) &&
-		    sscanf(p, "rbytes=%llu", &v) == 1)
-			total += v;
-		if ((p = strstr(line, "wbytes=")) &&
-		    sscanf(p, "wbytes=%llu", &v) == 1)
-			total += v;
+		if (!p)
+			continue;
+		(void)sscanf(p, " rbytes=%llu", &r);
+		if ((p = strstr(p + 1, " wbytes=")))
+			(void)sscanf(p, " wbytes=%llu", &w);
+		/* Linux 5.15 leaves the numbers of devices without I/O at the
+		 * start of the line of the next one. */
+		*strstr(line, " rbytes=") = '\0';
+		if ((p = strrchr(line, ' ')))
+			dev = p + 1;
+		/* A path of a multipath NVMe disk is "(unknown)", and its
+		 * bytes are in the line of the disk. */
+		if (sscanf(dev, "%u:%u", &maj, &min) != 2)
+			continue;
+		snprintf(name, sizeof(name), "%u:%u", maj, min);
+		rc = devs_add(l, name, r + w) ? 0 : -1;
 	}
+	free(line);
 	fclose(f);
-	*out = total;
-	return 0;
+	if (rc != 0)
+		devs_free(l);
+	return rc;
 }
 
 static long blk_resolve_bw(const char *disk, int *ok, const char **note)
@@ -122,14 +239,15 @@ static int blk_cgroup_probe(void)
 	char path[512];
 
 	snprintf(path, sizeof(path), "%s/io.stat", t->cgroup_path);
-	return (access(path, R_OK) == 0) ? 0 : -1;
+	return (procutil_access(path, R_OK) == 0) ? 0 : -1;
 }
 
 static int blk_cgroup_init(void)
 {
 	const struct intp_core_target *t = intp_core_target_get();
 
-	if (blk_cgroup_bytes(t->cgroup_path, &cg.prev_bytes) != 0)
+	devs_free(&cg.prev);
+	if (blk_cgroup_bytes(t->cgroup_path, &cg.prev) != 0)
 		return -1;
 
 	const char *disk = (t->disk && t->disk[0]) ? t->disk : NULL;
@@ -145,11 +263,12 @@ static int blk_cgroup_read(struct intp_core_sample *out, double interval_sec)
 		return -1;
 
 	const struct intp_core_target *t = intp_core_target_get();
-	unsigned long long now = 0, bytes = 0;
+	struct devs cur = {0};
+	unsigned long long bytes;
 
-	if (blk_cgroup_bytes(t->cgroup_path, &now) != 0)
+	if (blk_cgroup_bytes(t->cgroup_path, &cur) != 0)
 		return -1;
-	if (intp_core_count(&cg.prev_bytes, now, &bytes) != 0)
+	if (devs_advance(&cg.prev, &cur, &bytes) != 0)
 		return INTP_CORE_REBASED;
 
 	double bps = (double)bytes / interval_sec;
@@ -168,6 +287,7 @@ static int blk_cgroup_read(struct intp_core_sample *out, double interval_sec)
 
 static void blk_cgroup_cleanup(void)
 {
+	devs_free(&cg.prev);
 	cg.valid = 0;
 }
 
@@ -185,54 +305,339 @@ static const struct intp_core_backend b_cgroup = {
 	.cleanup = blk_cgroup_cleanup,
 };
 
-static int is_virtual(const char *name)
+/* ---- the busy time of disks: /proc/diskstats and /sys/block ------------- */
+
+/* A file or directory of a disk in /sys/class/block. */
+static bool disk_has(const char *disk, const char *file)
 {
-	return strncmp(name, "loop", 4) == 0 || strncmp(name, "ram", 3) == 0 ||
-	       strncmp(name, "zram", 4) == 0 || strncmp(name, "dm-", 3) == 0;
+	char path[128];
+
+	return detect_disk_path(path, sizeof(path), disk, file) == 0 &&
+	       procutil_access(path, F_OK) == 0;
 }
 
-static int is_partition(const char *name)
+/* A number in a file of a disk in /sys/class/block, or -1. */
+static long disk_number(const char *disk, const char *file)
+{
+	char path[128];
+
+	return detect_disk_path(path, sizeof(path), disk, file) == 0
+		       ? procutil_read_long(path)
+		       : -1;
+}
+
+/* Whether the kernel leaves the I/O of a disk out of its counters. */
+static bool iostats_off(const char *disk)
+{
+	static const char *const free_drivers[] = {"zram", "bcache", "drbd"};
+	int major, minor;
+
+	/* These count it whatever the flag says, and so did the device mapper
+	 * before Linux 6.5. */
+	for (size_t i = 0; i < 3; i++)
+		if (strncmp(disk, free_drivers[i], strlen(free_drivers[i])) ==
+		    0)
+			return false;
+	if (strncmp(disk, "dm-", 3) == 0 &&
+	    detect_kernel_version(&major, &minor) == 0 &&
+	    (major < 6 || (major == 6 && minor < 5)))
+		return false;
+
+	long v = disk_number(disk, "queue/iostats");
+
+	if (v < 0)
+		v = disk_number(disk, "../queue/iostats"); /* a partition */
+	return v == 0;
+}
+
+/* What is made of files, of memory or of other disks, and the drives for
+ * optical discs and floppies. */
+static bool is_left_out(const char *name)
+{
+	static const char *const kinds[] = {
+		"loop", "ram", "zram", "dm-", "md", "zd" /* ZFS volumes */,
+		"sr",	"fd",
+	};
+
+	for (size_t i = 0; i < sizeof(kinds) / sizeof(kinds[0]); i++)
+		if (strncmp(name, kinds[i], strlen(kinds[i])) == 0)
+			return true;
+	return false;
+}
+
+/* Made of other disks, as bcache0, whose I/O theirs shows. */
+static bool is_stacked(const char *name)
+{
+	char path[128];
+	DIR *d = detect_disk_path(path, sizeof(path), name, "slaves") == 0
+			 ? procutil_opendir(path)
+			 : NULL;
+	struct dirent *e;
+	bool any = false;
+
+	while (d && !any && (e = readdir(d)) != NULL)
+		any = e->d_name[0] != '.';
+	if (d)
+		closedir(d);
+	return any;
+}
+
+/* Neither a partition nor made of other disks. */
+static bool is_whole(const char *name)
 {
 	size_t len = strlen(name);
 
-	if (len == 0)
-		return 0;
-	if (name[len - 1] < '0' || name[len - 1] > '9')
-		return 0;
+	if (is_left_out(name))
+		return false;
+	if (len == 0 || name[len - 1] < '0' || name[len - 1] > '9')
+		return true;
 	if (strncmp(name, "nvme", 4) == 0 || strncmp(name, "mmcblk", 6) == 0) {
 		const char *p = strrchr(name, 'p');
 
-		return p && p > name && p[-1] >= '0' && p[-1] <= '9';
+		return !p || p == name || p[-1] < '0' || p[-1] > '9';
 	}
-	return 1;
+	/* The name does not tell rbd0 and nbd0 from sda1 and bcache0. */
+	return disk_has(name, "") && !disk_has(name, "partition") &&
+	       !is_stacked(name);
+}
+
+/* nvme0c1n1 is a path to the disk nvme0n1, which is written to disk. */
+static bool is_path(const char *name, char *disk, size_t size)
+{
+	int subsys, ctrl, ns, end = 0;
+
+	if (sscanf(name, "nvme%dc%dn%d%n", &subsys, &ctrl, &ns, &end) != 3 ||
+	    name[end] != '\0')
+		return false;
+	snprintf(disk, size, "nvme%dn%d", subsys, ns);
+	return true;
+}
+
+/* nvme0n1p1 of a disk that has paths. The kernel does not count its I/O. */
+static bool is_part_of_paths(const char *name)
+{
+	int subsys, ns, part;
+	char disk[32], other[32];
+	struct dirent *e;
+	bool any = false;
+
+	if (sscanf(name, "nvme%dn%dp%d", &subsys, &ns, &part) != 3)
+		return false;
+	snprintf(disk, sizeof(disk), "nvme%dn%d", subsys, ns);
+
+	DIR *d = procutil_opendir("/sys/class/block");
+
+	while (d && !any && (e = readdir(d)) != NULL)
+		any = is_path(e->d_name, other, sizeof(other)) &&
+		      strcmp(other, disk) == 0;
+	if (d)
+		closedir(d);
+	return any;
+}
+
+/* The disk `only`, or every whole one when it is empty, with its paths. The
+ * list is empty when there is none. Returns -1 when the disks cannot be
+ * read. */
+static int read_disks(const char *only, struct devs *l)
+{
+	struct diskstats_entry *e;
+	int n = procutil_read_all_diskstats(&e);
+	int rc = n < 0 ? -1 : 0;
+
+	for (int i = 0; i < n && rc == 0; i++) {
+		const char *name = e[i].name;
+		char disk[32] = "";
+
+		(void)is_path(name, disk, sizeof(disk));
+		if (only[0] ? strcmp(name, only) != 0 && strcmp(disk, only) != 0
+			    : !is_whole(name))
+			continue;
+
+		struct dev *d = devs_add(l, name, e[i].io_ticks);
+
+		if (!d) {
+			rc = -1;
+			continue;
+		}
+		d->done = e[i].reads_completed + e[i].writes_completed;
+		d->waits = e[i].in_flight > 0;
+		snprintf(d->path_to, sizeof(d->path_to), "%s", disk);
+	}
+	if (n >= 0)
+		free(e);
+	if (rc != 0)
+		devs_free(l);
+	return rc;
+}
+
+/* What a disk counted since p, or NULL when it was not there, in
+ * milliseconds. Returns 0 when it did not count, and -1 when its count is not
+ * all of this time, of which there are `all` ms: it started over, or has more
+ * of it than a new disk can have. */
+static int counted_ms(const struct dev *c, const struct dev *p, double all,
+		      double *ms)
+{
+	static const struct dev none;
+	const struct dev *b = p ? p : &none;
+
+	if (c->count == b->count && c->done == b->done)
+		return 0;
+	if (c->count < b->count || c->done < b->done)
+		return -1;
+	*ms = (double)(c->count - b->count);
+	/* The time of a request that lasted for longer comes at its end. */
+	return p || *ms <= all ? 1 : -1;
+}
+
+/* The same for a disk that is not counted itself, but on its paths. */
+static int counted_on_paths(const struct devs *prev, const struct devs *cur,
+			    const struct dev *disk, double all, double *ms)
+{
+	int rc = 0;
+
+	*ms = 0.0;
+	for (int i = 0; i < cur->n; i++) {
+		const struct dev *c = &cur->v[i];
+		double one = 0.0;
+
+		if (strcmp(c->path_to, disk->name) != 0)
+			continue;
+
+		int got = counted_ms(c, devs_find(prev, c->name, i), all, &one);
+
+		if (got < 0)
+			return -1;
+		if (got > 0)
+			rc = 1;
+		*ms += one;
+	}
+	return rc;
+}
+
+/* Whether the kernel leaves out the I/O of a disk and of its paths. */
+static bool is_off(const struct devs *l, const struct dev *d)
+{
+	bool off = iostats_off(d->name);
+
+	for (int i = 0; i < l->n && off; i++)
+		if (strcmp(l->v[i].path_to, d->name) == 0)
+			off = iostats_off(l->v[i].name);
+	return off;
+}
+
+static enum why find_why(const struct devs *cur, const struct dev *c,
+			 const struct dev *p)
+{
+	bool waits = c->waits;
+
+	if (p ? p->why == PART : is_part_of_paths(c->name))
+		return PART;
+	for (int i = 0; i < cur->n; i++)
+		waits |= cur->v[i].waits &&
+			 strcmp(cur->v[i].path_to, c->name) == 0;
+	/* To read a file of queue/ now could take until the request ends.
+	 * Linux 5.15 counts the time of a request only then, and shows also
+	 * those that it does not count. */
+	if (waits)
+		return p && p->why == OFF ? OFF : WAITS;
+	return is_off(cur, c) ? OFF : IDLE;
+}
+
+/* Say once of each disk why it is not measured. */
+static void tell(struct devs *cur, enum why why)
+{
+	static const char *const text[REASONS] = {
+		[WAITS] = "it has requests, but the kernel shows no busy time "
+			  "(queue/iostats is 0, or the disk does not answer)",
+		[OFF] = "the kernel does not count the I/O of a disk while its "
+			"queue/iostats is 0",
+		[PART] = "the kernel counts only the whole disk when it has "
+			 "several paths",
+	};
+	int n = 0;
+
+	for (int i = 0; i < cur->n; i++) {
+		struct dev *c = &cur->v[i];
+
+		if (c->why != why || (c->told & (1U << why)) ||
+		    (why == WAITS && c->silent < 2.0) ||
+		    disk_number(c->name, "size") == 0)
+			continue;
+		if (n < 4)
+			fprintf(stderr, "%s%s",
+				n ? ", " : "intp: blk cannot measure ",
+				c->name);
+		c->told |= 1U << why;
+		n++;
+	}
+	if (n > 4)
+		fprintf(stderr, " and %d more", n - 4);
+	if (n > 0)
+		fprintf(stderr, ": %s\n", text[why]);
+}
+
+/* The first reading of the disks. */
+static void disks_start(struct devs *l)
+{
+	for (int i = 0; i < l->n; i++)
+		l->v[i].why = find_why(l, &l->v[i], NULL);
+}
+
+/* The busy time of the disks since prev, in percent. */
+static int disks_sample(struct devs *prev, struct devs *cur,
+			double interval_sec, struct intp_core_sample *out)
+{
+	double all = interval_sec * 1000.0, sum = 0.0;
+	int counted = 0, stayed = 0, rc = 0;
+
+	for (int i = 0; i < cur->n; i++) {
+		struct dev *c = &cur->v[i];
+		const struct dev *p = devs_find(prev, c->name, i);
+		double ms = 0.0;
+
+		stayed += p != NULL;
+		if (c->path_to[0] && devs_find(cur, c->path_to, 0))
+			continue;
+
+		int got = counted_ms(c, p, all, &ms);
+
+		if (got == 0 && strncmp(c->name, "nvme", 4) == 0)
+			got = counted_on_paths(prev, cur, c, all, &ms);
+		if (got == 0)
+			c->why = find_why(cur, c, p);
+		if (c->why == WAITS)
+			c->silent = (p ? p->silent : 0.0) + interval_sec;
+		c->told = p ? p->told : 0;
+		/* When the flag has changed, a part of the time was not
+		 * counted. Some drivers count although it is 0. */
+		if (p && (p->why == OFF) != (c->why == OFF) &&
+		    (got == 0 || c->waits || !is_off(cur, c)))
+			got = -1;
+		if (got < 0)
+			rc = INTP_CORE_REBASED;
+		counted += got != 0 || c->why == IDLE;
+		sum += ms;
+	}
+	if (stayed < prev->n || counted == 0)
+		rc = INTP_CORE_REBASED;
+	for (enum why why = WAITS; why < REASONS; why++)
+		tell(cur, why);
+	devs_keep(prev, cur);
+	if (rc != 0)
+		return rc;
+
+	double v = sum / all * 100.0;
+
+	out->value = v > 99.0 ? 99.0 : v;
+	out->status = INTP_CORE_OK;
+	return 0;
 }
 
 static struct {
 	int valid;
 	char target[32]; /* "" = aggregate all whole devices */
-	unsigned long prev_io_ticks;
+	struct devs prev;
 } ds;
-
-static unsigned long sum_io_ticks(const char *target)
-{
-	struct diskstats_entry *entries;
-	int n = procutil_read_all_diskstats(&entries);
-	unsigned long sum = 0;
-
-	for (int i = 0; i < n; i++) {
-		if (target[0]) {
-			if (strcmp(entries[i].name, target) == 0)
-				sum = entries[i].io_ticks;
-			continue;
-		}
-		if (is_virtual(entries[i].name) ||
-		    is_partition(entries[i].name))
-			continue;
-		sum += entries[i].io_ticks;
-	}
-	free(entries);
-	return sum;
-}
 
 static int diskstats_probe(void)
 {
@@ -249,7 +654,10 @@ static int diskstats_init(void)
 		snprintf(ds.target, sizeof(ds.target), "%s", t->disk);
 	else
 		ds.target[0] = '\0'; /* aggregate */
-	ds.prev_io_ticks = sum_io_ticks(ds.target);
+	devs_free(&ds.prev);
+	if (read_disks(ds.target, &ds.prev) != 0)
+		return -1;
+	disks_start(&ds.prev);
 	ds.valid = 1;
 	return 0;
 }
@@ -259,28 +667,19 @@ static int diskstats_read(struct intp_core_sample *out, double interval_sec)
 	if (!ds.valid || interval_sec <= 0)
 		return -1;
 
-	unsigned long ticks = sum_io_ticks(ds.target);
-	long delta = (long)(ticks - ds.prev_io_ticks);
+	struct devs cur = {0};
 
-	ds.prev_io_ticks = ticks;
+	if (read_disks(ds.target, &cur) != 0)
+		return -1;
 
-	double interval_ms = interval_sec * 1000.0;
-	double v =
-		(interval_ms > 0) ? ((double)delta / interval_ms) * 100.0 : 0.0;
-
-	if (v < 0.0)
-		v = 0.0;
-	if (v > 99.0)
-		v = 99.0;
-	out->value = v;
-	out->status = INTP_CORE_OK;
 	out->backend_id = "diskstats";
 	out->note = ds.target[0] ? ds.target : "all-whole-devices";
-	return 0;
+	return disks_sample(&ds.prev, &cur, interval_sec, out);
 }
 
 static void diskstats_cleanup(void)
 {
+	devs_free(&ds.prev);
 	ds.valid = 0;
 }
 
@@ -288,61 +687,68 @@ static void diskstats_cleanup(void)
 
 static struct {
 	int valid;
-	char path[128];
-	unsigned long prev_io_ticks;
+	char disk[64];
+	struct devs prev;
 } sb;
 
-static int sysfs_probe(void)
+static int sysfs_disk(char *disk, size_t size)
 {
 	const struct intp_core_target *t = intp_core_target_get();
-	char dev[64] = {0};
 
-	if (t && t->disk && t->disk[0])
-		snprintf(dev, sizeof(dev), "%s", t->disk);
-	else if (detect_default_disk(dev, sizeof(dev)) != 0)
-		return -1;
-
-	char p[128];
-
-	if (detect_disk_path(p, sizeof(p), dev, "stat") < 0)
-		return -1;
-
-	FILE *f = fopen(p, "r");
-
-	if (!f)
-		return -1;
-	fclose(f);
+	if (!t || !t->disk || !t->disk[0])
+		return detect_default_disk(disk, size);
+	snprintf(disk, size, "%s", t->disk);
 	return 0;
 }
 
-static unsigned long read_sysfs_io_ticks(const char *path)
+static int sysfs_probe(void)
 {
-	FILE *f = fopen(path, "r");
+	char disk[64];
+
+	return sysfs_disk(disk, sizeof(disk)) == 0 && disk_has(disk, "stat")
+		       ? 0
+		       : -1;
+}
+
+/* The list is empty when the disk is gone. */
+static int read_sysfs_disk(const char *disk, struct devs *l)
+{
+	char path[128];
+
+	if (detect_disk_path(path, sizeof(path), disk, "stat") < 0)
+		return -1;
+	errno = 0;
+
+	FILE *f = procutil_open(path);
 
 	if (!f)
+		return procutil_gone() ? 0 : -1;
+
+	unsigned long long v[10]; /* the last one is io_ticks */
+	int n = 0;
+
+	while (n < 10 && fscanf(f, "%llu", &v[n]) == 1)
+		n++;
+	fclose(f);
+	if (n < 10)
 		return 0;
 
-	unsigned long a, b, c, d, e, g, h, i, j, k;
-	int n = fscanf(f, "%lu %lu %lu %lu %lu %lu %lu %lu %lu %lu", &a, &b, &c,
-		       &d, &e, &g, &h, &i, &j, &k);
+	struct dev *d = devs_add(l, disk, v[9]);
 
-	fclose(f);
-	return n >= 10 ? j : 0; /* j = io_ticks */
+	if (!d)
+		return -1;
+	d->done = v[0] + v[4];
+	d->waits = v[8] > 0;
+	return 0;
 }
 
 static int sysfs_init(void)
 {
-	const struct intp_core_target *t = intp_core_target_get();
-	char dev[64];
-
-	if (t && t->disk && t->disk[0])
-		snprintf(dev, sizeof(dev), "%s", t->disk);
-	else if (detect_default_disk(dev, sizeof(dev)) != 0)
+	devs_free(&sb.prev);
+	if (sysfs_disk(sb.disk, sizeof(sb.disk)) != 0 ||
+	    read_sysfs_disk(sb.disk, &sb.prev) != 0)
 		return -1;
-
-	if (detect_disk_path(sb.path, sizeof(sb.path), dev, "stat") < 0)
-		return -1;
-	sb.prev_io_ticks = read_sysfs_io_ticks(sb.path);
+	disks_start(&sb.prev);
 	sb.valid = 1;
 	return 0;
 }
@@ -352,28 +758,19 @@ static int sysfs_read(struct intp_core_sample *out, double interval_sec)
 	if (!sb.valid || interval_sec <= 0)
 		return -1;
 
-	unsigned long ticks = read_sysfs_io_ticks(sb.path);
-	long delta = (long)(ticks - sb.prev_io_ticks);
+	struct devs cur = {0};
 
-	sb.prev_io_ticks = ticks;
+	if (read_sysfs_disk(sb.disk, &cur) != 0)
+		return -1;
 
-	double interval_ms = interval_sec * 1000.0;
-	double v =
-		(interval_ms > 0) ? ((double)delta / interval_ms) * 100.0 : 0.0;
-
-	if (v < 0.0)
-		v = 0.0;
-	if (v > 99.0)
-		v = 99.0;
-	out->value = v;
-	out->status = INTP_CORE_OK;
 	out->backend_id = "sysfs";
 	out->note = NULL;
-	return 0;
+	return disks_sample(&sb.prev, &cur, interval_sec, out);
 }
 
 static void sysfs_cleanup(void)
 {
+	devs_free(&sb.prev);
 	sb.valid = 0;
 }
 

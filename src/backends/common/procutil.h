@@ -42,7 +42,8 @@ struct diskstats_entry {
 	unsigned long writes_completed;
 	unsigned long read_ms;
 	unsigned long write_ms;
-	unsigned long io_ticks; /* field 13: weighted busy time (ms) */
+	unsigned long in_flight; /* requests that have not ended */
+	unsigned long io_ticks;	 /* field 13: busy time (ms) */
 	unsigned long time_in_queue;
 };
 
