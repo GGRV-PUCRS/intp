@@ -236,6 +236,27 @@ static void test_force(void)
 	intp_close(ctx);
 }
 
+/* The portable metrics can be measured alone. */
+static void test_no_core_metric(void)
+{
+	static const char *const off[] = {"netp",  "nets",   "blk", "mbw",
+					  "llcmr", "llcocc", "cpu", NULL};
+	struct intp_options opts = {.experimental = true, .interval_ms = 1};
+	struct intp_core_extras ex = {.disabled_metrics = off,
+				      .portable_metrics = true};
+	struct intp_ctx *ctx = NULL;
+	struct intp_sample s;
+
+	INTP_EXPECT_EQ(intp_core_open_ex(&opts, &ex, &ctx), 0);
+	INTP_EXPECT_EQ(intp_sample(ctx, &s), 0);
+	intp_close(ctx);
+
+	ex.portable_metrics = false;
+	INTP_EXPECT_EQ(intp_core_open_ex(&opts, &ex, &ctx), 0);
+	INTP_EXPECT_EQ(intp_sample(ctx, &s), -ENODEV);
+	intp_close(ctx);
+}
+
 int main(void)
 {
 	INTP_TEST_BEGIN("core/registry");
@@ -409,6 +430,7 @@ int main(void)
 	}
 
 	test_force();
+	test_no_core_metric();
 
 	return INTP_TEST_END();
 }

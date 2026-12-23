@@ -190,8 +190,8 @@ void intp_close(struct intp_ctx *ctx);
  * The returned struct's lifetime is tied to ctx; do not free its
  * fields. Subsequent calls overwrite the buffer.
  *
- * Returns 0 on success, -EINTR on signal, other negative errno on
- * failure.
+ * Returns 0 on success, -EINTR on signal, -ENODEV when no metric can be
+ * measured, other negative errno on failure.
  */
 int intp_sample(struct intp_ctx *ctx, struct intp_sample *out);
 

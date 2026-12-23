@@ -352,10 +352,10 @@ int intp_core_open_ex(const struct intp_options *opts,
 	/* Portable-metrics provider (ADR-0009): probe + init its own
 	 * fallback chains after the core backends, only when enabled.
 	 * Metrics that bind nothing read as unavailable, never zero. */
-	if (ctx->portable_enabled)
-		(void)intp_portable_select_and_init();
-	else
+	if (!ctx->portable_enabled)
 		intp_portable_forget_choices();
+	else if (intp_portable_select_and_init() == 0)
+		ctx->n_active++; /* one or more */
 
 	for (size_t m = 0; m < INTP_CORE_METRICS_COUNT; m++) {
 		ctx->schema[m].name = intp_core_metric_names[m];

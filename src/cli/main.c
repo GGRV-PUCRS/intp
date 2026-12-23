@@ -637,8 +637,13 @@ static int run_sampling(const struct intp_options *opts,
 		if (rc == -EINTR)
 			break;
 		if (rc) {
-			fprintf(stderr, "intp: sampling failed: %s\n",
-				intp_strerror(rc));
+			if (rc == -ENODEV)
+				fprintf(stderr, "intp: no metric can be "
+						"measured: --list-backends "
+						"says why\n");
+			else
+				fprintf(stderr, "intp: sampling failed: %s\n",
+					intp_strerror(rc));
 			exit_code = 1;
 			break;
 		}
