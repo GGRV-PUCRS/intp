@@ -1089,6 +1089,19 @@ int detect_default_disk(char *out, size_t out_sz)
 	return 0;
 }
 
+int detect_disk_path(char *out, size_t size, const char *disk, const char *file)
+{
+	static const char dir[] = "/sys/class/block/";
+	int n = snprintf(out, size, "%s%s/%s", dir, disk, file);
+
+	if (n < 0 || (size_t)n >= size)
+		return -1;
+	for (size_t i = 0; disk[i]; i++)
+		if (disk[i] == '/')
+			out[sizeof(dir) - 1 + i] = '!';
+	return 0;
+}
+
 /* Estimate a device's max sustained bandwidth (bytes/sec) for blk
  * normalization. There is no rated disk-bandwidth value in sysfs (unlike
  * /sys/class/net/<if>/speed for NICs), so this is a zero-I/O class
@@ -1109,12 +1122,10 @@ long detect_disk_max_bps(const char *disk)
 		return 3500L * 1000 * 1000; /* NVMe class */
 
 	char path[128];
-
-	snprintf(path, sizeof(path), "/sys/block/%.48s/queue/rotational", dev);
-
 	long rot = -1;
 
-	if (read_long_file(path, &rot) < 0)
+	if (detect_disk_path(path, sizeof(path), dev, "queue/rotational") < 0 ||
+	    read_long_file(path, &rot) < 0)
 		return -1;			/* unclassifiable */
 	return (rot == 0) ? 550L * 1000 * 1000	/* SATA/SAS SSD */
 			  : 180L * 1000 * 1000; /* rotational HDD */

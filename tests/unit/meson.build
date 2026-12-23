@@ -150,7 +150,7 @@ test_unit_target = executable(
         'test-unit-target',
         'test_target.c',
         include_directories: [test_common_inc],
-        dependencies: intp_internal_dep,
+        dependencies: [intp_internal_dep, dependency('threads')],
         install: false,
 )
 

@@ -504,16 +504,16 @@ static int cgroup_ifaces(struct netp_ifaces *l)
 
 		while (k < n && seen[k] != ns)
 			k++;
-		if (!ns || k < n)
-			continue; /* ended, or its namespace is in the list */
-		if (ns == self)
+		if (k < n)
+			continue; /* its namespace is in the list */
+		if (ns == self || (!ns && procutil_is_hidden(pids[i])))
 			rc = -1;
-		else if (netdev_ifaces(path, ns, NULL, l) == 0)
+		else if (ns && netdev_ifaces(path, ns, NULL, l) == 0)
 			seen[n++] = ns;
-		else if (out_of_resources())
+		else if (ns && out_of_resources())
 			rc = -1;
-		/* Else it ended just now, and the next process of the same
-		 * namespace is tried. */
+		/* Else it ended, and the next process of its namespace is
+		 * tried. */
 	}
 	free(seen);
 	free(members);

@@ -58,6 +58,14 @@ int procutil_read_all_cgroup_procs(const char *cgroup_path, pid_t **out);
 /* Sum NET_TX and NET_RX softirq columns across all CPUs. */
 int procutil_read_net_softirqs(unsigned long *net_tx, unsigned long *net_rx);
 
+/* The process (thread group) that `id` belongs to: /proc/<id> exists for
+ * the ID of any thread. -1 when it is gone or cannot be read. */
+pid_t procutil_read_tgid(pid_t id);
+
+/* Whether the process exists and /proc hides it from this user (hidepid).
+ * No backend can read such a process. */
+int procutil_is_hidden(pid_t id);
+
 /* Read /proc/<pid>/stat utime + stime in jiffies. */
 int procutil_read_proc_stat(pid_t pid, unsigned long *utime,
 			    unsigned long *stime);

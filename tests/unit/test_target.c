@@ -9,8 +9,15 @@
  *   - intp_find_pids_by_comm(<own comm>) includes our own pid
  *   - nic_speed_bps_override flows through netp_resolve_speed
  *   - a PID list is a "pid" target in the output, not "system" (intp)
+ *   - a target that does not exist is refused (intp)
+ *   - a process named twice counts once (intp)
  */
 
+#include <sys/syscall.h>
+#include <sys/wait.h>
+
+#include <errno.h>
+#include <pthread.h>
 #include <stdio.h>
 #include <string.h>
 #include <unistd.h>
@@ -29,11 +36,15 @@ static void test_parse_pid_list(void)
 	INTP_EXPECT_EQ(pids[1], 2);
 	INTP_EXPECT_EQ(pids[2], 3);
 
-	/* Trailing garbage stops parsing without changing already-parsed
-	 * PIDs. */
-	n = intp_parse_pid_list("42,abc", pids, INTP_CORE_MAX_PIDS);
-	INTP_EXPECT_EQ(n, 1);
-	INTP_EXPECT_EQ(pids[0], 42);
+	/* The output of pgrep, one per line, and a trailing comma. */
+	INTP_EXPECT_EQ(intp_parse_pid_list("4\n5\n", pids, 8), 2);
+	INTP_EXPECT_EQ(pids[1], 5);
+	INTP_EXPECT_EQ(intp_parse_pid_list("7,", pids, 8), 1);
+
+	/* A bad item refuses the list; the origin measured the 42 alone. */
+	INTP_EXPECT_EQ(intp_parse_pid_list("42,abc", pids, 8), 0);
+	INTP_EXPECT_EQ(intp_parse_pid_list("42abc", pids, 8), 0);
+	INTP_EXPECT_EQ(intp_parse_pid_list("42.5", pids, 8), 0);
 
 	/* Zero/negative PIDs are rejected. */
 	n = intp_parse_pid_list("0,1", pids, INTP_CORE_MAX_PIDS);
@@ -144,6 +155,92 @@ static void test_pid_list_label(void)
 	expect_target(pids[0], pids, 2, 0);
 }
 
+static int open_target(enum intp_target_kind kind, pid_t pid, const char *path,
+		       const char *tap)
+{
+	struct intp_options opts = {.experimental = true};
+	struct intp_ctx *ctx = NULL;
+
+	opts.target.kind = kind;
+	if (kind == INTP_TARGET_PID)
+		opts.target.pid = pid;
+	else
+		opts.target.cgroup_path = path;
+	opts.target.tap_iface = tap;
+
+	int rc = intp_open(&opts, &ctx);
+
+	if (ctx)
+		intp_close(ctx);
+	return rc;
+}
+
+static void test_missing_target(void)
+{
+	char path[1024];
+	pid_t gone = fork();
+
+	if (gone == 0)
+		_exit(0);
+	INTP_EXPECT(gone > 0);
+	waitpid(gone, NULL, 0);
+
+	INTP_EXPECT_EQ(open_target(INTP_TARGET_PID, getpid(), NULL, NULL), 0);
+	INTP_EXPECT_EQ(open_target(INTP_TARGET_PID, gone, NULL, NULL), -ESRCH);
+	INTP_EXPECT_EQ(open_target(INTP_TARGET_CGROUP, 0, "/nonexistent", NULL),
+		       -ENOENT);
+	/* A directory, but not a cgroup. */
+	INTP_EXPECT_EQ(open_target(INTP_TARGET_CGROUP, 0, "/", NULL), -ENOENT);
+	memset(path, 'x', sizeof(path) - 1);
+	path[0] = '/';
+	path[sizeof(path) - 1] = '\0';
+	INTP_EXPECT_EQ(open_target(INTP_TARGET_CGROUP, 0, path, NULL),
+		       -ENAMETOOLONG);
+	INTP_EXPECT_EQ(open_target(INTP_TARGET_VM, 0, NULL, "no-such-tap"),
+		       -ENODEV);
+
+	/* In a list, only the processes that exist are kept. */
+	pid_t pids[2] = {gone, getpid()};
+	struct intp_options opts = {0};
+	struct intp_core_extras ex = {.pids = pids, .n_pids = 1};
+	struct intp_ctx *ctx = NULL;
+
+	INTP_EXPECT_EQ(intp_core_open_ex(&opts, &ex, &ctx), -ESRCH);
+	expect_target(0, pids, 2, (long)getpid());
+}
+
+static pthread_barrier_t g_named;
+
+static void *thread_id(void *arg)
+{
+	*(pid_t *)arg = (pid_t)syscall(SYS_gettid);
+	pthread_barrier_wait(&g_named); /* the ID is known */
+	pthread_barrier_wait(&g_named); /* the test is over */
+	return NULL;
+}
+
+/* The same process three times, once by the ID of a thread. */
+static void test_process_counts_once(void)
+{
+	pid_t pids[3] = {getpid(), 0, getpid()};
+	struct intp_options opts = {0};
+	struct intp_core_extras ex = {.pids = pids, .n_pids = 3};
+	struct intp_ctx *ctx = NULL;
+	pthread_t th;
+
+	pthread_barrier_init(&g_named, NULL, 2);
+	INTP_EXPECT_EQ(pthread_create(&th, NULL, thread_id, &pids[1]), 0);
+	pthread_barrier_wait(&g_named);
+	INTP_EXPECT(pids[1] != getpid());
+	INTP_EXPECT_EQ(intp_core_open_ex(&opts, &ex, &ctx), 0);
+	INTP_EXPECT_EQ(intp_core_target_get()->n_pids, 1);
+	INTP_EXPECT_EQ(intp_core_target_get()->pids[0], getpid());
+	intp_close(ctx);
+	pthread_barrier_wait(&g_named);
+	pthread_join(th, NULL);
+	pthread_barrier_destroy(&g_named);
+}
+
 int main(void)
 {
 	INTP_TEST_BEGIN("target-parsing");
@@ -151,5 +248,7 @@ int main(void)
 	test_find_pids_by_comm();
 	test_nic_speed_override();
 	test_pid_list_label();
+	test_missing_target();
+	test_process_counts_once();
 	return INTP_TEST_END();
 }

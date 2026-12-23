@@ -15,6 +15,7 @@
 #include <ctype.h>
 #include <dirent.h>
 #include <errno.h>
+#include <signal.h>
 #include <stdbool.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -486,6 +487,26 @@ int procutil_read_net_softirqs(unsigned long *net_tx, unsigned long *net_rx)
 	}
 	fclose(f);
 	return found == 2 ? 0 : -1;
+}
+
+pid_t procutil_read_tgid(pid_t id)
+{
+	char path[64], buf[4096];
+
+	snprintf(path, sizeof(path), "/proc/%d/status", (int)id);
+	if (procutil_read_file(path, buf, sizeof(buf)) <= 0)
+		return -1;
+
+	const char *p = strstr(buf, "\nTgid:");
+	int tgid;
+
+	return p && sscanf(p, "\nTgid: %d", &tgid) == 1 ? (pid_t)tgid : -1;
+}
+
+int procutil_is_hidden(pid_t id)
+{
+	return procutil_read_tgid(id) <= 0 &&
+	       (kill(id, 0) == 0 || errno != ESRCH);
 }
 
 int procutil_read_proc_stat(pid_t pid, unsigned long *utime,

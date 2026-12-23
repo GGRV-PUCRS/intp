@@ -32,12 +32,13 @@
 
 #include <sys/types.h>
 
+#include <net/if.h>
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
 #include <time.h>
 
-#define INTP_CORE_MAX_PIDS     256
+#define INTP_CORE_MAX_PIDS     4096
 #define INTP_CORE_MAX_BACKENDS 8 /* per metric, after sort */
 
 /* Size of the portable-metrics provider set (ADR-0009). Must equal
@@ -238,6 +239,7 @@ struct intp_ctx {
 	struct intp_options opts; /* shallow copy; lists owned by caller */
 	struct intp_core_target target;
 	char cgroup_path_buf[512];
+	char tap_iface_buf[IF_NAMESIZE];
 	char host[256];
 
 	struct intp_core_selection sel[INTP_CORE_METRICS_COUNT];
@@ -357,7 +359,8 @@ extern const char *const intp_core_metric_short_names[INTP_CORE_METRICS_COUNT];
 /* Target-spec helpers ported from across-intp:
  *   variants/v2.1-c-abi-cgroup/src/backend_registry.c @ 2e87b30fc762
  * (--pids CSV parsing and /proc comm matching; shared with the unit
- * tests). */
+ * tests). Return the number of IDs written, up to max; the list parser
+ * returns 0 when any item is not a PID. */
 int intp_parse_pid_list(const char *spec, pid_t *out, int max);
 int intp_find_pids_by_comm(const char *comm, pid_t *out, int max);
 

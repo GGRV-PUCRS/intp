@@ -19,6 +19,7 @@
 #include <errno.h>
 #include <getopt.h>
 #include <limits.h>
+#include <net/if.h>
 #include <signal.h>
 #include <stdbool.h>
 #include <stdio.h>
@@ -212,7 +213,7 @@ static long parse_duration_ms(const char *s)
 	char *end;
 	double v = strtod(s, &end);
 
-	if (end == s || v < 0)
+	if (end == s || !(v >= 0 && v < 1e12)) /* also "nan" and "inf" */
 		return -1;
 	if (*end == '\0' || strcmp(end, "s") == 0)
 		return (long)(v * 1000.0);
@@ -433,6 +434,68 @@ static int run_probe_ebpf(void)
 	}
 }
 
+/* A hardware override: a plain number, 0 for detection. atol() read "10G"
+ * as 10 and turned every value into the maximum. */
+static int parse_override(const char *opt, const char *s, long *out)
+{
+	char *end;
+
+	errno = 0;
+	*out = strtol(s, &end, 10);
+	if (end != s && *end == '\0' && *out >= 0 && errno == 0)
+		return 0;
+	fprintf(stderr, "intp: bad %s: %s (expected a number, no suffix)\n",
+		opt, s);
+	return -1;
+}
+
+static bool have_disk(const char *name)
+{
+	char path[PATH_MAX];
+
+	if (!*name || *name == '.' || strchr(name, '!'))
+		return false;
+	return detect_disk_path(path, sizeof(path), name, "") == 0 &&
+	       access(path, F_OK) == 0;
+}
+
+/* The kernel's name of a block device given as "sda", "/dev/sda" or a link
+ * such as /dev/mapper/vg-lv. NULL when there is no such device. */
+static const char *disk_name(const char *arg)
+{
+	static char real[PATH_MAX];
+
+	if (strncmp(arg, "/dev/", 5) != 0)
+		return have_disk(arg) ? arg : NULL;
+	if (!realpath(arg, real) || strncmp(real, "/dev/", 5) != 0)
+		return NULL;
+	if (have_disk(real + 5))
+		return real + 5;
+	arg = strrchr(real, '/') + 1; /* /dev/block/sda */
+	return have_disk(arg) ? arg : NULL;
+}
+
+/* intp_open() refuses a target that does not exist; say which one. */
+static void print_open_error(const struct intp_options *o, int rc)
+{
+	if (rc == -ESRCH && o->target.kind == INTP_TARGET_PID)
+		fprintf(stderr, "intp: no such process: %d\n",
+			(int)o->target.pid);
+	else if (rc == -ESRCH)
+		fprintf(stderr, "intp: no process left to measure\n");
+	else if (rc == -EACCES)
+		fprintf(stderr, "intp: /proc hides a target process from "
+				"this user\n");
+	else if (rc == -ENOENT)
+		fprintf(stderr, "intp: no such cgroup: %s\n",
+			o->target.cgroup_path);
+	else if (rc == -ENODEV)
+		fprintf(stderr, "intp: no such network interface: %s\n",
+			o->target.tap_iface);
+	else
+		fprintf(stderr, "intp: open failed: %s\n", intp_strerror(rc));
+}
+
 #define MAX_DISABLED 32
 
 /* Split a comma-separated list (e.g. --enable-plugin a,b) into arr from
@@ -466,7 +529,7 @@ static int run_sampling(const struct intp_options *opts,
 	int rc = intp_core_open_ex(opts, extras, &ctx);
 
 	if (rc) {
-		fprintf(stderr, "intp: open failed: %s\n", intp_strerror(rc));
+		print_open_error(opts, rc);
 		return 1;
 	}
 
@@ -610,10 +673,11 @@ int main(int argc, char *argv[])
 	size_t n_disabled_plugins = 0;
 	struct intp_core_force forces[16];
 	struct intp_core_extras extras = {0};
-	static pid_t pid_list[INTP_CORE_MAX_PIDS];
-	const char *cgroup_arg = NULL; /* -c / --target-container */
-	bool vm_target = false;	       /* --target-vm given */
-	bool want_portable = false;    /* --portable-metrics given */
+	static pid_t pid_list[INTP_CORE_MAX_PIDS + 1]; /* 1 more: too many */
+	const char *cgroup_arg = NULL;		       /* --cgroup */
+	const char *tap_arg = NULL;		       /* --tap-iface */
+	const char *vm_arg = NULL;		       /* --target-vm */
+	bool want_portable = false; /* --portable-metrics given */
 	int opt;
 
 	while ((opt = getopt_long(argc, argv, "p:c:i:d:f:vVh", long_opts,
@@ -656,8 +720,9 @@ int main(int argc, char *argv[])
 			cgroup_arg = optarg;
 			break;
 		case OPT_PIDS:
-			extras.n_pids = intp_parse_pid_list(optarg, pid_list,
-							    INTP_CORE_MAX_PIDS);
+			extras.n_pids =
+				intp_parse_pid_list(optarg, pid_list,
+						    INTP_CORE_MAX_PIDS + 1);
 			if (extras.n_pids <= 0) {
 				fprintf(stderr, "intp: bad --pids list: %s\n",
 					optarg);
@@ -668,12 +733,18 @@ int main(int argc, char *argv[])
 		case OPT_COMM:
 			extras.n_pids =
 				intp_find_pids_by_comm(optarg, pid_list,
-						       INTP_CORE_MAX_PIDS);
-			if (extras.n_pids == 0)
+						       INTP_CORE_MAX_PIDS + 1);
+			if (extras.n_pids == 0) {
 				fprintf(stderr,
-					"intp: warning: no PIDs found for "
-					"comm '%s'\n",
-					optarg);
+					"intp: no process has the comm name "
+					"'%s'%s\n",
+					optarg,
+					strlen(optarg) > 15
+						? " (the kernel keeps 15 "
+						  "characters of it)"
+						: "");
+				return 1;
+			}
 			extras.pids = pid_list;
 			break;
 		case OPT_TARGET_VM:
@@ -681,11 +752,10 @@ int main(int argc, char *argv[])
 			 * other six metrics are scoped by a separate
 			 * -c <qemu scope> passed alongside (the union then
 			 * carries cgroup_path while kind stays VM). */
-			opts.target.tap_iface = optarg;
-			vm_target = true;
+			vm_arg = optarg;
 			break;
 		case OPT_TAP_IFACE:
-			opts.target.tap_iface = optarg;
+			tap_arg = optarg;
 			break;
 		case OPT_EXACT:
 			extras.exact = 1;
@@ -722,7 +792,7 @@ int main(int argc, char *argv[])
 		case 'i': {
 			long ms = parse_duration_ms(optarg);
 
-			if (ms <= 0) {
+			if (ms <= 0 || (unsigned long)ms > UINT32_MAX) {
 				fprintf(stderr, "intp: bad --interval: %s\n",
 					optarg);
 				return 2;
@@ -768,22 +838,50 @@ int main(int argc, char *argv[])
 				disabled_metrics[n_disabled_metrics++] = optarg;
 			break;
 		case OPT_NIC_SPEED:
-			extras.nic_speed_bps_override = atol(optarg);
+			if (parse_override("--nic-speed-bps", optarg,
+					   &extras.nic_speed_bps_override))
+				return 2;
 			break;
 		case OPT_MEM_BW:
-			extras.mem_bw_max_bps_override = atol(optarg);
+			if (parse_override("--mem-bw-max-bps", optarg,
+					   &extras.mem_bw_max_bps_override))
+				return 2;
 			break;
 		case OPT_LLC_SIZE:
-			extras.llc_size_bytes_override = atol(optarg);
+			if (parse_override("--llc-size-bytes", optarg,
+					   &extras.llc_size_bytes_override))
+				return 2;
 			break;
 		case OPT_DISK_BW:
-			extras.disk_bw_max_bps_override = atol(optarg);
+			if (parse_override("--disk-bw-max-bps", optarg,
+					   &extras.disk_bw_max_bps_override))
+				return 2;
 			break;
-		case OPT_IFACE:
-			extras.iface = optarg;
+		case OPT_IFACE: {
+			/* Its name in sysfs: an alternative name, such as
+			 * enp7s0 of eth0, is valid too. */
+			static char iface[IF_NAMESIZE];
+
+			/* musl cuts a longer name, which may be another's. */
+			if (strlen(optarg) >= sizeof(iface) ||
+			    !if_indextoname(if_nametoindex(optarg), iface)) {
+				fprintf(stderr,
+					"intp: no such network interface: "
+					"%s\n",
+					optarg);
+				return 1;
+			}
+			extras.iface = iface;
 			break;
+		}
 		case OPT_DISK:
-			extras.disk = optarg;
+			extras.disk = disk_name(optarg);
+			if (!extras.disk) {
+				fprintf(stderr,
+					"intp: no such block device: %s\n",
+					optarg);
+				return 1;
+			}
 			break;
 		case OPT_PLUGIN_DIR:
 			if (n_plugin_dirs < MAX_DISABLED)
@@ -805,17 +903,35 @@ int main(int argc, char *argv[])
 		}
 	}
 
+	if (optind < argc) {
+		fprintf(stderr, "intp: unexpected argument: %s\n",
+			argv[optind]);
+		return 2;
+	}
+	if (extras.n_pids > INTP_CORE_MAX_PIDS) {
+		fprintf(stderr,
+			"intp: more than %d processes; put them in a cgroup "
+			"and use --cgroup\n",
+			INTP_CORE_MAX_PIDS);
+		return 2;
+	}
+	if (tap_arg && !vm_arg) {
+		fprintf(stderr, "intp: --tap-iface needs --target-vm\n");
+		return 2;
+	}
+
 	/* --target-vm wins over any -c/-p kind set during parsing: the
 	 * union carries the qemu-scope cgroup path (or NULL) while the
 	 * kind stays VM (ported v2.1 --target-vm + --cgroup pairing). */
-	if (vm_target) {
+	if (vm_arg) {
 		opts.target.kind = INTP_TARGET_VM;
 		opts.target.cgroup_path = cgroup_arg;
+		opts.target.tap_iface = tap_arg ? tap_arg : vm_arg;
 	}
 
 	/* Experimental fences (ADR-0008): refuse BEFORE opening, with
 	 * the friendly message; intp_core_open_ex enforces -EPERM too. */
-	if (vm_target && !opts.experimental) {
+	if (vm_arg && !opts.experimental) {
 		fprintf(stderr,
 			"intp: --target-vm is experimental and requires "
 			"--experimental.\n"
