@@ -89,8 +89,20 @@ test('cli/unknown-names',
                 @0@ --plugin-dir $dir --print-schema 2>&1 >/dev/null |
                         grep -q "^intp: --plugin-dir $dir: " || exit 1
         done
-        # A list without a name, and more names than intp takes.
+        # A plugin that is disabled is not even opened.
+        dir=$(mktemp -d)
+        trap 'rm "$dir"/*; rmdir "$dir"' EXIT
+        echo broken > $dir/intp-plugin-broken.so
+        broken() {
+                @0@ -v --plugin-dir $dir --print-schema "$@" 2>&1 >/dev/null |
+                        grep -c broken
+        }
+        [ "$(broken)" = 1 ] || exit 1
+        [ "$(broken --disable-plugin broken)" = 0 ] || exit 1
+        # A list without a name, no directory, and more names than intp takes.
         @0@ --enable-plugin , --print-schema >/dev/null 2>&1
+        [ $? -eq 2 ] || exit 1
+        @0@ --plugin-dir "" --print-schema >/dev/null 2>&1
         [ $? -eq 2 ] || exit 1
         # --force-backend took 16, and called the next one a bad spec.
         for arg in --disable-metric=cpu --force-backend=cpu:procfs_system; do

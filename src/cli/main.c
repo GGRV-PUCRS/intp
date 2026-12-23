@@ -896,6 +896,11 @@ int main(int argc, char *argv[])
 			}
 			break;
 		case OPT_PLUGIN_DIR:
+			if (!*optarg) {
+				fprintf(stderr, "intp: expected the name of a "
+						"directory\n");
+				return 2;
+			}
 			add_name(plugin_dirs, optarg);
 			break;
 		case OPT_ENABLE_PLUGIN:

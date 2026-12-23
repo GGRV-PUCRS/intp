@@ -21,6 +21,7 @@
 #include <dirent.h>
 #include <dlfcn.h>
 #include <errno.h>
+#include <limits.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -61,6 +62,18 @@ static int name_index(const char *const *list, const char *name)
 		if (strcmp(list[i], name) == 0)
 			return i;
 	return -1;
+}
+
+static bool is_disabled(struct plugin_choice *choice, const char *name)
+{
+	int i = name_index(choice->disabled, name);
+
+	if (i < 0)
+		return false;
+	if (i < 64)
+		choice->found |= 1ULL << i;
+	plog(2, "%s: disabled by request", name);
+	return true;
 }
 
 static struct intp_plugin_set *set_of(struct intp_ctx *ctx)
@@ -155,8 +168,14 @@ static void load_one(struct intp_ctx *ctx, const char *dir, const char *fname,
 		     uid_t dir_owner, bool allow_euid,
 		     struct plugin_choice *choice)
 {
-	char path[PATH_MAX];
+	char path[PATH_MAX], name[NAME_MAX + 1];
 
+	/* dlopen() runs the constructors: go by the name of the file first. */
+	snprintf(name, sizeof(name), "%.*s",
+		 (int)(strlen(fname) - strlen(SO_PREFIX ".so")),
+		 fname + strlen(SO_PREFIX));
+	if (is_disabled(choice, name))
+		return;
 	if (snprintf(path, sizeof(path), "%s/%s", dir, fname) >=
 	    (int)sizeof(path))
 		return;
@@ -211,12 +230,7 @@ static void load_one(struct intp_ctx *ctx, const char *dir, const char *fname,
 		return;
 	}
 
-	int off = name_index(choice->disabled, desc->name);
-
-	if (off >= 0) {
-		if (off < 64)
-			choice->found |= 1ULL << off;
-		plog(2, "%s: disabled by request", desc->name);
+	if (is_disabled(choice, desc->name)) {
 		dlclose(h);
 		return;
 	}
