@@ -646,7 +646,7 @@ static void test_newborn(void)
 		 * looks again. */
 		put(CGROUP_THREADS ".next", "100\n102\n105\n");
 		(void)unlink(tasks);
-		put(group, "100\n102\n106\n");
+		put(group, "100\n102\n106\n105\n");
 		if (f) {
 			fputs("100\n102\n106\n107\n105\n", f);
 			fclose(f);
@@ -662,6 +662,31 @@ static void test_newborn(void)
 	}
 	put_l3(".", 0, MBM, "30");
 	EXPECT_SAMPLE(b, 1, 3);
+	b->cleanup();
+	remove_tree(in_root("/proc"));
+	take_resctrl();
+}
+
+/* One that has left the cgroup, and has got a control group of its own when
+ * intp is about to give it back, stays there. One that has ended by then was
+ * never anywhere else. */
+static void test_left_by_itself(void)
+{
+	const struct intp_core_backend *b = backend("mbw", "resctrl_mbm");
+
+	put_resctrl(1);
+	put_control_group("web", "101\n");
+	put_state(101, 'S', 0x400040);
+	INTP_EXPECT_EQ(b->init(), 0);
+	put(in_group(".", "tasks"), "100\n101\n");
+	put(in_group(".", "tasks.next"), "100\n");
+	EXPECT_SAMPLE(b, 1, REBASED);
+	INTP_EXPECT_STREQ(content("/sys/fs/resctrl/tasks"), "");
+	INTP_EXPECT_STREQ(content("/sys/fs/resctrl/web/tasks"), "101\n");
+	put(in_group(".", "tasks"), "100\n102\n");
+	put(in_group(".", "tasks.next"), "100\n");
+	fake.ended = "102\n";
+	EXPECT_SAMPLE(b, 1, 0);
 	b->cleanup();
 	remove_tree(in_root("/proc"));
 	take_resctrl();
@@ -1807,6 +1832,7 @@ int main(void)
 	test_mbw_slow_look();
 	test_llcocc_group();
 	test_newborn();
+	test_left_by_itself();
 	test_host();
 	test_host_late();
 	test_host_group_removed();

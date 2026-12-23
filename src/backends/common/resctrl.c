@@ -949,6 +949,13 @@ static bool has_ended(pid_t tid)
 	return stat_field(tid, 9, &flags) && (flags & PF_EXITING);
 }
 
+static bool runs(pid_t tid)
+{
+	unsigned long long flags;
+
+	return stat_field(tid, 9, &flags) && !(flags & PF_EXITING);
+}
+
 /* The threads of a group that are not in the cgroup any more, as a login
  * session that sshd started, go back to its control group, and to no other:
  * that would take their allocation away. Leaves them in `have`, and returns
@@ -958,6 +965,7 @@ static int give_back(const char *ctrl, pid_t *have, size_t n, pid_t *want,
 {
 	char tasks[RESCTRL_PATH_MAX];
 	int back = 0, refused = 0;
+	size_t left = 0;
 	pid_t *now;
 
 	n = procutil_ids_missing(want, n_want, have, n, have, n);
@@ -971,15 +979,33 @@ static int give_back(const char *ctrl, pid_t *have, size_t n, pid_t *want,
 		return -1;
 	n = procutil_ids_missing(now, (size_t)n_now, have, n, have, n);
 	free(now);
+	for (size_t i = 0; i < n; i++)
+		if (!has_ended(have[i]))
+			have[left++] = have[i];
+	if (left == 0)
+		return 0;
+
+	/* Another program may have given one a control group of its own by now,
+	 * as a container runtime does right after it has put it in a cgroup.
+	 * So look again: what is not in the group any more stays where it is. */
+	in_group(tasks, ctrl, g_tgt.name, "tasks");
+	n_now = procutil_read_all_ids(tasks, &now);
+	if (n_now < 0)
+		return -1;
+	if (n_now > 0)
+		qsort(now, (size_t)n_now, sizeof(*now), cmp_tid);
 	in_group(tasks, ctrl, NULL, "tasks");
-	for (size_t i = 0; i < n; i++) {
-		int rc = has_ended(have[i]) ? 0 : write_task(tasks, have[i]);
+	for (size_t i = 0; i < left; i++) {
+		bool in = n_now > 0 && bsearch(&have[i], now, (size_t)n_now,
+					       sizeof(*now), cmp_tid);
+		int rc = in ? write_task(tasks, have[i]) : runs(have[i]);
 
 		if (rc < 0)
 			refused = errno;
 		else if (rc > 0)
 			have[back++] = have[i];
 	}
+	free(now);
 	if (refused)
 		errno = refused;
 	return refused ? -1 : back;
