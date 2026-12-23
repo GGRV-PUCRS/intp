@@ -9,6 +9,7 @@
 
 #include <sys/stat.h>
 
+#include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -284,6 +285,24 @@ static void test_cgroup_procs_recursion(void)
 	rmdir(top);
 }
 
+/* The kernel is asked for the ones that if_nametoindex() has no room for: it
+ * says EINVAL when it does not understand the question. */
+static void test_iface_name(void)
+{
+	char name[IF_NAMESIZE], many[200];
+
+	INTP_EXPECT_EQ(procutil_iface_name("lo", name), 0);
+	INTP_EXPECT_STREQ(name, "lo");
+	for (size_t len = 14; len < sizeof(many); len++) {
+		memset(many, 'n', len);
+		many[len] = '\0';
+		errno = 0;
+		INTP_EXPECT_EQ(procutil_iface_name(many, name), -1);
+		INTP_EXPECT_EQ(errno, ENODEV);
+	}
+	INTP_EXPECT_EQ(procutil_iface_name("", name), -1);
+}
+
 /* cgroup.threads walks the same subtree as cgroup.procs (C38): a fake
  * tree whose leaf lists three TIDs and whose .lxc child lists one. */
 static void test_cgroup_threads_recursion(void)
@@ -424,6 +443,7 @@ int main(void)
 
 	test_cgroup_procs_recursion();
 	test_cgroup_threads_recursion();
+	test_iface_name();
 	test_proc_tasks();
 	test_ids_missing();
 	test_cpu_capacity();

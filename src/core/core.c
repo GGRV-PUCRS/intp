@@ -14,7 +14,6 @@
 #include "core.h"
 
 #include <errno.h>
-#include <net/if.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -143,11 +142,8 @@ static int resolve_target(struct intp_ctx *ctx, const struct intp_options *opts)
 		 * (ported v2.1 --target-vm semantics). */
 		if (!opts->target.tap_iface || !opts->target.tap_iface[0])
 			return -EINVAL;
-		/* Its name in sysfs: an alternative name is valid too. musl
-		 * cuts a longer one, which may be another's. */
-		if (strlen(opts->target.tap_iface) >= IF_NAMESIZE ||
-		    !if_indextoname(if_nametoindex(opts->target.tap_iface),
-				    ctx->tap_iface_buf))
+		if (procutil_iface_name(opts->target.tap_iface,
+					ctx->tap_iface_buf) != 0)
 			return -ENODEV;
 		t->tap_iface = ctx->tap_iface_buf;
 		t->kind = INTP_CORE_TARGET_VM;

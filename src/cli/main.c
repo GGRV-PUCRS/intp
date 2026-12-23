@@ -30,6 +30,7 @@
 #include <time.h>
 #include <unistd.h>
 
+#include "../backends/common/procutil.h"
 #include "../core/core.h"
 #include "../core/detect.h"
 #include "../output/output.h"
@@ -864,13 +865,9 @@ int main(int argc, char *argv[])
 				return 2;
 			break;
 		case OPT_IFACE: {
-			/* Its name in sysfs: an alternative name, such as
-			 * enp7s0 of eth0, is valid too. */
 			static char iface[IF_NAMESIZE];
 
-			/* musl cuts a longer name, which may be another's. */
-			if (strlen(optarg) >= sizeof(iface) ||
-			    !if_indextoname(if_nametoindex(optarg), iface)) {
+			if (procutil_iface_name(optarg, iface) != 0) {
 				fprintf(stderr,
 					"intp: no such network interface: "
 					"%s\n",

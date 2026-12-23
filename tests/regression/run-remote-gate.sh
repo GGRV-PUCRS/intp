@@ -31,7 +31,8 @@
 #     3 live         root live suite (eBPF load-attach, threads of a
 #                    process target, a shared PMU, a stopped intp, a target
 #                    cgroup that is created again, a target in a resctrl
-#                    control group, ctxsw amplification gate <= 1.10)
+#                    control group, a long interface name, ctxsw
+#                    amplification gate <= 1.10)
 #     4 smoke        7/7-metric smoke + multi-domain resctrl sanity +
 #                    RMID crash-reap check
 #     5 parity       cross-variant parity vs the in-repo v2.1 / v3.3

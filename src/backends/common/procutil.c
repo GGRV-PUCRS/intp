@@ -10,7 +10,10 @@
 
 #include "procutil.h"
 
+#include <sys/socket.h>
 #include <sys/stat.h>
+
+#include <linux/rtnetlink.h>
 
 #include <ctype.h>
 #include <dirent.h>
@@ -481,6 +484,72 @@ int procutil_read_proc_tasks(pid_t pid, pid_t *out, size_t max)
 	}
 	closedir(d);
 	return (int)n;
+}
+
+/* if_nametoindex() has room for 15 characters, and an alternative name can
+ * have 127. A longer one is an error there, or is cut (musl), and what is
+ * left of it may be the name of another interface. */
+static unsigned int long_name_to_index(const char *name)
+{
+	struct {
+		struct nlmsghdr h;
+		struct ifinfomsg i;
+		struct rtattr a;
+		char name[128];
+	} req = {
+		.h.nlmsg_type = RTM_GETLINK,
+		.h.nlmsg_flags = NLM_F_REQUEST,
+		.a.rta_type = IFLA_ALT_IFNAME,
+	};
+	struct {
+		struct nlmsghdr h;
+		union {
+			struct ifinfomsg i;
+			struct nlmsgerr e;
+		};
+	} ans = {0};
+	size_t len = strlen(name) + 1;
+
+	if (len > sizeof(req.name)) {
+		errno = ENODEV;
+		return 0;
+	}
+	memcpy(req.name, name, len);
+	req.a.rta_len = (unsigned short)RTA_LENGTH(len);
+	req.h.nlmsg_len =
+		(unsigned int)(NLMSG_SPACE(sizeof(req.i)) + RTA_SPACE(len));
+
+	int fd = socket(AF_NETLINK, SOCK_RAW | SOCK_CLOEXEC, NETLINK_ROUTE);
+
+	if (fd < 0)
+		return 0;
+
+	/* The answer has more than there is room for, and the start of it is
+	 * enough. */
+	ssize_t n = send(fd, &req, req.h.nlmsg_len, 0);
+
+	if (n >= 0)
+		n = recv(fd, &ans, sizeof(ans), 0);
+
+	int err = n < 0 ? errno : ENODEV;
+
+	close(fd);
+	if (n >= (ssize_t)NLMSG_LENGTH(sizeof(ans.i)) &&
+	    ans.h.nlmsg_type == RTM_NEWLINK)
+		return (unsigned int)ans.i.ifi_index;
+	if (n >= (ssize_t)NLMSG_LENGTH(sizeof(ans.e)) &&
+	    ans.h.nlmsg_type == NLMSG_ERROR)
+		err = -ans.e.error;
+	errno = err;
+	return 0;
+}
+
+int procutil_iface_name(const char *name, char out[IF_NAMESIZE])
+{
+	unsigned int i = strlen(name) < IF_NAMESIZE ? if_nametoindex(name)
+						    : long_name_to_index(name);
+
+	return i && if_indextoname(i, out) ? 0 : -1;
 }
 
 int procutil_read_net_softirqs(unsigned long *net_tx, unsigned long *net_rx)

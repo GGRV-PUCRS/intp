@@ -71,6 +71,13 @@ test('live/control-group',
      timeout: 120,
 )
 
+test('live/altname',
+     find_program('regression/test-altname.sh'),
+     args: [meson.project_build_root() / 'src/cli/intp'],
+     suite: 'live',
+     timeout: 120,
+)
+
 test('live/ebpf-no-ctxsw-amplification',
      find_program('regression/test-no-ctxsw-amplification.sh'),
      args: [meson.project_build_root() / 'src/cli/intp'],

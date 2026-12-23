@@ -15,6 +15,7 @@
 #include <sys/types.h>
 
 #include <dirent.h>
+#include <net/if.h>
 #include <stddef.h>
 #include <stdio.h>
 
@@ -80,6 +81,10 @@ int procutil_read_all_diskstats(struct diskstats_entry **out);
 int procutil_read_all_cgroup_procs(const char *cgroup_path, pid_t **out);
 int procutil_read_all_cgroup_threads(const char *cgroup_path, pid_t **out);
 int procutil_read_all_ids(const char *path, pid_t **out);
+
+/* The name in sysfs of the interface that has `name`, also as an alternative
+ * one (enp7s0 of eth0). Returns 0, or -1 with the reason in errno. */
+int procutil_iface_name(const char *name, char out[IF_NAMESIZE]);
 
 /* Sum NET_TX and NET_RX softirq columns across all CPUs. */
 int procutil_read_net_softirqs(unsigned long *net_tx, unsigned long *net_rx);
