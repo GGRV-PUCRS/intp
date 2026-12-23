@@ -40,6 +40,8 @@
 #include <string.h>
 #include <unistd.h>
 
+#include "procutil.h"
+
 static long sys_perf_event_open(struct perf_event_attr *attr, pid_t pid,
 				int cpu, int group_fd, unsigned long flags)
 {
@@ -389,6 +391,62 @@ int perfev_online_cpus(int **cpus_out)
 	}
 	*cpus_out = cpus;
 	return n;
+}
+
+static int cmp_pid(const void *a, const void *b)
+{
+	pid_t x = *(const pid_t *)a, y = *(const pid_t *)b;
+
+	return (x > y) - (x < y);
+}
+
+int perfev_target_threads(const pid_t *pids, int n_pids, pid_t **tids_out)
+{
+	if (!tids_out)
+		return -1;
+	*tids_out = NULL;
+	if (!pids || n_pids <= 0)
+		return -1;
+
+	size_t cap = 64, n = 0;
+	pid_t *tids = malloc(cap * sizeof(*tids));
+
+	if (!tids)
+		return -1;
+	for (int i = 0; i < n_pids;) {
+		size_t got = (size_t)procutil_read_proc_tasks(pids[i], tids + n,
+							      cap - n);
+
+		if (got < cap - n) {
+			n += got;
+			i++;
+			continue;
+		}
+		/* Full: grow, and read this process again. */
+		pid_t *p = realloc(tids, 2 * cap * sizeof(*tids));
+
+		if (!p) {
+			free(tids);
+			return -1;
+		}
+		tids = p;
+		cap *= 2;
+	}
+
+	/* --pids may name two threads of one process: count each once. */
+	qsort(tids, n, sizeof(*tids), cmp_pid);
+
+	size_t kept = 0;
+
+	for (size_t i = 0; i < n; i++)
+		if (kept == 0 || tids[i] != tids[kept - 1])
+			tids[kept++] = tids[i];
+	if (kept == 0) {
+		free(tids);
+		return -1;
+	}
+	*tids_out = tids;
+	return (int)kept;
 }
 
 /* Read /sys/devices/<pmu>/type as an integer (perf event type for that PMU). */

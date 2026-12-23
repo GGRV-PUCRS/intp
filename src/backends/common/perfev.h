@@ -56,6 +56,15 @@ int perfev_parse_cpulist(const char *list, int *cpus, int max);
  * when the allocation fails. */
 int perfev_online_cpus(int **cpus_out);
 
+/* The threads of a set of processes, for per-task events: every entry of
+ * /proc/<pid>/task, each once, in ascending order. An event on a PID
+ * counts its main thread and what that thread creates later. The threads
+ * that a server started before intp would be missed, and a process whose
+ * main thread only waits would read 0. A process that is gone adds
+ * nothing. Allocates *tids_out with malloc; the caller frees it. Returns
+ * the count, or -1 when there is no thread or the allocation fails. */
+int perfev_target_threads(const pid_t *pids, int n_pids, pid_t **tids_out);
+
 /* Convenience: open LL cache "loads" and "misses" in cgroup mode for the
  * given cgroup fd on one CPU (PERF_FLAG_PID_CGROUP). cgroup mode requires a
  * specific CPU, so the caller opens one per online CPU and sums. Returns

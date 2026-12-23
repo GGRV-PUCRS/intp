@@ -246,13 +246,13 @@ test('backends/perfev-alias',
      env: { 'INTP_TEST_FIXTURE_DIR': meson.project_source_root() / 'tests/fixtures' },
 )
 
-# CPU lists for the system-wide LL-cache events (one pair per online
-# CPU, not CPU 0 only).
+# CPU and thread lists for the LL-cache events (one pair per online CPU,
+# not CPU 0 only; one per thread of a process, not its main thread only).
 test_unit_perfev_cpus = executable(
         'test-unit-perfev-cpus',
         'test_perfev_cpus.c',
         include_directories: [test_common_inc],
-        dependencies: intp_internal_dep,
+        dependencies: [intp_internal_dep, dependency('threads')],
         install: false,
 )
 

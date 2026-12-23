@@ -35,6 +35,13 @@ test('live/ebpf-load-attach',
      timeout: 300,
 )
 
+test('live/pid-threads',
+     find_program('regression/test-pid-threads.sh'),
+     args: [meson.project_build_root() / 'src/cli/intp'],
+     suite: 'live',
+     timeout: 120,
+)
+
 test('live/ebpf-no-ctxsw-amplification',
      find_program('regression/test-no-ctxsw-amplification.sh'),
      args: [meson.project_build_root() / 'src/cli/intp'],

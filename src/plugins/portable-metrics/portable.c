@@ -1183,8 +1183,9 @@ static int mb_cg_init(void)
 	return 0;
 }
 
-/* hwcache: one miss counter per PID or, system-wide, per online CPU (the
- * origin opened CPU 0 only, so a system-wide membw_est saw CPU 0 alone). */
+/* hwcache: one miss counter per thread of the target's processes or,
+ * system-wide, per online CPU (the origin opened one per PID, which counts
+ * the main thread only, and CPU 0 only for the whole system). */
 static int mb_hw_probe(void)
 {
 	const struct intp_core_target *t = intp_core_target_get();
@@ -1195,38 +1196,47 @@ static int mb_hw_probe(void)
 static int mb_hw_init(void)
 {
 	const struct intp_core_target *t = intp_core_target_get();
-	int *cpus = NULL;
-	int n = t->n_pids > 0 ? t->n_pids : perfev_online_cpus(&cpus);
+	int *cpus = NULL, opened = 0;
+	pid_t *tids = NULL;
+	int n = t->n_pids > 0 ? perfev_target_threads(t->pids, t->n_pids, &tids)
+			      : perfev_online_cpus(&cpus);
 
-	if (n <= 0 || mb_alloc(n) != 0) {
-		free(cpus);
-		return -1;
-	}
+	if (n <= 0 || mb_alloc(n) != 0)
+		goto fail;
 	mb.bid = "perf_hwcache";
 	for (int i = 0; i < n; i++) {
-		pid_t pid = cpus ? -1 : t->pids[i];
+		pid_t pid = cpus ? -1 : tids[i];
 		int cpu = cpus ? cpus[i] : -1;
 		int loads = -1, miss = -1;
 
 		if (perfev_open_llc_cache(pid, cpu, &loads, &miss) < 0) {
-			/* A CPU that went offline since the list was read
-			 * stays empty; any other failure rejects the
-			 * backend rather than count a subset of CPUs. */
-			if (cpus && errno == ENODEV) {
+			/* A CPU that went offline, or a thread that ended,
+			 * since the list was read stays empty; any other
+			 * failure rejects the backend rather than count a
+			 * subset of the target. */
+			if (errno == (cpus ? ENODEV : ESRCH)) {
 				mb.fd_miss[i] = -1;
 				continue;
 			}
-			free(cpus);
-			mb_free();
-			return -1;
+			goto fail;
 		}
 		perfev_close(loads);
 		mb.fd_miss[i] = miss;
 		perfev_read(miss, &mb.prev_miss[i]);
+		opened++;
 	}
+	if (opened == 0)
+		goto fail;
 	free(cpus);
+	free(tids);
 	mb.valid = 1;
 	return 0;
+
+fail:
+	free(cpus);
+	free(tids);
+	mb_free();
+	return -1;
 }
 
 static int mb_read(struct intp_core_sample *out, double iv)
