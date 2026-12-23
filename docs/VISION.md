@@ -105,7 +105,7 @@ co-locate?"* — without writing custom eBPF.
 ### 2. Interference-aware schedulers
 
 Tools like
-[IADA](https://www.sciencedirect.com/science/article/abs/pii/S0164121222001670)
+[IADA](https://doi.org/10.1016/j.jss.2022.111491)
 (also from PUCRS) consume interference signals to decide where to
 place work. Today they read `IntP`'s SystemTap output directly. A
 packaged, distro-level `intp` lets the next generation of schedulers

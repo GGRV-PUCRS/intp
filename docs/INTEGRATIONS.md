@@ -146,7 +146,7 @@ is not in v1.0 scope.
 
 ## IADA
 
-[IADA](https://www.sciencedirect.com/science/article/abs/pii/S0164121222001670)
+[IADA](https://doi.org/10.1016/j.jss.2022.111491)
 is the PUCRS interference-aware scheduler that consumes the IntP
 profile directly. Two modes:
 

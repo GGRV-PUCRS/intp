@@ -92,7 +92,7 @@ Traditional tools (`top`, `sar`, `iostat`, `perf`) show *what each
 thing consumes*. `intp` shows **how that consumption translates into
 observable interference** — the signal that interference-aware
 schedulers (such as
-[IADA](https://www.sciencedirect.com/science/article/abs/pii/S0164121222001670))
+[IADA](https://doi.org/10.1016/j.jss.2022.111491))
 need in order to decide.
 
 `intp` is not a replacement for `htop`. It is the missing sensor
