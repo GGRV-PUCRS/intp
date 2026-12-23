@@ -72,9 +72,14 @@ static int blk_ebpf_read(struct intp_core_sample *out, double interval_sec)
 	 * (agg_global accumulates svctm unconditionally). */
 	const struct intp_counters *d = bs.cgroup_mode ? &d_cg : &d_g;
 	double interval_ns = sec * 1e9;
+	double svctm = (double)d->blk_svctm_ns_sum;
 
-	out->value =
-		intp_ebpf_safe_pct((double)d->blk_svctm_ns_sum, interval_ns);
+	/* What a cgroup does on a loop or multipath device is in the requests
+	 * of the disks below it too, but not always as its own: the kernel
+	 * may write the file of a loop device on behalf of nobody. */
+	if (svctm < (double)d->blk_above_ns_sum)
+		svctm = (double)d->blk_above_ns_sum;
+	out->value = intp_ebpf_safe_pct(svctm, interval_ns);
 	out->status = INTP_CORE_OK;
 	out->backend_id = "ebpf_svctm";
 	out->note = NULL;

@@ -122,6 +122,7 @@ struct {
 #define RQ_SUB_EXACT    0x2   /* submitter's cgroup is the target          */
 #define RQ_SUB_ANC      0x4   /* submitter's cgroup is the target or below */
 #define RQ_SUB_KTHREAD  0x8   /* submitter is a kernel thread (writeback)  */
+#define RQ_ABOVE        0x10  /* of a device that stands on disks (is_above) */
 
 /* PF_KTHREAD from include/linux/sched.h: flag values are macros, absent
  * from vmlinux.h. Unchanged since 2.6. */
@@ -353,7 +354,8 @@ int tp_netif_receive_skb(struct trace_event_raw_net_dev_template *ctx)
  *               bypass insert on the direct-issue path (issuer == submitter).
  *               Exceptions: the per-queue flush_rq is issued from kblockd
  *               and stays unattributed; dm-rq clones bypass insert and go
- *               to the task dispatching the dm queue (ADR-0015).
+ *               to the task dispatching the dm queue (ADR-0015), so the
+ *               request of the dm device is counted apart (is_above).
  *               Used when the io controller is not delegated to the target
  *               (the blkcg is an ancestor) and for requests without a bio or
  *               blkg (flushes). Writeback from such a target is submitted by
@@ -421,6 +423,32 @@ static __always_inline __u32 rq_owner_matches(struct intp_config *cfg,
     return submitter_matches(cfg, sub);
 }
 
+/* struct request of the kernels without request_queue.disk (before 5.15). */
+struct request___old {
+    struct gendisk *rq_disk;
+} __attribute__((preserve_access_index));
+
+#define INTP_LOOP_MAJOR 7
+
+/* A loop device or a multipath one (dm-0): the disks below it show requests
+ * for the same I/O. Volumes and arrays have none of their own. */
+static __always_inline bool is_above(struct request *rq)
+{
+    struct gendisk *disk;
+    char name[4] = {};
+
+    if (bpf_core_field_exists(rq->q->disk))
+        disk = BPF_CORE_READ(rq, q, disk);
+    else
+        disk = BPF_CORE_READ((struct request___old *)rq, rq_disk);
+    if (!disk)
+        return false;
+    if (BPF_CORE_READ(disk, major) == INTP_LOOP_MAJOR)
+        return true;
+    bpf_core_read(name, sizeof(name) - 1, &disk->disk_name);
+    return name[0] == 'd' && name[1] == 'm' && name[2] == '-';
+}
+
 /* Submission context: stamp the submitter. A request requeued by the driver
  * is re-inserted from a kblockd worker; keep the original stamp then. */
 SEC("tp_btf/block_rq_insert")
@@ -466,6 +494,8 @@ int BPF_PROG(tp_block_rq_issue, struct request *rq)
         v.sub = sub;
         v.owner_match = rq_owner_matches(cfg, rq, sub);
     }
+    if (is_above(rq))
+        v.sub |= RQ_ABOVE;
     bpf_map_update_elem(&rq_start, &key, &v, BPF_ANY);
     return 0;
 }
@@ -501,6 +531,7 @@ int BPF_PROG(tp_block_rq_complete, struct request *rq, blk_status_t error,
     __u64 now = bpf_ktime_get_ns();
     __u64 svctm = 0;
     __u32 owner = 0;
+    bool above = false;
     struct rq_issue *v = bpf_map_lookup_elem(&rq_start, &key);
     if (v) {
         /* Only an issued request has a start time; one inserted and
@@ -509,19 +540,24 @@ int BPF_PROG(tp_block_rq_complete, struct request *rq, blk_status_t error,
         if (v->state == RQ_ISSUED) {
             svctm = now - v->ts;
             owner = v->owner_match;
+            above = v->sub & RQ_ABOVE;
         }
         bpf_map_delete_elem(&rq_start, &key);
     }
 
     struct intp_counters *g = agg_global_slot();
     if (!g) return 0;
-    __sync_fetch_and_add(&g->blk_svctm_ns_sum, svctm);
-    __sync_fetch_and_add(&g->blk_ops, 1);
-    __sync_fetch_and_add(&g->blk_bytes, nr_bytes);
+    if (!above) {
+        __sync_fetch_and_add(&g->blk_svctm_ns_sum, svctm);
+        __sync_fetch_and_add(&g->blk_ops, 1);
+        __sync_fetch_and_add(&g->blk_bytes, nr_bytes);
+    }
 
     if (cfg && !cfg->system_wide && owner) {
         struct intp_counters *p = target_cgroup_slot(cfg);
-        if (p) {
+        if (p && above) {
+            __sync_fetch_and_add(&p->blk_above_ns_sum, svctm);
+        } else if (p) {
             __sync_fetch_and_add(&p->blk_svctm_ns_sum, svctm);
             __sync_fetch_and_add(&p->blk_ops, 1);
             __sync_fetch_and_add(&p->blk_bytes, nr_bytes);

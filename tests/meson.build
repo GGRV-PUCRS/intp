@@ -86,6 +86,14 @@ test('live/altname',
      timeout: 120,
 )
 
+test('live/loop-device',
+     find_program('regression/test-loop.sh'),
+     args: [meson.project_build_root() / 'src/cli/intp'],
+     suite: 'live',
+     is_parallel: false,
+     timeout: 120,
+)
+
 test('live/ebpf-no-ctxsw-amplification',
      find_program('regression/test-no-ctxsw-amplification.sh'),
      args: [meson.project_build_root() / 'src/cli/intp'],

@@ -93,8 +93,8 @@ struct intp_config {
  *
  * Fields are __u64 because every increment is via __sync_fetch_and_add()
  * and the kernel-side BPF verifier wants atomic-on-64-bit guarantees.
- * Trailing _pad pushes the struct out to a cache-line multiple so two
- * adjacent per-CPU slots never share a line under false-sharing pressure.
+ * Its size is a cache-line multiple so two adjacent per-CPU slots never share
+ * a line under false-sharing pressure.
  *
  * Field semantics:
  *   netp_tx_bytes / netp_rx_bytes : CANONICAL per-cgroup network bytes
@@ -117,6 +117,9 @@ struct intp_config {
  *      (svctm = complete - issue) and request count + bytes, attributed to
  *      the owning cgroup via the bio's blkcg (bio->bi_blkg). blk = svctm /
  *      interval_ns * 100 -- canonical unit unchanged (C7).
+ *   blk_above_ns_sum : service time of the requests of loop and multipath
+ *      devices, which are not in the three above: the disks below them show
+ *      requests for the same I/O. In agg_per_cgroup only.
  *   cpu_on_ns_sum : aggregate on-CPU ns of the cgroup's tasks, summed
  *      from sched_stat_runtime (the kernel's own runtime accounting, ADR-0017);
  *      userspace normalizes against (interval_ns * num_cores).
@@ -148,11 +151,10 @@ struct intp_counters {
     __u64 idle_preempt_count;    /* idle-CPU takeover rate (prev = swapper,
                                   * next = target task), scheduling-regime;
                                   * emitted --portable-metrics. */
-    /* Cache-line pad. 15 fields * 8 = 120 bytes; +1*8 = 128 bytes (a 64-byte
-     * cache-line multiple on x86_64). Keep the struct a 64-byte multiple so two
-     * adjacent per-CPU slots never share a line; recheck false-sharing if the
-     * field count changes. */
-    __u64 _pad[1];
+    __u64 blk_above_ns_sum;
+    /* 16 fields * 8 = 128 bytes, a multiple of the 64-byte cache line of
+     * x86_64. Keep it one, with a pad if need be, so that two adjacent per-CPU
+     * slots never share a line. */
 };
 
 #endif /* INTP_AGG_BPF_H */

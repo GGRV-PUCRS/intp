@@ -141,6 +141,7 @@ static void accumulate_percpu(struct intp_counters *out,
 		out->schedlat_wait_ns_sum += per_cpu[i].schedlat_wait_ns_sum;
 		out->psp_count += per_cpu[i].psp_count;
 		out->idle_preempt_count += per_cpu[i].idle_preempt_count;
+		out->blk_above_ns_sum += per_cpu[i].blk_above_ns_sum;
 	}
 }
 
@@ -169,6 +170,7 @@ static void counters_diff(const struct intp_counters *cur,
 	SUB(schedlat_wait_ns_sum);
 	SUB(psp_count);
 	SUB(idle_preempt_count);
+	SUB(blk_above_ns_sum);
 #undef SUB
 }
 
