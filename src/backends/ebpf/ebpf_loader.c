@@ -57,24 +57,12 @@
 
 #define CGROUP_ROOT "/sys/fs/cgroup"
 
-/* ---- cgroup identity (ported verbatim from v3.3 intp_agg.c) ------------- */
+/* ---- cgroup identity (ported from v3.3 intp_agg.c) ---------------------- */
 
-/* Resolve a cgroup directory path to its cgroup v2 id (== directory
- * inode) and its depth under /sys/fs/cgroup (for the ancestor gate).
- * Returns 0 on success. The kernfs id bpf_get_current_cgroup_id()
- * returns equals st_ino for cgroup v2 (v3.3 DESIGN §3). */
-static int resolve_cgroup_identity(const char *path, __u64 *out_cgid,
-				   __u32 *out_level)
+/* The depth of a cgroup directory under /sys/fs/cgroup, for the ancestor
+ * gate, or 0 for exact matching. */
+static __u32 cgroup_level(const char *path)
 {
-	struct stat st;
-
-	if (stat(path, &st) != 0)
-		return -1;
-	/* target_cgid comes from stat() on the (possibly non-canonical)
-	 * input path: stat() already follows symlinks, so st_ino is the
-	 * real cgroup v2 inode regardless of how the path was spelled. */
-	*out_cgid = (__u64)st.st_ino;
-
 	/* Canonicalize before counting components: realpath() resolves
 	 * symlinks, trailing slashes, and . / .. so the ancestor LEVEL is
 	 * counted against the true path (v3.3 FIX 4). */
@@ -96,7 +84,6 @@ static int resolve_cgroup_identity(const char *path, __u64 *out_cgid,
 				"which is not under "
 				"%s -- using exact-match (leaf) semantics\n",
 				path, resolved, root);
-			*out_level = 0;
 			return 0;
 		}
 	} else {
@@ -126,8 +113,7 @@ static int resolve_cgroup_identity(const char *path, __u64 *out_cgid,
 		while (*p && *p != '/')
 			p++;
 	}
-	*out_level = level;
-	return 0;
+	return level;
 }
 
 /* ---- aggregate snapshot (ported verbatim from v3.3 intp_agg.c) ---------- */
@@ -301,20 +287,25 @@ static void set_group(int bit, int ok)
 		st.why[ffs(bit) - 1] = errno;
 }
 
-static void teardown(void)
+/* Detach the programs of the target cgroup. */
+static void leave_cgroup(void)
 {
-	if (st.skb_egress_link)
-		bpf_link__destroy(st.skb_egress_link);
-	if (st.skb_ingress_link)
-		bpf_link__destroy(st.skb_ingress_link);
+	bpf_link__destroy(st.skb_egress_link);
+	bpf_link__destroy(st.skb_ingress_link);
 	st.skb_egress_link = NULL;
 	st.skb_ingress_link = NULL;
-	for (int i = 0; i < st.n_links; i++)
-		bpf_link__destroy(st.links[i]);
-	st.n_links = 0;
 	if (st.cgroup_fd >= 0)
 		close(st.cgroup_fd);
 	st.cgroup_fd = -1;
+	st.attached &= ~(unsigned int)INTP_EBPF_NETP_CG;
+}
+
+static void teardown(void)
+{
+	leave_cgroup();
+	for (int i = 0; i < st.n_links; i++)
+		bpf_link__destroy(st.links[i]);
+	st.n_links = 0;
 	if (st.skel)
 		intp_agg_bpf__destroy(st.skel);
 	st.skel = NULL;
@@ -343,79 +334,70 @@ static int prime_baseline(void)
 	return 0;
 }
 
-/* ---- public API ----------------------------------------------------------- */
-
-int intp_ebpf_acquire(void)
+/* Tell the programs that the target is now the cgroup with this id, or the
+ * whole system, and attach those of a cgroup to it. */
+static int set_target(const struct intp_core_target *t, __u64 cgid)
 {
-	const struct intp_core_target *t = intp_core_target_get();
-	bool of_cgroup = t && t->cgroup_path;
-	struct stat sb = {0};
+	struct intp_config cfg = {.target_cgid = cgid, .system_wide = !cgid};
+	const __u32 key = 0;
+	const __u64 before = st.cfg.target_cgid;
 
-	/* v3.3 counted for the whole system here. */
-	if (of_cgroup && stat(t->cgroup_path, &sb) != 0)
-		return -1;
-	if (st.skel && st.cfg.target_cgid == sb.st_ino) {
-		st.refcnt++;
-		return 0;
-	}
-	if (st.failed && st.failed_at == intp_core_tick()) {
-		errno = st.failed;
-		return -1;
-	}
+	st.vm_mode = t && t->tap_iface && t->tap_iface[0];
+	st.have_cgroup = cgid != 0;
 
-	/* With a skeleton, the cgroup of the target is another one with the
-	 * same path. The core opens every shim again, and the first of them
-	 * loads the programs for it while the others hold their references. */
-	teardown();
-	libbpf_set_print(libbpf_print_cb);
-	st.vm_mode = (t && t->tap_iface && t->tap_iface[0]) ? 1 : 0;
-
-	/* ------- resolve cgroup identity (v3.3 DESIGN §3) ------- */
-	if (of_cgroup) {
-		if (resolve_cgroup_identity(t->cgroup_path, &st.cfg.target_cgid,
-					    &st.cfg.target_level) != 0)
-			return -1;
-		st.have_cgroup = 1;
+	if (st.have_cgroup) {
+		cfg.target_level = cgroup_level(t->cgroup_path);
 		/* --exact selects leaf-only matching; default is the
 		 * ancestor gate (v3.3 default). */
-		st.cfg.exact_flag = t->exact ? 1 : 0;
+		cfg.exact_flag = t->exact ? 1 : 0;
 		/* Per-cgroup blk trusts the request owner (bio->bi_blkg)
 		 * only when the target has its own io css; otherwise the
 		 * blkcg is an ancestor and the submitter decides (ADR-0015;
 		 * v3.3 since across-intp v0.2.3). Read once;
 		 * --print-schema reports it as blk "attribution". */
-		st.cfg.target_has_io =
+		cfg.target_has_io =
 			procutil_cgroup_has_controller(t->cgroup_path, "io") ==
 					1
 				? 1
 				: 0;
 	}
-	st.cfg.system_wide = st.have_cgroup ? 0 : 1;
+	if (bpf_map__update_elem(st.skel->maps.intp_cfg_map, &key, sizeof(key),
+				 &cfg, sizeof(cfg), BPF_ANY) != 0)
+		return -1;
+	st.cfg = cfg;
+	if (before) /* or the map fills up with cgroups that are gone */
+		(void)bpf_map_delete_elem(
+			bpf_map__fd(st.skel->maps.agg_per_cgroup), &before);
 
-	/* ------- open + load BPF skeleton ------- */
-	st.skel = intp_agg_bpf__open();
-	if (!st.skel)
-		goto fail;
+	/* ------- cgroup_skb ingress+egress on the target cgroup fd -------
+	 * Canonical per-cgroup netp (v3.3 C1). Only in container mode
+	 * (cgroup target, not VM mode): cgroup_skb cannot see guest
+	 * traffic, so VM mode sources netp from the tap iface instead.
+	 * System-wide: skipped — unattached, not fatal. */
+	leave_cgroup();
+	if (st.have_cgroup) {
+		st.cgroup_fd = open(t->cgroup_path, O_RDONLY | O_DIRECTORY);
+		if (st.vm_mode)
+			errno = EOPNOTSUPP;
+		else if (st.cgroup_fd >= 0)
+			st.skb_egress_link = bpf_program__attach_cgroup(
+				st.skel->progs.cg_skb_egress, st.cgroup_fd);
+		if (st.skb_egress_link)
+			st.skb_ingress_link = bpf_program__attach_cgroup(
+				st.skel->progs.cg_skb_ingress, st.cgroup_fd);
+		set_group(INTP_EBPF_NETP_CG, st.skb_ingress_link != NULL);
+	}
+	return 0;
+}
 
-	if (intp_agg_bpf__load(st.skel))
-		goto fail; /* verifier rejection lands here: all bits off */
-
-	/* ------- push cgroup-identity config into intp_cfg_map ------- */
-	unsigned int cfg_key = 0;
-
-	if (bpf_map__update_elem(st.skel->maps.intp_cfg_map, &cfg_key,
-				 sizeof(cfg_key), &st.cfg, sizeof(st.cfg),
-				 BPF_ANY) != 0)
-		goto fail;
-
-	/* ------- attach tracepoints, per program group -------
-	 * cgroup_skb ingress/egress (attached manually to the cgroup fd
-	 * below) are never auto-attached. The schedlat/psp/idle_preempt
-	 * programs (tp_sched_wakeup{,_new}, tp_schedlat) feed the
-	 * system.portable.* eBPF backends (ADR-0013) and get their own
-	 * bits. blk needs insert, requeue and merge besides
-	 * issue/complete: they carry the submitter stamp and keep rq_start
-	 * from leaking (ADR-0015). */
+/* Attach the tracepoints, per program group. cgroup_skb ingress/egress
+ * (attached to the cgroup in set_target()) are never auto-attached. The
+ * schedlat/psp/idle_preempt programs (tp_sched_wakeup{,_new}, tp_schedlat)
+ * feed the system.portable.* eBPF backends (ADR-0013) and get their own bits.
+ * blk needs insert, requeue and merge besides issue/complete: they carry the
+ * submitter stamp and keep rq_start from leaking (ADR-0015). */
+static void attach_groups(void)
+{
 	set_group(INTP_EBPF_NETP_DEV,
 		  ATTACH(tp_net_dev_xmit) && ATTACH(tp_netif_receive_skb));
 	set_group(INTP_EBPF_NETS,
@@ -434,25 +416,46 @@ int intp_ebpf_acquire(void)
 	set_group(INTP_EBPF_REGIME, regime);
 	set_group(INTP_EBPF_SCHEDLAT, regime && ATTACH(tp_sched_wakeup) &&
 					      ATTACH(tp_sched_wakeup_new));
+}
 
-	/* ------- cgroup_skb ingress+egress on the target cgroup fd -------
-	 * Canonical per-cgroup netp (v3.3 C1). Only in container mode
-	 * (cgroup target, not VM mode): cgroup_skb cannot see guest
-	 * traffic, so VM mode sources netp from the tap iface instead.
-	 * System-wide: skipped — unattached, not fatal. */
-	if (st.have_cgroup) {
-		st.cgroup_fd = open(t->cgroup_path, O_RDONLY | O_DIRECTORY);
-		if (st.vm_mode)
-			errno = EOPNOTSUPP;
-		else if (st.cgroup_fd >= 0)
-			st.skb_egress_link = bpf_program__attach_cgroup(
-				st.skel->progs.cg_skb_egress, st.cgroup_fd);
-		if (st.skb_egress_link)
-			st.skb_ingress_link = bpf_program__attach_cgroup(
-				st.skel->progs.cg_skb_ingress, st.cgroup_fd);
-		set_group(INTP_EBPF_NETP_CG, st.skb_ingress_link != NULL);
+/* ---- public API ----------------------------------------------------------- */
+
+int intp_ebpf_acquire(void)
+{
+	const struct intp_core_target *t = intp_core_target_get();
+	struct stat sb = {0};
+
+	/* The inode number of a cgroup v2 directory is the id that
+	 * bpf_get_current_cgroup_id() returns (v3.3 DESIGN §3). Without one,
+	 * v3.3 counted for the whole system. */
+	if (t && t->cgroup_path && stat(t->cgroup_path, &sb) != 0)
+		return -1;
+	if (st.skel && st.cfg.target_cgid == sb.st_ino) {
+		st.refcnt++;
+		return 0;
+	}
+	if (st.failed && st.failed_at == intp_core_tick()) {
+		errno = st.failed;
+		return -1;
 	}
 
+	/* With a skeleton, the cgroup of the target is another one with the
+	 * same path. The core opens every shim again, and the first of them
+	 * gets here while the others hold their references. The programs stay
+	 * loaded: no metric is read while they are unloaded, which takes a
+	 * third of a second or more. */
+	bool loaded = st.skel != NULL;
+
+	if (!loaded) {
+		libbpf_set_print(libbpf_print_cb);
+		st.skel = intp_agg_bpf__open();
+		if (!st.skel || intp_agg_bpf__load(st.skel))
+			goto fail; /* the verifier refused: all bits off */
+	}
+	if (set_target(t, sb.st_ino) != 0)
+		goto fail;
+	if (!loaded)
+		attach_groups();
 	if (prime_baseline() != 0)
 		goto fail;
 
