@@ -319,6 +319,12 @@ int intp_core_open_ex(const struct intp_options *opts,
 					"metric or backend (see "
 					"--list-backends)\n",
 					fc->metric, fc->backend_id);
+			else if (frc == -ECANCELED)
+				fprintf(stderr,
+					"intp: --force-backend %s:%s: left out "
+					"by --disable-metric or "
+					"--disable-backend\n",
+					fc->metric, fc->backend_id);
 			else if (frc != 0)
 				fprintf(stderr,
 					"intp: --force-backend %s:%s failed "
@@ -329,6 +335,15 @@ int intp_core_open_ex(const struct intp_options *opts,
 	}
 
 	(void)intp_core_init_backends(ctx);
+	for (size_t m = 0; m < INTP_CORE_METRICS_COUNT; m++) {
+		const struct intp_core_selection *sel = &ctx->sel[m];
+
+		if (sel->forced && sel->active != sel->forced)
+			fprintf(stderr,
+				"intp: --force-backend %s:%s failed (init "
+				"failed); keeping the selected backend\n",
+				sel->metric, sel->forced->id);
+	}
 
 	/* Portable-metrics provider (ADR-0009): probe + init its own
 	 * fallback chains after the core backends, only when enabled.
@@ -619,15 +634,19 @@ int intp_core_print_schema(struct intp_ctx *ctx, int fd)
 				print_blk_attribution(f, ctx, b);
 		}
 		fprintf(f, "      \"rejected\": [");
-		for (int r = 0; r < sel->n_rejected; r++) {
+		int n = 0;
+
+		for (int i = 0; i < sel->n_candidates; i++) {
+			if (!sel->rejected[i])
+				continue;
 			fprintf(f,
 				"%s\n        { \"backend\": \"%s\", "
 				"\"reason\": \"",
-				r ? "," : "", sel->rejected[r].backend->id);
-			json_escape(f, sel->rejected[r].reason);
+				n++ ? "," : "", sel->candidates[i]->id);
+			json_escape(f, sel->rejected[i]);
 			fprintf(f, "\" }");
 		}
-		fprintf(f, "%s]\n", sel->n_rejected ? "\n      " : "");
+		fprintf(f, "%s]\n", n ? "\n      " : "");
 		fprintf(f, "    }%s\n",
 			(m + 1 < INTP_CORE_METRICS_COUNT ||
 			 ctx->portable_enabled)

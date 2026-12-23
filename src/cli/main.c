@@ -371,10 +371,9 @@ static int run_list_backends(struct intp_ctx *ctx)
 			printf("  %s %-22s %-6s %s\n", mark, b->id,
 			       lineage_tag(b->lineage),
 			       b->description ? b->description : "");
-			for (int r = 0; r < sel->n_rejected; r++)
-				if (sel->rejected[r].backend == b)
-					printf("      %-22s rejected: %s\n", "",
-					       sel->rejected[r].reason);
+			if (sel->rejected[j])
+				printf("      %-22s rejected: %s\n", "",
+				       sel->rejected[j]);
 		}
 	}
 	if (ctx->portable_enabled) {

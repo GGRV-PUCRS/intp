@@ -268,15 +268,34 @@ int intp_core_lineage_allowed(unsigned int lineage)
 	}
 }
 
-static void record_rejection(struct intp_core_selection *sel,
-			     const struct intp_core_backend *b,
-			     const char *reason)
+static const char LOWER_PRIORITY[] = "lower priority than the selected backend";
+
+/* Whether the probe of candidate i passes; if not, it says why. */
+static bool probe_candidate(struct intp_core_selection *sel, int i)
 {
-	if (sel->n_rejected >= INTP_CORE_MAX_BACKENDS)
-		return;
-	sel->rejected[sel->n_rejected].backend = b;
-	sel->rejected[sel->n_rejected].reason = reason;
-	sel->n_rejected++;
+	const struct intp_core_backend *b = sel->candidates[i];
+
+	if (!b->probe || b->probe() == 0)
+		return true;
+	sel->rejected[i] =
+		(b->requires ? b->requires : "capability probe failed");
+	return false;
+}
+
+/* Bind candidate i, whose probe passed. */
+static bool init_candidate(struct intp_core_selection *sel, int i)
+{
+	const struct intp_core_backend *b = sel->candidates[i];
+
+	if (!b->init || b->init() == 0) {
+		sel->rejected[i] = NULL;
+		sel->active = b;
+		return true;
+	}
+	sel->rejected[i] = "init failed";
+	if (b->cleanup)
+		b->cleanup();
+	return false;
 }
 
 /* Reason a candidate may not be chosen automatically, or NULL. Order:
@@ -325,9 +344,10 @@ int intp_core_registry_build(struct intp_ctx *ctx)
 
 		sel->metric = intp_core_metric_short_names[m];
 		sel->full_name = intp_core_metric_names[m];
+		memset(sel->rejected, 0, sizeof(sel->rejected));
 		sel->n_candidates = 0;
-		sel->n_rejected = 0;
 		sel->active = NULL;
+		sel->forced = NULL;
 		sel->disabled = false;
 
 		const struct intp_core_backend *const *it;
@@ -370,43 +390,70 @@ int intp_core_select(struct intp_ctx *ctx)
 	for (size_t m = 0; m < INTP_CORE_METRICS_COUNT; m++) {
 		struct intp_core_selection *sel = &ctx->sel[m];
 
-		if (sel->disabled) {
-			sel->active = NULL;
-			continue;
-		}
 		sel->active = NULL;
+		if (sel->disabled)
+			continue;
 		for (int i = 0; i < sel->n_candidates; i++) {
-			const struct intp_core_backend *b = sel->candidates[i];
-
-			const char *gate = selection_gate(ctx, b);
+			const char *gate =
+				selection_gate(ctx, sel->candidates[i]);
 
 			if (gate) {
-				record_rejection(sel, b, gate);
-				continue;
-			}
-			if (sel->active) {
-				record_rejection(sel, b,
-						 "lower priority than the "
-						 "selected backend");
-				continue;
-			}
-			if (!b->probe || b->probe() == 0) {
-				sel->active = b;
+				sel->rejected[i] = gate;
+			} else if (sel->active) {
+				sel->rejected[i] = LOWER_PRIORITY;
+			} else if (probe_candidate(sel, i)) {
+				sel->active = sel->candidates[i];
 				any++;
-				continue;
 			}
-			record_rejection(sel, b,
-					 b->requires
-						 ? b->requires
-						 : "capability probe failed");
 		}
 	}
 	return any > 0 ? 0 : -ENODEV;
 }
 
+/* Bind the forced backend, if any: true when it is the one in use. */
+static bool init_forced(struct intp_core_selection *sel)
+{
+	int forced = 0;
+
+	if (!sel->forced)
+		return false;
+	while (sel->candidates[forced] != sel->forced)
+		forced++;
+	if (!init_candidate(sel, forced))
+		return false;
+	for (int i = 0; i < sel->n_candidates; i++)
+		if (i != forced &&
+		    (!sel->rejected[i] || sel->rejected[i] == LOWER_PRIORITY))
+			sel->rejected[i] = "another backend was forced";
+	return true;
+}
+
+/* Bind the selected backend, or the first one after it that works. The
+ * others pass the same gates as in intp_core_select(), and their probe,
+ * which has not run yet. */
+static bool init_selected(struct intp_ctx *ctx, struct intp_core_selection *sel)
+{
+	const struct intp_core_backend *selected = sel->active;
+	bool reached = false;
+
+	for (int i = 0; i < sel->n_candidates; i++) {
+		const struct intp_core_backend *b = sel->candidates[i];
+
+		if (b == selected)
+			reached = true;
+		if (!reached || b == sel->forced ||
+		    (b != selected &&
+		     (selection_gate(ctx, b) || !probe_candidate(sel, i))))
+			continue;
+		if (init_candidate(sel, i))
+			return true;
+	}
+	return false;
+}
+
 /**
- * intp_core_init_backends — init each selected backend; on failure
- * fall through to the next probing candidate (ported metric_init()).
+ * intp_core_init_backends — init each forced or selected backend; on
+ * failure fall through to the next probing candidate (ported metric_init()).
  */
 int intp_core_init_backends(struct intp_ctx *ctx)
 {
@@ -414,59 +461,17 @@ int intp_core_init_backends(struct intp_ctx *ctx)
 
 	for (size_t m = 0; m < INTP_CORE_METRICS_COUNT; m++) {
 		struct intp_core_selection *sel = &ctx->sel[m];
-		int start = -1;
 
-		if (!sel->active)
-			continue;
-		for (int i = 0; i < sel->n_candidates; i++) {
-			if (sel->candidates[i] == sel->active) {
-				start = i;
-				break;
-			}
-		}
-		if (start < 0) {
+		if (!init_forced(sel) && !init_selected(ctx, sel)) {
 			sel->active = NULL;
 			continue;
 		}
-
-		const struct intp_core_backend *bound = NULL;
-
-		for (int i = start; i < sel->n_candidates; i++) {
-			const struct intp_core_backend *b = sel->candidates[i];
-
-			/* A fall-through candidate passes the same gates as
-			 * automatic selection (its reason was recorded there);
-			 * the bound start, possibly operator-forced, does not. */
-			if (backend_disabled(ctx, b) ||
-			    (i > start && selection_gate(ctx, b)))
-				continue;
-			/* Re-check probe when falling through. */
-			if (i > start && b->probe && b->probe() != 0) {
-				record_rejection(
-					sel, b,
-					b->requires
-						? b->requires
-						: "capability probe failed");
-				continue;
-			}
-			if (!b->init || b->init() == 0) {
-				bound = b;
-				break;
-			}
-			record_rejection(sel, b, "init failed");
-			if (b->cleanup)
-				b->cleanup();
-		}
-
-		sel->active = bound;
-		if (bound) {
-			/* No scope of its own: that of the target. */
-			intp_core_start_base(&sel->base,
-					     !bound->scope ||
-						     strcmp(bound->scope,
-							    "cgroup") == 0);
-			ctx->n_active++;
-		}
+		/* No scope of its own: that of the target. */
+		intp_core_start_base(&sel->base,
+				     !sel->active->scope ||
+					     strcmp(sel->active->scope,
+						    "cgroup") == 0);
+		ctx->n_active++;
 	}
 	return 0;
 }
@@ -559,10 +564,6 @@ void intp_core_cleanup_backends(struct intp_ctx *ctx)
 	memset(g_last, 0, sizeof(g_last));
 }
 
-/**
- * intp_core_force_backend — operator override (ported
- * metric_force_backend): bind a specific backend if its probe passes.
- */
 int intp_core_force_backend(struct intp_ctx *ctx, const char *metric,
 			    const char *backend_id)
 {
@@ -579,11 +580,12 @@ int intp_core_force_backend(struct intp_ctx *ctx, const char *metric,
 
 			if (strcmp(b->id, backend_id) != 0)
 				continue;
-			if (!b->probe || b->probe() == 0) {
-				sel->active = b;
-				return 0;
-			}
-			return -ENODEV;
+			if (sel->disabled || backend_disabled(ctx, b))
+				return -ECANCELED;
+			if (!probe_candidate(sel, i))
+				return -ENODEV;
+			sel->forced = b;
+			return 0;
 		}
 		return -ENOENT;
 	}

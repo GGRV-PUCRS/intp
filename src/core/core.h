@@ -268,20 +268,16 @@ struct intp_core_backend {
 /* Selection state (per metric, recorded for --print-schema)                 */
 /* ------------------------------------------------------------------------ */
 
-struct intp_core_rejection {
-	const struct intp_core_backend *backend;
-	const char *reason; /* static string */
-};
-
 struct intp_core_selection {
 	const char *metric;    /* short name */
 	const char *full_name; /* system.interference.* */
 	const struct intp_core_backend *candidates[INTP_CORE_MAX_BACKENDS];
+	/* Why candidates[i] is not the one in use (static string), or NULL. */
+	const char *rejected[INTP_CORE_MAX_BACKENDS];
 	int n_candidates;
 	const struct intp_core_backend *active; /* NULL = unavailable */
+	const struct intp_core_backend *forced; /* by operator, or NULL */
 	struct intp_core_base base;
-	struct intp_core_rejection rejected[INTP_CORE_MAX_BACKENDS];
-	int n_rejected;
 	bool disabled; /* by operator */
 };
 
@@ -409,6 +405,10 @@ double intp_core_last_value(const char *metric);
 void intp_core_set_llcmr_family(const char *family);
 const char *intp_llcmr_event_family(void);
 void intp_core_cleanup_backends(struct intp_ctx *ctx);
+/* Operator override (--force-backend), recorded before
+ * intp_core_init_backends(): the backend is bound if its init passes too,
+ * otherwise the selected one is. Returns -ENOENT when there is no such pair,
+ * -ECANCELED when the operator disabled it, -ENODEV when its probe fails. */
 int intp_core_force_backend(struct intp_ctx *ctx, const char *metric,
 			    const char *backend_id);
 void intp_core_disable_metric(struct intp_ctx *ctx, const char *metric);

@@ -30,6 +30,24 @@ test('cli/print-schema-lists-7-core-metrics',
      depends: intp_exe,
 )
 
+# --print-schema tells the reason of each backend that is not in use, once,
+# also after --force-backend. Up to 0.11.0 the forced one was among them, and
+# the one that it replaced was not.
+test('cli/force-backend-in-schema',
+     find_program('sh'),
+     args: ['-c', '''
+        CPU=$(@0@ -p $$ --force-backend cpu:procfs_system --print-schema |
+                sed -n '/interference.cpu"/,/^    }/p')
+        used=$(echo "$CPU" | grep '^      "backend"')
+        others=$(echo "$CPU" | grep '^        {')
+        echo "$used" | grep -q '"procfs_system"' || exit 1
+        echo "$others" | grep -q '"procfs_system"' && exit 1
+        [ $(echo "$others" | grep -c '"procfs_pid".*was forced') -eq 1 ]
+     '''.format(meson.project_build_root() / 'src/cli/intp')],
+     suite: 'integration',
+     depends: intp_exe,
+)
+
 # Plugin loader (ADR-0004): with the hello-world example built, loading it
 # via --plugin-dir publishes its metric (app.hello.tick, starting at 0,
 # proving init + private storage + the sample loop), and --disable-plugin

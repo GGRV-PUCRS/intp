@@ -34,9 +34,9 @@ static struct intp_core_selection *find_sel(struct intp_ctx *ctx,
 static const char *reason_for(const struct intp_core_selection *sel,
 			      const char *id)
 {
-	for (int r = 0; r < sel->n_rejected; r++)
-		if (strcmp(sel->rejected[r].backend->id, id) == 0)
-			return sel->rejected[r].reason;
+	for (int i = 0; i < sel->n_candidates; i++)
+		if (strcmp(sel->candidates[i]->id, id) == 0)
+			return sel->rejected[i];
 	return NULL;
 }
 
