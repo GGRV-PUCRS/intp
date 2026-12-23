@@ -26,7 +26,8 @@ clang="$4"
 shift 4
 
 usable() {
-	[ -r "$1" ] && "$clang" -target bpf -w -fsyntax-only -x c \
+	[ -r "$1" ] && "$clang" -target bpf -w -fms-extensions \
+		-fsyntax-only -x c \
 		-include "$1" - 2>/dev/null <<-'EOF'
 		int task[sizeof(struct task_struct)];
 		int blkg[sizeof(((struct bio *)0)->bi_blkg)];
