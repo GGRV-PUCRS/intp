@@ -381,6 +381,9 @@ int intp_core_serve_prometheus(struct intp_ctx *ctx, uint16_t port);
 struct intp_serve_opts {
 	const char *bind_host;
 	uint16_t port;
+	/* Called once the server answers, with its address, unless NULL. */
+	void (*ready)(const struct intp_ctx *ctx, const char *host,
+		      uint16_t port);
 };
 int intp_core_serve_prometheus_ex(struct intp_ctx *ctx,
 				  const struct intp_serve_opts *opts);

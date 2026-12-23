@@ -523,6 +523,16 @@ static void add_names(const char **list, const char *option)
 		add_name(list, name);
 }
 
+static void announce_server(const struct intp_ctx *ctx, const char *host,
+			    uint16_t port)
+{
+	fprintf(stderr,
+		"intp: serving Prometheus exposition on %s:%u (live values, "
+		"%ums cadence).\n"
+		"intp: scrape http://%s:%u/metrics ; SIGINT to stop.\n",
+		host, port, ctx->opts.interval_ms, host, port);
+}
+
 static int run_sampling(const struct intp_options *opts,
 			const struct intp_core_extras *extras,
 			const char *format, long duration_ms,
@@ -553,21 +563,12 @@ static int run_sampling(const struct intp_options *opts,
 	}
 
 	if (do_serve) {
-		const char *bind =
-			serve_tgt->host[0] ? serve_tgt->host : "127.0.0.1";
 		struct intp_serve_opts so = {
-			.bind_host =
-				serve_tgt->host[0] ? serve_tgt->host : NULL,
+			.bind_host = serve_tgt->host,
 			.port = serve_tgt->port,
+			.ready = announce_server,
 		};
 
-		fprintf(stderr,
-			"intp: serving Prometheus exposition on %s:%u (live "
-			"values, %ums cadence).\n"
-			"intp: scrape http://%s:%u/metrics ; SIGINT to stop.\n",
-			bind, serve_tgt->port,
-			opts->interval_ms ? opts->interval_ms : 1000, bind,
-			serve_tgt->port);
 		rc = intp_core_serve_prometheus_ex(ctx, &so);
 		intp_close(ctx);
 		if (rc == -ENOSYS) {
@@ -577,8 +578,10 @@ static int run_sampling(const struct intp_options *opts,
 			return 4;
 		}
 		if (rc < 0) {
-			fprintf(stderr, "intp: prometheus server failed: %s\n",
-				strerror(-rc));
+			fprintf(stderr, "intp: cannot serve on %s:%u: %s\n",
+				serve_tgt->host[0] ? serve_tgt->host
+						   : "127.0.0.1",
+				serve_tgt->port, strerror(-rc));
 			return 1;
 		}
 		return 0;

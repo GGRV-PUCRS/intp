@@ -41,6 +41,8 @@
 
 #if INTP_HAVE_PROMETHEUS
 
+#include <sys/socket.h>
+
 #include <arpa/inet.h>
 #include <inttypes.h>
 #include <microhttpd.h>
@@ -362,6 +364,20 @@ static void prom_build_labels(struct prom_serve_state *st)
 			 ot.cgroup, ot.pid);
 }
 
+/* Why the server could not start. MHD does not say, and its errno is that
+ * of the clean-up; it is nearly always the address. */
+static int bind_error(const struct sockaddr_in *sa)
+{
+	int fd = socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0);
+	int err = 0;
+
+	if (fd < 0 || bind(fd, (const struct sockaddr *)sa, sizeof(*sa)) != 0)
+		err = errno;
+	if (fd >= 0)
+		close(fd);
+	return err ? -err : -EADDRINUSE;
+}
+
 /* Serve an already-opened context (the CLI path: --serve honors the full
  * targeting/backend-control surface parsed before it). Binds
  * opts->bind_host (NULL/"" => loopback 127.0.0.1; "0.0.0.0" = all
@@ -394,7 +410,8 @@ int intp_core_serve_prometheus_ex(struct intp_ctx *ctx,
 			"intp: --serve host '%s' is not an IPv4 literal; "
 			"binding 127.0.0.1 instead.\n",
 			host);
-		inet_pton(AF_INET, "127.0.0.1", &sa.sin_addr);
+		host = "127.0.0.1";
+		inet_pton(AF_INET, host, &sa.sin_addr);
 	}
 
 	/* MHD_USE_AUTO picks epoll or poll. The default, select(), refuses a
@@ -407,7 +424,7 @@ int intp_core_serve_prometheus_ex(struct intp_ctx *ctx,
 
 	if (!d) {
 		pthread_mutex_destroy(&st.snap.lock);
-		return -EADDRINUSE;
+		return bind_error(&sa);
 	}
 
 	if (pthread_create(&st.sampler, NULL, prom_sampler_main, &st) != 0) {
@@ -425,6 +442,8 @@ int intp_core_serve_prometheus_ex(struct intp_ctx *ctx,
 	sigaction(SIGINT, &sa_sig, &old_int);
 	sigaction(SIGTERM, &sa_sig, &old_term);
 
+	if (opts->ready)
+		opts->ready(ctx, host, opts->port);
 	while (!prom_stop)
 		pause();
 

@@ -2,6 +2,8 @@
 # `intp` binary as built. Each test invokes the binary with specific
 # flags and asserts on its exit code (and, optionally, its output).
 
+python = import('python').find_installation()
+
 # `intp --version` exits 0 and prints something sensible.
 test('cli/version-exits-0',
      find_program('sh'),
@@ -121,7 +123,7 @@ if get_option('with_examples')
                 schema() {
                         n=$1
                         shift
-                        $BIN --plugin-dir "$DIR" --print-schema "$@" | python3 -c "
+                        $BIN --plugin-dir "$DIR" --enable-plugin hello-world --print-schema "$@" | @2@ -c "
 import json, sys
 m = json.load(sys.stdin)['metrics']
 sys.exit(len(m) != $n or m['app.hello.tick']['plugin'] != 'hello-world')"
@@ -135,9 +137,20 @@ sys.exit(len(m) != $n or m['app.hello.tick']['plugin'] != 'hello-world')"
                 done
                 exit 0
              '''.format(meson.project_build_root() / 'src/cli/intp',
-                        meson.project_build_root() / 'examples/plugin-hello-world')],
+                        meson.project_build_root() / 'examples/plugin-hello-world',
+                        python.full_path())],
              suite: 'integration',
              depends: [intp_exe, hello_world_plugin],
+        )
+endif
+
+# --serve: "serving" means that it answers, and an address that is taken is
+# an error.
+if prometheus_enabled
+        test('cli/serve',
+             python,
+             args: [files('serve.py'), intp_exe],
+             suite: 'integration',
         )
 endif
 
