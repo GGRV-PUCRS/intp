@@ -39,9 +39,10 @@
  *              stay as they are until release(), so this module stays
  *              decoupled from the core target type.
  *   rescan()   makes the groups hold the live threads of the target again,
- *              and for a cgroup no others, every sample. Returns -1 when one
- *              was out of them for a while since the event was read: what it
- *              did then is not counted. No-op for the whole host.
+ *              and for a cgroup no others, every sample. Returns -1 when it
+ *              had to move a thread since the event was read, or could not:
+ *              what that did in the wrong place is missing in the counts, or
+ *              is in them. No-op for the whole host.
  *   release()  drops the refcount; removes the groups at zero. */
 struct resctrl_event;
 int resctrl_target_group_acquire(const pid_t *pids, size_t n_pids,

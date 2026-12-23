@@ -3,9 +3,10 @@
  * test_resctrl.c — mbw and llcocc from the monitoring groups that intp makes
  * for its target, in a resctrl filesystem of the test.
  *
- * mkdir() and rmdir() are those of the test, and do what the kernel does
- * there: a monitoring group comes with its files, and goes with them. Its
- * tasks are a plain file, which keeps every ID that is written to it.
+ * mkdir(), rmdir() and fopen() are those of the test, and do what the kernel
+ * does there: a monitoring group comes with its files, and goes with them, and
+ * a thread that is written to the tasks of a group leaves the one that it was
+ * in. Nothing takes it out of the list of its control group.
  */
 
 #include <sys/stat.h>
@@ -13,6 +14,7 @@
 
 #include <errno.h>
 #include <fcntl.h>
+#include <glob.h>
 #include <stdbool.h>
 #include <stdio.h>
 #include <string.h>
@@ -76,6 +78,80 @@ int rmdir(const char *path)
 	if (is_group(path))
 		empty_dir(path);
 	return unlinkat(AT_FDCWD, path, AT_REMOVEDIR);
+}
+
+static FILE *open_file(const char *path, const char *mode)
+{
+	int flags = *mode == 'r'   ? O_RDONLY
+		    : *mode == 'w' ? O_WRONLY | O_CREAT | O_TRUNC
+				   : O_WRONLY | O_CREAT | O_APPEND;
+	int fd = open(path, flags | O_CLOEXEC, 0644);
+
+	return fd < 0 ? NULL : fdopen(fd, mode);
+}
+
+/* Take a thread out of the tasks of a group, unless the test has something
+ * else in their place. */
+static void remove_id(const char *tasks, const char *id)
+{
+	char ids[64][16];
+	struct stat sb;
+	int n = 0;
+
+	if (lstat(tasks, &sb) != 0 || !S_ISREG(sb.st_mode))
+		return;
+
+	FILE *f = open_file(tasks, "r");
+
+	while (f && n < 64 && fgets(ids[n], sizeof(ids[n]), f))
+		n++;
+	fclose(f);
+	f = open_file(tasks, "w");
+	for (int i = 0; i < n; i++)
+		if (strcmp(ids[i], id) != 0)
+			fputs(ids[i], f);
+	fclose(f);
+}
+
+static ssize_t write_tasks(void *path, const char *buf, size_t size)
+{
+	static const char *const tasks[] = {
+		"/sys/fs/resctrl/mon_groups/*/tasks",
+		"/sys/fs/resctrl/*/mon_groups/*/tasks",
+	};
+	glob_t g = {0};
+	char id[16];
+
+	snprintf(id, sizeof(id), "%.*s", (int)size, buf);
+	for (int i = 0; i < 2; i++)
+		glob(in_root(tasks[i]), i ? GLOB_APPEND : 0, NULL, &g);
+	for (size_t i = 0; i < g.gl_pathc; i++)
+		remove_id(g.gl_pathv[i], id);
+	globfree(&g);
+
+	FILE *f = open_file(path, "a");
+
+	fputs(id, f);
+	fclose(f);
+	return (ssize_t)size;
+}
+
+static int close_tasks(void *path)
+{
+	free(path);
+	return 0;
+}
+
+FILE *fopen(const char *path, const char *mode)
+{
+	const cookie_io_functions_t tasks = {.write = write_tasks,
+					     .close = close_tasks};
+	FILE *f = open_file(path, mode);
+
+	if (!f || *mode != 'a')
+		return f;
+	fclose(f);
+	return fopencookie(strdup(path), mode, tasks);
 }
 
 /* ---- the files ---------------------------------------------------------- */
@@ -264,15 +340,29 @@ static void test_llcocc_group(void)
 	take_resctrl();
 }
 
+/* The state and the flags of a thread, in its stat. */
+static void put_state(int tid, char state, unsigned int flags)
+{
+	char p[64];
+
+	snprintf(p, sizeof(p), "/proc/%d/stat", tid);
+	put(p, "%d (x) y) %c 1 1 1 0 -1 %u 0 0 0 0 0 0 0 0 20 0 1 0 5 0 0 0\n",
+	    tid, state, flags);
+}
+
 /* A thread that starts between the two lists that intp compares, that of the
- * cgroup and then that of the group, has not left the cgroup. The tasks are a
- * pipe: who writes it waits until intp has read the first list. */
+ * cgroup and then that of the group, has not left the cgroup, and neither has
+ * one that ended. The tasks are a pipe: who writes it waits until intp has
+ * read the first list. */
 static void test_newborn(void)
 {
 	const struct intp_core_backend *b = backend("mbw", "resctrl_mbm");
 	char tasks[256];
 
 	put_resctrl(1);
+	put_state(105, 'S', 0x400040);
+	put_state(106, 'Z', 0x40004c);
+	put_state(107, 'R', 0x400044); /* it ends, and is no zombie yet */
 	INTP_EXPECT_EQ(b->init(), 0);
 	snprintf(tasks, sizeof(tasks), "%s", in_root(in_group(".", "tasks")));
 	INTP_EXPECT(unlink(tasks) == 0 && mkfifo(tasks, 0644) == 0);
@@ -284,18 +374,23 @@ static void test_newborn(void)
 
 		put(CGROUP_THREADS, "100\n102\n");
 		if (f) {
-			fputs("100\n102\n105\n", f);
+			fputs("100\n102\n106\n107\n105\n", f);
 			fclose(f);
 		}
 		_exit(0);
 	}
 	INTP_EXPECT(kernel > 0);
 	if (kernel > 0) {
-		EXPECT_SAMPLE(b, 1, 0);
+		EXPECT_SAMPLE(b, 1, REBASED);
 		waitpid(kernel, NULL, 0);
 		INTP_EXPECT_STREQ(content("/sys/fs/resctrl/tasks"), "105\n");
 	}
+	INTP_EXPECT(unlink(tasks) == 0);
+	put(in_group(".", "tasks"), "100\n102\n106\n");
+	put_l3(".", 0, MBM, "30");
+	EXPECT_SAMPLE(b, 1, 3);
 	b->cleanup();
+	remove_tree(in_root("/proc"));
 	take_resctrl();
 }
 
@@ -390,34 +485,43 @@ static void test_control_groups(void)
 	EXPECT_SAMPLE(b, 1, 5);
 	EXPECT_SAMPLE(occ, 1, 50);
 
-	/* One that leaves the cgroup keeps its control group. */
+	/* One that leaves the cgroup keeps its control group. What it did
+	 * since then is in the counts. */
 	put(CGROUP_THREADS, "100\n102\n");
-	EXPECT_SAMPLE(b, 1, 0);
-	INTP_EXPECT_STREQ(content(in_group("web", "tasks")), "101\n102\n");
+	EXPECT_SAMPLE(b, 1, REBASED);
+	INTP_EXPECT_STREQ(content(in_group("web", "tasks")), "102\n");
 	INTP_EXPECT_STREQ(content("/sys/fs/resctrl/web/tasks"),
 			  "101\n102\n101\n");
 	INTP_EXPECT_STREQ(content("/sys/fs/resctrl/tasks"), "");
-	put(in_group("web", "tasks"), "102\n");
+	EXPECT_SAMPLE(occ, 1, UNREAD);
+	put_l3("web", 0, MBM, "60");
+	EXPECT_SAMPLE(b, 1, 4);
+	EXPECT_SAMPLE(occ, 1, 50);
 
-	/* It comes back, as any other that enters the cgroup: nobody took it
-	 * out of the group. */
+	/* What one that enters it did before is missing. */
 	put(CGROUP_THREADS, "100\n102\n101\n");
-	EXPECT_SAMPLE(b, 1, 0);
+	put_l3("web", 0, MBM, "70");
+	EXPECT_SAMPLE(b, 1, REBASED);
+	EXPECT_SAMPLE(occ, 1, UNREAD);
 	INTP_EXPECT_STREQ(content(in_group("web", "tasks")), "102\n101\n");
+	put_l3("web", 0, MBM, "90");
+	EXPECT_SAMPLE(b, 1, 2);
+	EXPECT_SAMPLE(occ, 1, 50);
 
-	/* The first thread of a control group during the run: what its group
-	 * counts is all of the target. */
-	put(CGROUP_THREADS, "100\n102\n8\n");
+	/* The first thread of a control group during the run. */
+	put(CGROUP_THREADS, "100\n102\n101\n8\n");
 	fake.count[0] = "10";
-	EXPECT_SAMPLE(b, 1, 1);
+	EXPECT_SAMPLE(b, 1, REBASED);
 	INTP_EXPECT_STREQ(content(in_group("db", "tasks")), "8\n");
+	put_l3("db", 0, MBM, "20");
+	EXPECT_SAMPLE(b, 1, 1);
 
 	/* A control group goes away, with what it had counted. Its threads
 	 * are in the default one then. */
 	remove_tree(in_root("/sys/fs/resctrl/web"));
 	put_l3(".", 0, MBM, "530");
 	EXPECT_SAMPLE(b, 1, REBASED);
-	INTP_EXPECT_STREQ(content(in_group(".", "tasks")), "100\n102\n");
+	INTP_EXPECT_STREQ(content(in_group(".", "tasks")), "100\n101\n102\n");
 	put_l3(".", 0, MBM, "570");
 	EXPECT_SAMPLE(b, 1, 4);
 
@@ -436,9 +540,11 @@ static void test_control_groups(void)
 	/* An empty cgroup, where the load starts later. */
 	put(CGROUP_THREADS, "%s", "");
 	INTP_EXPECT_EQ(b->init(), 0);
-	put(CGROUP_THREADS, "100\n");
 	EXPECT_SAMPLE(b, 1, 0);
+	put(CGROUP_THREADS, "100\n");
+	EXPECT_SAMPLE(b, 1, REBASED);
 	INTP_EXPECT_STREQ(content(in_group(".", "tasks")), "100\n");
+	EXPECT_SAMPLE(b, 1, 0);
 	b->cleanup();
 	take_resctrl();
 }

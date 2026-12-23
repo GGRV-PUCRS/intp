@@ -127,4 +127,21 @@ if [ -n "$(ls "$ctrl/mon_groups")" ] ||
     echo "FAIL: intp left a monitoring group"
     exit 1
 fi
+
+# Processes that start and end all the time are in the group from their birth,
+# and one that ends is not one that leaves the cgroup: no sample is lost.
+if command -v stress-ng > /dev/null; then
+    (echo 0 > "$cg/cgroup.procs"
+        exec stress-ng --fork 4 --timeout 60s --quiet) &
+    loads="$loads $!"
+    sleep 0.5
+    "$BIN" --cgroup "$cg" -i 100ms -d 4s > "$out" 2>/dev/null
+    missing=$(grep -vc '"system\.interference\.mbw":' "$out" || true)
+    echo "with processes that start and end: no mbw in $missing of" \
+        "$(wc -l < "$out") samples"
+    if [ "$missing" -gt 4 ]; then
+        echo "FAIL: a process that ends passes for one that left the cgroup"
+        exit 1
+    fi
+fi
 echo "OK"
