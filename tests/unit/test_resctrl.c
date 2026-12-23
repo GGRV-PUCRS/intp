@@ -1,0 +1,531 @@
+/* SPDX-License-Identifier: MIT */
+/*
+ * test_resctrl.c — mbw and llcocc from the monitoring groups that intp makes
+ * for its target, in a resctrl filesystem of the test.
+ *
+ * mkdir() and rmdir() are those of the test, and do what the kernel does
+ * there: a monitoring group comes with its files, and goes with them. Its
+ * tasks are a plain file, which keeps every ID that is written to it.
+ */
+
+#include <sys/stat.h>
+#include <sys/wait.h>
+
+#include <errno.h>
+#include <fcntl.h>
+#include <stdbool.h>
+#include <stdio.h>
+#include <string.h>
+#include <unistd.h>
+
+#include "../../src/core/core.h"
+#include "fake_files.h"
+#include "intp_test.h"
+
+#define CGROUP_THREADS "/sys/fs/cgroup/x/cgroup.threads"
+#define MBM	       "mbm_total_bytes"
+#define OCCUPANCY      "llc_occupancy"
+
+/* ---- the kernel --------------------------------------------------------- */
+
+#define MAX_CACHES 40
+
+static struct {
+	int caches;
+	const char *count[MAX_CACHES]; /* of a new group, in each cache */
+	const char *tasks; /* what the tasks of a new group are a link to */
+} fake;
+
+static bool is_group(const char *path)
+{
+	const char *name = strstr(path, "/mon_groups/");
+
+	if (!name || strncmp(path, root, strlen(root)) != 0)
+		return false;
+	name += strlen("/mon_groups/");
+	name += strcspn(name, "/");
+	return strcmp(name, "") == 0 || strcmp(name, "/") == 0;
+}
+
+int mkdir(const char *path, mode_t mode)
+{
+	static const char *const events[] = {MBM, OCCUPANCY};
+	int rc = mkdirat(AT_FDCWD, path, mode);
+	char group[256], p[256], link[256];
+
+	if (rc != 0 || !is_group(path))
+		return rc;
+	snprintf(group, sizeof(group), "%s", path + strlen(root));
+	for (int i = 0; i < 2 * fake.caches; i++) {
+		snprintf(p, sizeof(p), "%.128s/mon_data/mon_L3_%02d/%s", group,
+			 i / 2, events[i % 2]);
+		put(p, "%s\n", fake.count[i / 2]);
+	}
+	snprintf(p, sizeof(p), "%.128s/tasks", group);
+	put(p, "%s", "");
+	if (fake.tasks) {
+		snprintf(link, sizeof(link), "%s", in_root(p));
+		INTP_EXPECT(unlink(link) == 0 &&
+			    symlink(in_root(fake.tasks), link) == 0);
+	}
+	return 0;
+}
+
+int rmdir(const char *path)
+{
+	if (is_group(path))
+		empty_dir(path);
+	return unlinkat(AT_FDCWD, path, AT_REMOVEDIR);
+}
+
+/* ---- the files ---------------------------------------------------------- */
+
+/* A file of the group that intp has in a control group. */
+static const char *in_group(const char *ctrl, const char *file)
+{
+	static char p[128];
+
+	snprintf(p, sizeof(p),
+		 "/sys/fs/resctrl/%s/mon_groups/intp_v2_rdt_%d/%s", ctrl,
+		 (int)getpid(), file);
+	return p;
+}
+
+static void put_l3(const char *ctrl, int cache, const char *event,
+		   const char *count)
+{
+	char p[64];
+
+	snprintf(p, sizeof(p), "mon_data/mon_L3_%02d/%s", cache, event);
+	put(in_group(ctrl, p), "%s\n", count);
+}
+
+static bool is_there(const char *path)
+{
+	return access(in_root(path), F_OK) == 0;
+}
+
+static const char *content(const char *path)
+{
+	static char text[256];
+	FILE *f = fopen(in_root(path), "r");
+	size_t n;
+
+	if (!f)
+		return "(no file)";
+	n = fread(text, 1, sizeof(text) - 1, f);
+	fclose(f);
+	text[n] = '\0';
+	return text;
+}
+
+/* An L3 cache of 1000 bytes, and memory that gives 1000 bytes/s. */
+static void put_resctrl(int caches)
+{
+	memset(&fake, 0, sizeof(fake));
+	fake.caches = caches;
+	for (int i = 0; i < caches; i++)
+		fake.count[i] = "0";
+	target.mem_bw_max_bps_override = 1000;
+	target.llc_size_bytes_override = 1000;
+	target.cgroup_path = "/sys/fs/cgroup/x";
+	intp_core_target_set(&target);
+	put(CGROUP_THREADS, "100\n");
+	put("/sys/fs/resctrl/info/L3_MON/num_rmids", "64\n");
+	put("/sys/fs/resctrl/tasks", "%s", "");
+	put("/sys/fs/resctrl/mon_groups/other/tasks", "7\n");
+}
+
+static void put_control_group(const char *name, const char *tasks)
+{
+	char p[128];
+
+	snprintf(p, sizeof(p), "/sys/fs/resctrl/%s/tasks", name);
+	put(p, "%s", tasks);
+	snprintf(p, sizeof(p), "/sys/fs/resctrl/%s/mon_groups", name);
+	INTP_EXPECT(mkdir(in_root(p), 0755) == 0);
+}
+
+static void take_resctrl(void)
+{
+	remove_tree(in_root("/sys/fs/resctrl"));
+	memset(&target, 0, sizeof(target));
+	intp_core_target_set(&target);
+}
+
+/* ---- one group ---------------------------------------------------------- */
+
+static void test_mbw_group(void)
+{
+	const struct intp_core_backend *b = backend("mbw", "resctrl_mbm");
+
+	/* As many L3 caches as two sockets of an EPYC may have. */
+	put_resctrl(40);
+	INTP_EXPECT_EQ(b->init(), 0);
+	INTP_EXPECT_STREQ(content(in_group(".", "tasks")), "100\n");
+	for (int i = 0; i < 40; i++)
+		put_l3(".", i, MBM, "2");
+	EXPECT_SAMPLE(b, 1, 8);
+
+	/* The kernel has no count for one of them. */
+	put_l3(".", 39, MBM, "Unavailable");
+	EXPECT_SAMPLE(b, 1, UNREAD);
+	put_l3(".", 39, MBM, "22");
+	EXPECT_SAMPLE(b, 2, 1);
+
+	/* A thread that is not in the group for a while. */
+	put(CGROUP_THREADS, "100\n101\n");
+	block(in_group(".", "tasks"));
+	put_l3(".", 0, MBM, "102");
+	EXPECT_SAMPLE(b, 1, REBASED);
+	put(in_group(".", "tasks"), "%s", "");
+	put_l3(".", 0, MBM, "112");
+	EXPECT_SAMPLE(b, 1, REBASED);
+	INTP_EXPECT_STREQ(content(in_group(".", "tasks")), "100\n101\n");
+	block(in_group(".", "tasks"));
+	put_l3(".", 0, MBM, "Error");
+	EXPECT_SAMPLE(b, 1, UNREAD);
+	put(in_group(".", "tasks"), "%s", "");
+	put_l3(".", 0, MBM, "202");
+	EXPECT_SAMPLE(b, 2, REBASED);
+	put_l3(".", 0, MBM, "232");
+	EXPECT_SAMPLE(b, 1, 3);
+
+	/* The CPUs of a socket went offline, and its cache with them. The
+	 * others counted more than that one had. */
+	remove_tree(in_root(in_group(".", "mon_data/mon_L3_01")));
+	put_l3(".", 0, MBM, "8232");
+	EXPECT_SAMPLE(b, 1, REBASED);
+	put_l3(".", 0, MBM, "8242");
+	EXPECT_SAMPLE(b, 1, 1);
+
+	/* They are back, and it counts from 0 again. */
+	put_l3(".", 1, MBM, "20");
+	EXPECT_SAMPLE(b, 1, 2);
+	b->cleanup();
+	INTP_EXPECT(!is_there(in_group(".", "")));
+	INTP_EXPECT(is_there("/sys/fs/resctrl/mon_groups/other"));
+	take_resctrl();
+}
+
+/* Some CPUs (AMD) have no count for a cache where the target has moved
+ * nothing yet. */
+static void test_mbw_unused_cache(void)
+{
+	const struct intp_core_backend *b = backend("mbw", "resctrl_mbm");
+
+	put_resctrl(2);
+	fake.count[0] = "Unavailable";
+	fake.count[1] = "Unavailable";
+	INTP_EXPECT(b->init() < 0);
+	fake.count[0] = "1000";
+	INTP_EXPECT_EQ(b->init(), 0);
+	put_l3(".", 0, MBM, "1050");
+	EXPECT_SAMPLE(b, 1, 5);
+
+	/* All of the first count is of this sample. */
+	put_l3(".", 1, MBM, "100");
+	put_l3(".", 0, MBM, "1070");
+	EXPECT_SAMPLE(b, 1, 12);
+	put_l3(".", 1, MBM, "Unavailable");
+	EXPECT_SAMPLE(b, 1, UNREAD);
+	b->cleanup();
+
+	fake.count[1] = "Error";
+	INTP_EXPECT(b->init() < 0);
+	INTP_EXPECT(!is_there(in_group(".", "")));
+	take_resctrl();
+}
+
+static void test_llcocc_group(void)
+{
+	const struct intp_core_backend *b = backend("llcocc", "resctrl");
+	const struct intp_core_backend *mbw = backend("mbw", "resctrl_mbm");
+
+	put_resctrl(3);
+	fake.count[2] = "Unavailable"; /* it holds nothing of the target */
+	INTP_EXPECT_EQ(b->init(), 0);
+	put_l3(".", 0, OCCUPANCY, "100");
+	put_l3(".", 1, OCCUPANCY, "200");
+	EXPECT_SAMPLE(b, 1, 30);
+	put_l3(".", 1, OCCUPANCY, "150");
+	EXPECT_SAMPLE(b, 1, 25);
+
+	/* mbw reads the same group, which goes with the last of the two. */
+	INTP_EXPECT_EQ(mbw->init(), 0);
+	put_l3(".", 0, MBM, "50");
+	EXPECT_SAMPLE(mbw, 1, 5);
+	mbw->cleanup();
+	EXPECT_SAMPLE(b, 1, 25);
+	put_l3(".", 1, OCCUPANCY, "Unavailable");
+	EXPECT_SAMPLE(b, 1, UNREAD);
+	b->cleanup();
+	INTP_EXPECT(!is_there(in_group(".", "")));
+	take_resctrl();
+}
+
+/* A thread that starts between the two lists that intp compares, that of the
+ * cgroup and then that of the group, has not left the cgroup. The tasks are a
+ * pipe: who writes it waits until intp has read the first list. */
+static void test_newborn(void)
+{
+	const struct intp_core_backend *b = backend("mbw", "resctrl_mbm");
+	char tasks[256];
+
+	put_resctrl(1);
+	INTP_EXPECT_EQ(b->init(), 0);
+	snprintf(tasks, sizeof(tasks), "%s", in_root(in_group(".", "tasks")));
+	INTP_EXPECT(unlink(tasks) == 0 && mkfifo(tasks, 0644) == 0);
+
+	pid_t kernel = fork();
+
+	if (kernel == 0) {
+		FILE *f = fopen(tasks, "w");
+
+		put(CGROUP_THREADS, "100\n102\n");
+		if (f) {
+			fputs("100\n102\n105\n", f);
+			fclose(f);
+		}
+		_exit(0);
+	}
+	INTP_EXPECT(kernel > 0);
+	if (kernel > 0) {
+		EXPECT_SAMPLE(b, 1, 0);
+		waitpid(kernel, NULL, 0);
+		INTP_EXPECT_STREQ(content("/sys/fs/resctrl/tasks"), "105\n");
+	}
+	b->cleanup();
+	take_resctrl();
+}
+
+/* The whole host: the group was there before intp, and so may be what a cache
+ * says that it counted. */
+static void test_host(void)
+{
+	const struct intp_core_backend *b = backend("mbw", "resctrl_mbm");
+	static const char l3_0[] =
+		"/sys/fs/resctrl/mon_data/mon_L3_00/mbm_total_bytes";
+	static const char l3_1[] =
+		"/sys/fs/resctrl/mon_data/mon_L3_01/mbm_total_bytes";
+
+	put_resctrl(1);
+	target.cgroup_path = NULL;
+	intp_core_target_set(&target);
+	put(l3_0, "1000\n");
+	put(l3_1, "Unavailable\n");
+	INTP_EXPECT_EQ(b->init(), 0);
+	INTP_EXPECT(!is_there(in_group(".", "")));
+	put(l3_0, "1050\n");
+	EXPECT_SAMPLE(b, 1, 5);
+	put(l3_1, "5000\n");
+	EXPECT_SAMPLE(b, 1, REBASED);
+	put(l3_1, "5030\n");
+	EXPECT_SAMPLE(b, 1, 3);
+	b->cleanup();
+	take_resctrl();
+}
+
+/* ---- control groups ----------------------------------------------------- */
+
+static void test_control_groups(void)
+{
+	const struct intp_core_backend *b = backend("mbw", "resctrl_mbm");
+	const struct intp_core_backend *occ = backend("llcocc", "resctrl");
+
+	/* Each thread joins the group in its own control group. */
+	put_resctrl(1);
+	put_control_group("web", "101\n102\n");
+	put_control_group("db", "8\n");
+	put(CGROUP_THREADS, "101\n100\n");
+	INTP_EXPECT_EQ(b->init(), 0);
+	INTP_EXPECT_EQ(occ->init(), 0);
+	INTP_EXPECT_STREQ(content(in_group(".", "tasks")), "100\n");
+	INTP_EXPECT_STREQ(content(in_group("web", "tasks")), "101\n");
+	INTP_EXPECT(!is_there(in_group("db", "")));
+	put_l3(".", 0, MBM, "30");
+	put_l3("web", 0, MBM, "20");
+	put_l3(".", 0, OCCUPANCY, "300");
+	put_l3("web", 0, OCCUPANCY, "200");
+	EXPECT_SAMPLE(b, 1, 5);
+	EXPECT_SAMPLE(occ, 1, 50);
+
+	/* One that leaves the cgroup keeps its control group. */
+	put(CGROUP_THREADS, "100\n102\n");
+	EXPECT_SAMPLE(b, 1, 0);
+	INTP_EXPECT_STREQ(content(in_group("web", "tasks")), "101\n102\n");
+	INTP_EXPECT_STREQ(content("/sys/fs/resctrl/web/tasks"),
+			  "101\n102\n101\n");
+	INTP_EXPECT_STREQ(content("/sys/fs/resctrl/tasks"), "");
+	put(in_group("web", "tasks"), "102\n");
+
+	/* The first thread of a control group during the run: what its group
+	 * counts is all of the target. */
+	put(CGROUP_THREADS, "100\n102\n8\n");
+	fake.count[0] = "10";
+	EXPECT_SAMPLE(b, 1, 1);
+	INTP_EXPECT_STREQ(content(in_group("db", "tasks")), "8\n");
+
+	/* A control group goes away, with what it had counted. Its threads
+	 * are in the default one then. */
+	remove_tree(in_root("/sys/fs/resctrl/web"));
+	put_l3(".", 0, MBM, "530");
+	EXPECT_SAMPLE(b, 1, REBASED);
+	INTP_EXPECT_STREQ(content(in_group(".", "tasks")), "100\n102\n");
+	put_l3(".", 0, MBM, "570");
+	EXPECT_SAMPLE(b, 1, 4);
+
+	b->cleanup();
+	occ->cleanup();
+	INTP_EXPECT(!is_there(in_group(".", "")));
+	INTP_EXPECT(!is_there(in_group("db", "")));
+
+	/* A target that is all in one: no group anywhere else. */
+	put(CGROUP_THREADS, "8\n");
+	INTP_EXPECT_EQ(b->init(), 0);
+	INTP_EXPECT_STREQ(content(in_group("db", "tasks")), "8\n");
+	INTP_EXPECT(!is_there(in_group(".", "")));
+	b->cleanup();
+
+	/* An empty cgroup, where the load starts later. */
+	put(CGROUP_THREADS, "%s", "");
+	INTP_EXPECT_EQ(b->init(), 0);
+	put(CGROUP_THREADS, "100\n");
+	EXPECT_SAMPLE(b, 1, 0);
+	INTP_EXPECT_STREQ(content(in_group(".", "tasks")), "100\n");
+	b->cleanup();
+	take_resctrl();
+}
+
+/* ---- the start ---------------------------------------------------------- */
+
+/* A process with these threads, and nothing that it started. */
+static void put_process(int pid, int tid1, int tid2)
+{
+	char p[64];
+
+	for (int i = 0; i < 2; i++) {
+		snprintf(p, sizeof(p), "/proc/%d/task/%d/children", pid,
+			 i ? tid2 : tid1);
+		put(p, "%s", "");
+	}
+}
+
+/* Threads that start others before they are in the group. The tasks of the
+ * group are the children of thread 100 as well: whatever joins is a process
+ * that 100 has started, and shows a second thread from then on. */
+static void test_births(void)
+{
+	const struct intp_core_backend *b = backend("mbw", "resctrl_mbm");
+
+	put_resctrl(1);
+	target.cgroup_path = NULL;
+	target.pids[0] = 100;
+	target.n_pids = 1;
+	intp_core_target_set(&target);
+	fake.tasks = "/proc/100/task/100/children";
+	put_process(100, 100, 101);
+	put_process(101, 101, 102);
+	INTP_EXPECT_EQ(b->init(), 0);
+
+	/* In the order of the directory, but each once. */
+	const char *tasks = content(fake.tasks);
+
+	INTP_EXPECT_EQ(strlen(tasks), strlen("100\n101\n102\n"));
+	INTP_EXPECT(strstr(tasks, "100\n") && strstr(tasks, "101\n") &&
+		    strstr(tasks, "102\n"));
+	b->cleanup();
+
+	/* It never ends. */
+	put(fake.tasks, "%s", "");
+	for (int pid = 101; pid < 150; pid++)
+		put_process(pid, pid, pid + 1);
+	errno = 0;
+	INTP_EXPECT(b->init() < 0);
+	INTP_EXPECT_EQ(errno, EAGAIN);
+	INTP_EXPECT(!is_there(in_group(".", "")));
+	remove_tree(in_root("/proc"));
+	take_resctrl();
+}
+
+static void expect_init_fails(int err)
+{
+	const struct intp_core_backend *b = backend("mbw", "resctrl_mbm");
+
+	errno = 0;
+	INTP_EXPECT(b->init() < 0);
+	INTP_EXPECT_EQ(errno, err);
+}
+
+static void test_no_group(void)
+{
+	const struct intp_core_backend *b = backend("mbw", "resctrl_mbm");
+
+	/* Two RMIDs of the control groups and one of the other tool: with one
+	 * more, three quarters of six are not exceeded. */
+	put_resctrl(1);
+	put_control_group("web", "101\n");
+	put("/sys/fs/resctrl/info/L3_MON/num_rmids", "6\n");
+	INTP_EXPECT_EQ(b->init(), 0);
+	b->cleanup();
+	put(CGROUP_THREADS, "100\n101\n");
+	expect_init_fails(ENOSPC);
+	INTP_EXPECT(!is_there(in_group(".", "")));
+	INTP_EXPECT(!is_there(in_group("web", "")));
+	put("/sys/fs/resctrl/info/L3_MON/num_rmids", "64\n");
+
+	/* A thread of another PID namespace has no ID to write, and 0 would
+	 * be intp itself. */
+	put(CGROUP_THREADS, "100\n0\n");
+	expect_init_fails(ESRCH);
+	put(CGROUP_THREADS, "100\n");
+
+	/* The group is that of an intp in another PID namespace. */
+	INTP_EXPECT(mkdir(in_root(in_group(".", "")), 0755) == 0);
+	put(in_group(".", "tasks"), "9\n");
+	expect_init_fails(EEXIST);
+	INTP_EXPECT_STREQ(content(in_group(".", "tasks")), "9\n");
+	take_resctrl();
+}
+
+/* What an intp that crashed left, in any control group. No process has an ID
+ * as high as the first one. */
+static void test_stale(void)
+{
+	const struct intp_core_backend *b = backend("mbw", "resctrl_mbm");
+	static const char stale[] =
+		"/sys/fs/resctrl/web/mon_groups/intp_v2_rdt_999999999";
+	static const char alive[] =
+		"/sys/fs/resctrl/web/mon_groups/intp_v2_rdt_1";
+
+	put_resctrl(1);
+	put_control_group("web", "101\n");
+	INTP_EXPECT(mkdir(in_root(stale), 0755) == 0);
+	INTP_EXPECT(mkdir(in_root(alive), 0755) == 0);
+	INTP_EXPECT_EQ(b->init(), 0);
+	INTP_EXPECT(!is_there(stale));
+	INTP_EXPECT(is_there(alive));
+	b->cleanup();
+	INTP_EXPECT(is_there(alive));
+	take_resctrl();
+}
+
+int main(void)
+{
+	INTP_TEST_BEGIN("backends/resctrl-groups");
+	if (begin_fake_files() != 0)
+		return INTP_TEST_END();
+
+	test_mbw_group();
+	test_mbw_unused_cache();
+	test_llcocc_group();
+	test_newborn();
+	test_host();
+	test_control_groups();
+	test_births();
+	test_no_group();
+	test_stale();
+
+	end_fake_files();
+	return INTP_TEST_END();
+}

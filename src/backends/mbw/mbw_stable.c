@@ -60,8 +60,7 @@ static const char *ceiling_note(void)
 
 static struct {
 	int valid;
-	char group[64];
-	int held; /* the group had every thread at the last sample */
+	int held; /* the groups had every thread at the last sample */
 	struct resctrl_event mbm;
 	long max_bps;
 } mb;
@@ -79,21 +78,19 @@ static int resctrl_probe(void)
 
 static int resctrl_init_(void)
 {
-	/* Share the per-target mon_group with the llcocc backend: a
+	/* Share the per-target mon_groups with the llcocc backend: a
 	 * cgroup/PID target's tasks can be in only one RMID, so a private
 	 * group here would steal them from llcocc (or vice versa). The
 	 * uncore-PMU backends own the system-wide case; for a cgroup/PID
-	 * target the shared group scopes mbm_total_bytes to those tasks. */
+	 * target the shared groups scope mbm_total_bytes to those tasks. */
 	const struct intp_core_target *t = intp_core_target_get();
 	unsigned long long held, bytes;
 
 	if (resctrl_target_group_acquire(t ? t->pids : NULL,
 					 t ? (size_t)t->n_pids : 0,
-					 t ? t->cgroup_path : NULL, mb.group,
-					 sizeof(mb.group)) != 0)
+					 t ? t->cgroup_path : NULL) != 0)
 		return -1;
-	if (resctrl_read_event(mb.group, MBM_TOTAL, &mb.mbm, &held, &bytes) <
-	    0) {
+	if (resctrl_read_event(MBM_TOTAL, &mb.mbm, &held, &bytes) < 0) {
 		resctrl_target_group_release();
 		return -1;
 	}
@@ -107,13 +104,13 @@ static int resctrl_read_(struct intp_core_sample *out, double interval_sec)
 {
 	if (!mb.valid || interval_sec <= 0)
 		return -1;
-	/* Keep the shared mon_group current with the cgroup's live members
-	 * (late-spawned workers, migrations) — cadence-gated, cheap,
-	 * no-op when system-wide or PID-scoped. */
+	/* Keep the shared mon_groups current with the cgroup's live members
+	 * (late-spawned workers, migrations): cheap, and a no-op when
+	 * system-wide or PID-scoped. */
 	int held = resctrl_target_group_rescan(
 			   intp_core_target_get()->cgroup_path) == 0;
 	unsigned long long now, bytes;
-	int rc = resctrl_read_event(mb.group, MBM_TOTAL, &mb.mbm, &now, &bytes);
+	int rc = resctrl_read_event(MBM_TOTAL, &mb.mbm, &now, &bytes);
 
 	if (rc < 0) {
 		mb.held &= held;

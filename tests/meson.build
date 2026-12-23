@@ -64,6 +64,13 @@ test('live/cgroup-restart',
      timeout: 120,
 )
 
+test('live/control-group',
+     find_program('regression/test-control-group.sh'),
+     args: [meson.project_build_root() / 'src/cli/intp'],
+     suite: 'live',
+     timeout: 120,
+)
+
 test('live/ebpf-no-ctxsw-amplification',
      find_program('regression/test-no-ctxsw-amplification.sh'),
      args: [meson.project_build_root() / 'src/cli/intp'],

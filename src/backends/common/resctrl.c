@@ -17,6 +17,7 @@
 
 #include <dirent.h>
 #include <errno.h>
+#include <limits.h>
 #include <signal.h>
 #include <stdbool.h>
 #include <stdio.h>
@@ -25,9 +26,46 @@
 #include <unistd.h>
 
 #include "../../core/core.h"
+#include "perfev.h"
 #include "procutil.h"
 
-#define RESCTRL_ROOT "/sys/fs/resctrl"
+#define RESCTRL_ROOT	 "/sys/fs/resctrl"
+#define RESCTRL_PATH_MAX 384
+#define RDT_GROUP_PREFIX "intp_v2_rdt"
+
+/* Control groups, by the names of their directories. "." is the default one,
+ * and the path of a file in it is right with that name too. */
+struct ctrl_list {
+	char (*v)[NAME_MAX + 1];
+	int n;
+};
+
+/* The kernel lets a thread into the monitoring groups of its own control group
+ * only. intp has one, always of the same name, in each control group that has
+ * a thread of the target. For the whole host it makes none and reads the
+ * control group itself. */
+static struct {
+	struct ctrl_list ctrl;
+	char name[32];
+	bool host;
+	int refcount;
+} g_tgt;
+
+/* The path of a file of a control group. */
+static void in_ctrl(char *out, const char *ctrl, const char *file)
+{
+	snprintf(out, RESCTRL_PATH_MAX, "%s/%s/%s", RESCTRL_ROOT, ctrl, file);
+}
+
+/* The path of a file of what intp reads in a control group. */
+static void in_group(char *out, const char *ctrl, const char *file)
+{
+	if (g_tgt.host)
+		in_ctrl(out, ctrl, file);
+	else
+		snprintf(out, RESCTRL_PATH_MAX, "%s/%s/mon_groups/%s/%s",
+			 RESCTRL_ROOT, ctrl, g_tgt.name, file);
+}
 
 static int dir_exists(const char *p)
 {
@@ -38,7 +76,9 @@ static int dir_exists(const char *p)
 	       S_ISDIR(s.st_mode);
 }
 
-int resctrl_ensure_mounted(void)
+/* Mount /sys/fs/resctrl if needed and possible. Returns 0 on success or
+ * if already mounted; -1 if not mountable (no perms / no kernel support). */
+static int resctrl_ensure_mounted(void)
 {
 	if (dir_exists(RESCTRL_ROOT "/info") ||
 	    dir_exists(RESCTRL_ROOT "/mon_groups"))
@@ -52,53 +92,39 @@ int resctrl_ensure_mounted(void)
 	return -1;
 }
 
-/* Special sentinel: when name is "<root>", target the resctrl root group
- * itself instead of a child mon_group. The root group's tasks file already
- * contains every task by default, so its mon_data captures system-wide
- * bandwidth/occupancy. Lifecycle ops (create/remove/assign) on "<root>"
- * are no-ops, which lets the rest of the v2 code stay name-keyed. */
-#define RESCTRL_ROOT_SENTINEL "<root>"
-
-static int is_root_group(const char *name)
+static int ctrl_add(struct ctrl_list *l, const char *name)
 {
-	return name && strcmp(name, RESCTRL_ROOT_SENTINEL) == 0;
-}
+	char(*v)[NAME_MAX + 1] = realloc(l->v, (size_t)(l->n + 1) * sizeof(*v));
 
-static void group_dir(const char *name, char *out, size_t outsz)
-{
-	if (is_root_group(name))
-		snprintf(out, outsz, "%s", RESCTRL_ROOT);
-	else
-		snprintf(out, outsz, "%s/mon_groups/%s", RESCTRL_ROOT, name);
-}
-
-static void group_mon_data(const char *name, char *out, size_t outsz)
-{
-	if (is_root_group(name))
-		snprintf(out, outsz, "%s/mon_data", RESCTRL_ROOT);
-	else
-		snprintf(out, outsz, "%s/mon_groups/%s/mon_data", RESCTRL_ROOT,
-			 name);
-}
-
-int resctrl_create_mongroup(const char *name)
-{
-	if (!name || !*name)
+	if (!v)
 		return -1;
-	if (resctrl_ensure_mounted() != 0)
+	snprintf(v[l->n], sizeof(v[l->n]), "%s", name);
+	l->v = v;
+	l->n++;
+	return 0;
+}
+
+/* Every control group: the directories that have monitoring groups. The
+ * default one is the last. */
+static int control_groups(struct ctrl_list *l)
+{
+	DIR *d = procutil_opendir(RESCTRL_ROOT);
+	struct dirent *e;
+	int rc = 0;
+
+	if (!d)
 		return -1;
-	/* Root group is implicit — never mkdir RESCTRL_ROOT. */
-	if (is_root_group(name))
-		return dir_exists(RESCTRL_ROOT "/mon_data") ? 0 : -1;
+	while (rc == 0 && (e = readdir(d)) != NULL) {
+		char groups[RESCTRL_PATH_MAX];
 
-	char dir[RESCTRL_PATH_MAX], buf[RESCTRL_PATH_MAX];
-
-	group_dir(name, dir, sizeof(dir));
-	if (mkdir(procutil_path(dir, buf, sizeof(buf)), 0755) == 0)
-		return 0;
-	if (errno == EEXIST)
-		return 0;
-	return -1;
+		if (strcmp(e->d_name, ".") == 0 || strcmp(e->d_name, "..") == 0)
+			continue;
+		in_ctrl(groups, e->d_name, "mon_groups");
+		if (dir_exists(groups))
+			rc = ctrl_add(l, e->d_name);
+	}
+	closedir(d);
+	return rc != 0 ? rc : ctrl_add(l, ".");
 }
 
 struct pid_list {
@@ -179,14 +205,40 @@ static int collect_tree_via_proc(pid_t root, struct pid_list *l)
 	return rc;
 }
 
+/* The threads of the target: for a cgroup those of all below it too, for
+ * processes those of their descendants too. What a process of a cgroup started
+ * may be in another cgroup by now. */
+static int target_threads(const pid_t *pids, size_t n_pids,
+			  const char *cgroup_path, pid_t **out)
+{
+	struct pid_list all = {0};
+	int rc = 0;
+
+	if (cgroup_path)
+		return procutil_read_all_cgroup_threads(cgroup_path, out);
+	for (size_t i = 0; rc == 0 && i < n_pids; i++)
+		rc = collect_tree_via_proc(pids[i], &all);
+	if (rc == 0)
+		rc = perfev_target_threads(all.v, (int)all.n, out);
+	free(all.v);
+	return rc;
+}
+
 /* Write one ID to a tasks file, which takes one per write on older kernels.
- * Returns 1, 0 when the thread is gone, or -1 when the kernel refuses it: a
- * thread of another control group cannot join a monitoring group of this
- * one, and only root can move those of another user. */
+ * It appends, for the plain files of the unit tests. Returns 1, 0 when the
+ * thread is gone, or -1 when the kernel refuses it: only root can move those
+ * of another user, and one may have changed to another control group. */
 static int write_task(const char *path, pid_t tid)
 {
 	char buf[RESCTRL_PATH_MAX];
-	FILE *f = fopen(procutil_path(path, buf, sizeof(buf)), "w");
+
+	if (tid <= 0) {
+		/* One of another PID namespace; 0 is intp for the kernel. */
+		errno = ESRCH;
+		return -1;
+	}
+
+	FILE *f = fopen(procutil_path(path, buf, sizeof(buf)), "a");
 
 	if (!f)
 		return -1;
@@ -194,66 +246,6 @@ static int write_task(const char *path, pid_t tid)
 	if (fclose(f) == 0)
 		return 1;
 	return errno == ESRCH ? 0 : -1;
-}
-
-int resctrl_assign_pids(const char *name, const pid_t *pids, size_t n_pids)
-{
-	if (!name || !pids || n_pids == 0)
-		return -1;
-	/* Root group is system-wide by default; nothing to assign. */
-	if (is_root_group(name))
-		return 0;
-
-	char tasks[RESCTRL_PATH_MAX];
-
-	snprintf(tasks, sizeof(tasks), "%s/mon_groups/%s/tasks", RESCTRL_ROOT,
-		 name);
-
-	/* Expand each input PID to its transitive descendant tree, then write
-	 * every thread of every process. Threads aren't auto-tracked when only
-	 * the leader's TID is written (resctrl is per-TID), so we iterate
-	 * /proc/<pid>/task entries for each process leader. */
-	struct pid_list all = {0};
-
-	for (size_t i = 0; i < n_pids; i++) {
-		if (collect_tree_via_proc(pids[i], &all) != 0) {
-			free(all.v);
-			return -1;
-		}
-	}
-
-	int accepted = 0, refused = 0; /* errno of a refusal */
-
-	for (size_t i = 0; i < all.n; i++) {
-		char taskdir[64];
-
-		snprintf(taskdir, sizeof(taskdir), "/proc/%d/task",
-			 (int)all.v[i]);
-
-		DIR *td = procutil_opendir(taskdir);
-		struct dirent *e;
-
-		if (!td) {
-			/* Both mean that it ended. */
-			if (errno != ENOENT && errno != ESRCH)
-				refused = errno;
-			continue;
-		}
-		while ((e = readdir(td)) != NULL) {
-			int tid = atoi(e->d_name);
-			int rc = tid > 0 ? write_task(tasks, tid) : 0;
-
-			accepted += rc > 0;
-			if (rc < 0)
-				refused = errno;
-		}
-		closedir(td);
-	}
-	free(all.v);
-	if (accepted > 0 && !refused)
-		return 0;
-	errno = refused ? refused : ESRCH;
-	return -1;
 }
 
 struct resctrl_counter {
@@ -308,13 +300,12 @@ static int read_counters(const char *base, const char *file,
 	if (!d)
 		return -1;
 	while (rc == 0 && (e = readdir(d)) != NULL) {
-		char p[RESCTRL_PATH_MAX];
+		char p[RESCTRL_PATH_MAX + 64];
 		struct resctrl_counter c;
 
 		if (strncmp(e->d_name, "mon_L3_", 7) != 0)
 			continue;
-		snprintf(p, sizeof(p), "%.200s/%.32s/%.64s", base, e->d_name,
-			 file);
+		snprintf(p, sizeof(p), "%s/%.32s/%s", base, e->d_name, file);
 
 		int got = read_counter(p, &c);
 
@@ -342,17 +333,18 @@ static int read_counters(const char *base, const char *file,
 	return rc;
 }
 
-int resctrl_read_event(const char *name, const char *file,
-		       struct resctrl_event *ev, unsigned long long *held,
-		       unsigned long long *counted)
+int resctrl_read_event(const char *file, struct resctrl_event *ev,
+		       unsigned long long *held, unsigned long long *counted)
 {
-	char base[RESCTRL_PATH_MAX];
 	struct resctrl_event now = {0};
+	int rc = 0;
 
-	group_mon_data(name, base, sizeof(base));
+	for (int i = 0; rc == 0 && i < g_tgt.ctrl.n; i++) {
+		char base[RESCTRL_PATH_MAX];
 
-	int rc = read_counters(base, file, ev, &now);
-
+		in_group(base, g_tgt.ctrl.v[i], "mon_data");
+		rc = read_counters(base, file, ev, &now);
+	}
 	if (rc == 0 && now.n == 0) {
 		errno = ENODATA;
 		rc = -1;
@@ -374,7 +366,7 @@ int resctrl_read_event(const char *name, const char *file,
 
 		if (c)
 			kept++;
-		else if (is_root_group(name))
+		else if (g_tgt.host)
 			rc = INTP_CORE_REBASED;
 		*held += now.v[i].v;
 		if (intp_core_count(&from, now.v[i].v, &n) != 0)
@@ -395,23 +387,7 @@ void resctrl_event_free(struct resctrl_event *ev)
 	*ev = (struct resctrl_event){0};
 }
 
-int resctrl_remove_mongroup(const char *name)
-{
-	/* Never rmdir the root resctrl mountpoint. */
-	if (is_root_group(name))
-		return 0;
-
-	char dir[RESCTRL_PATH_MAX], buf[RESCTRL_PATH_MAX];
-
-	group_dir(name, dir, sizeof(dir));
-	if (rmdir(procutil_path(dir, buf, sizeof(buf))) == 0)
-		return 0;
-	if (errno == ENOENT)
-		return 0;
-	return -1;
-}
-
-int resctrl_max_rmids(void)
+static int resctrl_max_rmids(void)
 {
 	FILE *f = procutil_open(RESCTRL_ROOT "/info/L3_MON/num_rmids");
 
@@ -425,25 +401,6 @@ int resctrl_max_rmids(void)
 	return n == 1 ? (int)v : -1;
 }
 
-int resctrl_rmids_in_use(void)
-{
-	DIR *d = procutil_opendir(RESCTRL_ROOT "/mon_groups");
-
-	if (!d)
-		return -1;
-
-	int count = 0;
-	struct dirent *e;
-
-	while ((e = readdir(d)) != NULL) {
-		if (e->d_name[0] == '.')
-			continue;
-		count++;
-	}
-	closedir(d);
-	return count;
-}
-
 /* ---- production hygiene additions (not in the v2.1 origin) ----------
  *
  * RMIDs are scarce and a mon_group leaked by a crashed profiler holds
@@ -454,52 +411,68 @@ int resctrl_rmids_in_use(void)
  * SBAC-PAD campaign notes).
  */
 
-int resctrl_reap_stale(const char *prefix)
+/* Whether it is a group of an intp that is gone: its name ends in "_<pid>". */
+static bool is_stale(const char *name)
 {
-	if (!prefix || !*prefix)
-		return -1;
+	static const char prefix[] = RDT_GROUP_PREFIX "_";
+	const size_t len = sizeof(prefix) - 1;
+	char *end;
 
-	DIR *d = procutil_opendir(RESCTRL_ROOT "/mon_groups");
+	if (strncmp(name, prefix, len) != 0)
+		return false;
 
-	if (!d)
-		return -1;
+	long pid = strtol(name + len, &end, 10);
 
-	size_t plen = strlen(prefix);
-	int reaped = 0;
-	struct dirent *e;
-
-	while ((e = readdir(d)) != NULL) {
-		if (strncmp(e->d_name, prefix, plen) != 0)
-			continue;
-
-		/* Group names end in "_<pid>" (see the mbw/llcocc
-		 * backends). A dead owner means the group leaked. */
-		const char *us = strrchr(e->d_name, '_');
-
-		if (!us)
-			continue;
-
-		char *end;
-		long pid = strtol(us + 1, &end, 10);
-
-		if (end == us + 1 || *end != '\0' || pid <= 0)
-			continue;
-		if (pid == (long)getpid())
-			continue;
-		if (kill((pid_t)pid, 0) == 0 || errno != ESRCH)
-			continue; /* owner alive (or unknowable) */
-
-		if (resctrl_remove_mongroup(e->d_name) == 0)
-			reaped++;
-	}
-	closedir(d);
-	return reaped;
+	return *end == '\0' && pid > 0 && pid != (long)getpid() &&
+	       kill((pid_t)pid, 0) != 0 && errno == ESRCH;
 }
 
-int resctrl_rmid_budget_ok(void)
+/* The threads that are left in it go back to the control group. */
+static int remove_group(const char *ctrl, const char *name)
+{
+	char dir[RESCTRL_PATH_MAX], buf[RESCTRL_PATH_MAX];
+
+	snprintf(dir, sizeof(dir), "%s/%s/mon_groups/%.32s", RESCTRL_ROOT, ctrl,
+		 name);
+	return rmdir(procutil_path(dir, buf, sizeof(buf)));
+}
+
+/* Remove what crashed runs left in every control group. Returns how many RMIDs
+ * are in use then, one for each control group and one for each monitoring
+ * group, or -1. */
+static int resctrl_reap_stale(void)
+{
+	struct ctrl_list l = {0};
+	int used = control_groups(&l) == 0 ? l.n : -1;
+
+	for (int i = 0; used >= 0 && i < l.n; i++) {
+		char groups[RESCTRL_PATH_MAX];
+		struct dirent *e;
+
+		in_ctrl(groups, l.v[i], "mon_groups");
+
+		DIR *d = procutil_opendir(groups);
+
+		while (d && (e = readdir(d)) != NULL) {
+			if (strcmp(e->d_name, ".") == 0 ||
+			    strcmp(e->d_name, "..") == 0)
+				continue;
+			if (!is_stale(e->d_name) ||
+			    remove_group(l.v[i], e->d_name) != 0)
+				used++;
+		}
+		if (d)
+			closedir(d);
+	}
+	free(l.v);
+	return used;
+}
+
+/* Whether one more group stays within 75 % of num_rmids. */
+static int resctrl_rmid_budget_ok(void)
 {
 	int max = resctrl_max_rmids();
-	int used = resctrl_rmids_in_use();
+	int used = resctrl_reap_stale();
 
 	/* Unknown budget (no info dir / no mon_groups dir): do not
 	 * block — the subsequent mkdir simply fails if the kernel is
@@ -509,145 +482,262 @@ int resctrl_rmid_budget_ok(void)
 	return (used + 1) * 4 <= max * 3; /* used+1 ≤ 75 % of max */
 }
 
-/* Every call makes the group hold the threads of the cgroup subtree and no
- * others. A task forked inside the group inherits its RMID, but one that
- * enters the cgroup from outside (an exec into a container, a shell that
- * writes cgroup.procs) does not, and mbm_total_bytes and llc_occupancy miss
- * it until it is written. One that leaves the cgroup takes the RMID along,
- * as a login session that sshd starts, and goes back to the default group.
- * The old cadence (every 5th call after the first 5) missed most of a query
- * loop whose processes lived 1-6 s. Writes only the TIDs that changed. */
-int resctrl_rescan_cgroup(const char *name, const char *cgroup_path,
-			  int sample_idx)
+/* ---- the groups of the target (mbw + llcocc) --------------------------- */
+
+/* Make the group of intp in a control group, unless there is one. */
+static int add_group(const char *ctrl)
 {
-	(void)sample_idx;
-	if (!name || !cgroup_path || is_root_group(name))
-		return 0;
+	char dir[RESCTRL_PATH_MAX], buf[RESCTRL_PATH_MAX];
 
-	char tasks[RESCTRL_PATH_MAX];
-	pid_t *have, *want, *diff = NULL;
-	int refused = 0;
-
-	snprintf(tasks, sizeof(tasks), "%s/mon_groups/%s/tasks", RESCTRL_ROOT,
-		 name);
-
-	/* The group first: a thread that starts in between is in the second
-	 * list too, and does not look like one that left. */
-	int n_have = procutil_read_all_ids(tasks, &have);
-	int n_want = procutil_read_all_cgroup_threads(cgroup_path, &want);
-
-	if (n_have >= 0 && n_want >= 0)
-		diff = malloc((size_t)(n_have + n_want + 1) * sizeof(*diff));
-	if (diff) {
-		size_t h = (size_t)n_have, w = (size_t)n_want;
-		size_t n = procutil_ids_missing(have, h, want, w, diff, w);
-
-		/* 0 is a thread of another PID namespace. */
-		for (size_t i = 0; i < n; i++) {
-			if (diff[i] <= 0)
-				refused = ESRCH;
-			else if (write_task(tasks, diff[i]) < 0)
-				refused = errno;
-		}
-		n = procutil_ids_missing(want, w, have, h, diff, h);
-		for (size_t i = 0; i < n; i++)
-			write_task(RESCTRL_ROOT "/tasks", diff[i]);
+	for (int i = 0; i < g_tgt.ctrl.n; i++)
+		if (strcmp(g_tgt.ctrl.v[i], ctrl) == 0)
+			return 0;
+	if (!resctrl_rmid_budget_ok()) {
+		errno = ENOSPC;
+		return -1;
 	}
+	in_group(dir, ctrl, "");
+	if (mkdir(procutil_path(dir, buf, sizeof(buf)), 0755) != 0)
+		return -1;
+	if (ctrl_add(&g_tgt.ctrl, ctrl) != 0) {
+		(void)remove_group(ctrl, g_tgt.name);
+		return -1;
+	}
+	return 0;
+}
 
-	int rc = diff && !refused ? 0 : -1;
+static void remove_groups(void)
+{
+	for (int i = 0; !g_tgt.host && i < g_tgt.ctrl.n; i++)
+		(void)remove_group(g_tgt.ctrl.v[i], g_tgt.name);
+	free(g_tgt.ctrl.v);
+	g_tgt.ctrl = (struct ctrl_list){0};
+}
 
-	free(diff);
-	free(want);
-	free(have);
+/* Put threads of one control group in the group that intp has in it. Returns
+ * how many joined, or -1 with errno when one that is there cannot. */
+static int join(const char *ctrl, const pid_t *tids, size_t n)
+{
+	char tasks[RESCTRL_PATH_MAX];
+	int joined = 0, refused = 0;
+
+	if (add_group(ctrl) != 0)
+		return -1;
+	in_group(tasks, ctrl, "tasks");
+	for (size_t i = 0; i < n; i++) {
+		int rc = write_task(tasks, tids[i]);
+
+		if (rc < 0)
+			refused = errno;
+		else
+			joined += rc;
+	}
 	if (refused)
 		errno = refused;
+	return refused ? -1 : joined;
+}
+
+/* The same for threads of any control group. The one of a thread is that whose
+ * tasks have it, and the default one for all the others. */
+static int enrol(pid_t *tids, size_t n)
+{
+	struct ctrl_list l = {0};
+	pid_t *others = malloc((n + 1) * sizeof(*others));
+	int joined = 0, refused = 0;
+
+	if (!others || control_groups(&l) != 0) {
+		free(others);
+		free(l.v);
+		return -1;
+	}
+	for (int i = 0; i < l.n && n > 0; i++) {
+		size_t rest = 0, mine = n;
+
+		if (i < l.n - 1) {
+			char tasks[RESCTRL_PATH_MAX];
+			pid_t *in;
+
+			in_ctrl(tasks, l.v[i], "tasks");
+
+			int n_in = procutil_read_all_ids(tasks, &in);
+
+			if (n_in <= 0)
+				continue;
+			rest = procutil_ids_missing(in, (size_t)n_in, tids, n,
+						    others, n);
+			mine = procutil_ids_missing(others, rest, tids, n, tids,
+						    n);
+			free(in);
+		}
+
+		int rc = mine ? join(l.v[i], tids, mine) : 0;
+
+		if (rc < 0)
+			refused = errno;
+		else
+			joined += rc;
+		memcpy(tids, others, rest * sizeof(*tids));
+		n = rest;
+	}
+	free(others);
+	free(l.v);
+	if (refused)
+		errno = refused;
+	return refused ? -1 : joined;
+}
+
+/* The threads of a group that are not in the cgroup any more, as a login
+ * session that sshd started, go back to its control group, and to no other:
+ * that would take their allocation away. */
+static void give_back(const char *ctrl, pid_t *have, size_t n, pid_t *want,
+		      size_t n_want, const char *cgroup_path)
+{
+	char tasks[RESCTRL_PATH_MAX];
+	pid_t *now;
+
+	n = procutil_ids_missing(want, n_want, have, n, have, n);
+	if (n == 0)
+		return;
+
+	/* One that started after the cgroup was listed is not in that list. */
+	int n_now = procutil_read_all_cgroup_threads(cgroup_path, &now);
+
+	if (n_now < 0)
+		return;
+	n = procutil_ids_missing(now, (size_t)n_now, have, n, have, n);
+	free(now);
+	in_ctrl(tasks, ctrl, "tasks");
+	for (size_t i = 0; i < n; i++)
+		write_task(tasks, have[i]);
+}
+
+/* Make the groups hold the threads of the target and, for a cgroup, no others.
+ * A task forked inside a group inherits its RMID, but one that enters the
+ * cgroup from outside (an exec into a container, a shell that writes
+ * cgroup.procs) does not, and mbm_total_bytes and llc_occupancy miss it until
+ * it is written. Writes only the TIDs that changed. Returns how many joined,
+ * or -1 with errno when one that is there cannot. */
+static int sync_groups(const pid_t *pids, size_t n_pids,
+		       const char *cgroup_path)
+{
+	pid_t *want, *missing;
+	int n = target_threads(pids, n_pids, cgroup_path, &want);
+	int rc = 0;
+
+	if (n < 0)
+		return -1;
+	missing = malloc(((size_t)n + 1) * sizeof(*missing));
+	if (!missing) {
+		free(want);
+		return -1;
+	}
+
+	size_t left = procutil_ids_missing(NULL, 0, want, (size_t)n, missing,
+					   (size_t)n);
+
+	for (int i = 0; rc == 0 && i < g_tgt.ctrl.n;) {
+		char tasks[RESCTRL_PATH_MAX];
+		pid_t *have;
+
+		/* Read after the threads of the target: what these start in
+		 * between is in the group, and not one that is missing. */
+		in_group(tasks, g_tgt.ctrl.v[i], "tasks");
+
+		int h = procutil_read_all_ids(tasks, &have);
+
+		if (h < 0 && errno == ENOENT) {
+			/* It went away with its control group. The threads
+			 * are in the default one now. */
+			g_tgt.ctrl.n--;
+			memmove(g_tgt.ctrl.v + i, g_tgt.ctrl.v + i + 1,
+				(size_t)(g_tgt.ctrl.n - i) *
+					sizeof(*g_tgt.ctrl.v));
+			continue;
+		}
+		if (h < 0) {
+			rc = -1;
+			break;
+		}
+		left = procutil_ids_missing(have, (size_t)h, missing, left,
+					    missing, left);
+		if (cgroup_path)
+			give_back(g_tgt.ctrl.v[i], have, (size_t)h, want,
+				  (size_t)n, cgroup_path);
+		free(have);
+		i++;
+	}
+	if (rc == 0 && left > 0)
+		rc = enrol(missing, left);
+	/* An empty cgroup has a group too: it counts 0. */
+	if (rc == 0 && g_tgt.ctrl.n == 0)
+		rc = add_group(".");
+	free(missing);
+	free(want);
 	return rc;
 }
 
-/* ---- shared per-target monitoring group (mbw + llcocc) ----------------- */
-
-#define RDT_GROUP_PREFIX "intp_v2_rdt"
-
-static struct {
-	char name[64];
-	int refcount;
-	int is_root;
-	int rescan_n;
-} g_tgt;
+#define SYNC_TRIES 10
 
 int resctrl_target_group_acquire(const pid_t *pids, size_t n_pids,
-				 const char *cgroup_path, char *out,
-				 size_t out_sz)
+				 const char *cgroup_path)
 {
+	int joined, tries = 0;
+
 	if (g_tgt.refcount > 0) {
-		/* Reuse the group the first backend already created so mbw
-		 * and llcocc read the same RMID instead of stealing the
+		/* Reuse the groups that the first backend already created so
+		 * mbw and llcocc read the same RMIDs instead of stealing the
 		 * target's tasks from each other. */
-		snprintf(out, out_sz, "%s", g_tgt.name);
 		g_tgt.refcount++;
 		return 0;
 	}
+	if (resctrl_ensure_mounted() != 0)
+		return -1;
 
-	if (n_pids > 0 || cgroup_path) {
-		/* Production hygiene: reap groups leaked by a crashed run,
-		 * then respect the 75 % RMID budget (fall through to a
-		 * non-resctrl backend when over). */
-		resctrl_reap_stale(RDT_GROUP_PREFIX);
-		if (!resctrl_rmid_budget_ok()) {
-			errno = ENOSPC;
+	g_tgt.host = n_pids == 0 && !cgroup_path;
+	if (g_tgt.host) {
+		if (ctrl_add(&g_tgt.ctrl, ".") != 0)
 			return -1;
-		}
-		snprintf(g_tgt.name, sizeof(g_tgt.name), "%s_%d",
-			 RDT_GROUP_PREFIX, (int)getpid());
-		if (resctrl_create_mongroup(g_tgt.name) != 0)
-			return -1;
-		/* What a process of a cgroup started may be in another cgroup
-		 * by now. */
-		if ((cgroup_path
-			     ? resctrl_rescan_cgroup(g_tgt.name, cgroup_path, 0)
-			     : resctrl_assign_pids(g_tgt.name, pids, n_pids)) !=
-		    0) {
-			static bool told;
-
-			if (!told)
-				fprintf(stderr,
-					"intp: a thread of the target cannot "
-					"join a resctrl monitoring group; mbw "
-					"and llcocc do not use resctrl\n");
-			told = true;
-			resctrl_remove_mongroup(g_tgt.name);
-			return -1;
-		}
-		g_tgt.is_root = 0;
-	} else {
-		snprintf(g_tgt.name, sizeof(g_tgt.name), "%s",
-			 RESCTRL_ROOT_SENTINEL);
-		if (resctrl_create_mongroup(g_tgt.name) != 0)
-			return -1;
-		g_tgt.is_root = 1;
+		g_tgt.refcount = 1;
+		return 0;
 	}
 
-	g_tgt.rescan_n = 0;
+	/* A thread can start others before it is in a group, and these are not
+	 * in one: until there is none left. */
+	snprintf(g_tgt.name, sizeof(g_tgt.name), "%s_%d", RDT_GROUP_PREFIX,
+		 (int)getpid());
+	do
+		joined = sync_groups(pids, n_pids, cgroup_path);
+	while (joined > 0 && ++tries < SYNC_TRIES);
+	if (joined > 0 && cgroup_path)
+		joined = 0; /* they keep entering it: each sample adds them */
+	if (joined != 0) {
+		static bool told;
+		int err = joined < 0 ? errno : EAGAIN;
+
+		remove_groups();
+		if (!told)
+			fprintf(stderr,
+				"intp: a thread of the target cannot join a "
+				"resctrl monitoring group (%s); mbw and llcocc "
+				"do not use resctrl\n",
+				strerror(err));
+		told = true;
+		errno = err;
+		return -1;
+	}
 	g_tgt.refcount = 1;
-	snprintf(out, out_sz, "%s", g_tgt.name);
 	return 0;
 }
 
 int resctrl_target_group_rescan(const char *cgroup_path)
 {
-	if (g_tgt.refcount <= 0 || g_tgt.is_root)
+	if (g_tgt.refcount <= 0 || g_tgt.host || !cgroup_path)
 		return 0;
-	return resctrl_rescan_cgroup(g_tgt.name, cgroup_path, g_tgt.rescan_n++);
+	return sync_groups(NULL, 0, cgroup_path) < 0 ? -1 : 0;
 }
 
 void resctrl_target_group_release(void)
 {
-	if (g_tgt.refcount <= 0)
-		return;
-	if (--g_tgt.refcount == 0) {
-		if (!g_tgt.is_root)
-			resctrl_remove_mongroup(g_tgt.name);
-		g_tgt.name[0] = '\0';
-		g_tgt.rescan_n = 0;
-	}
+	if (g_tgt.refcount > 0 && --g_tgt.refcount == 0)
+		remove_groups();
 }

@@ -32,7 +32,6 @@
 
 static struct {
 	int valid;
-	char group[64];
 	struct resctrl_event occupancy;
 	long llc_size_bytes;
 } st;
@@ -70,16 +69,16 @@ static int read_occupancy(unsigned long long *bytes)
 {
 	unsigned long long counted; /* of no meaning for an occupancy */
 
-	return resctrl_read_event(st.group, "llc_occupancy", &st.occupancy,
-				  bytes, &counted) < 0
+	return resctrl_read_event("llc_occupancy", &st.occupancy, bytes,
+				  &counted) < 0
 		       ? -1
 		       : 0;
 }
 
 static int resctrl_init_(void)
 {
-	/* Share the per-target mon_group with the mbw backend: both read
-	 * the same RMID's mon_data (llc_occupancy here, mbm_total_bytes
+	/* Share the per-target mon_groups with the mbw backend: both read
+	 * the same RMIDs' mon_data (llc_occupancy here, mbm_total_bytes
 	 * there), and a cgroup/PID target's tasks can be in only one RMID,
 	 * so a private group would steal them from mbw (or vice versa). */
 	const struct intp_core_target *t = intp_core_target_get();
@@ -87,8 +86,7 @@ static int resctrl_init_(void)
 
 	if (resctrl_target_group_acquire(t ? t->pids : NULL,
 					 t ? (size_t)t->n_pids : 0,
-					 t ? t->cgroup_path : NULL, st.group,
-					 sizeof(st.group)) != 0)
+					 t ? t->cgroup_path : NULL) != 0)
 		return -1;
 	if (read_occupancy(&b) != 0) {
 		resctrl_target_group_release();
@@ -105,8 +103,8 @@ static int resctrl_read_(struct intp_core_sample *out, double interval_sec)
 	if (!st.valid || st.llc_size_bytes <= 0)
 		return -1;
 
-	/* Re-sync the shared mon_group with the cgroup's live members
-	 * (cadence-gated; no-op for pid/system targets). */
+	/* Re-sync the shared mon_groups with the cgroup's live members
+	 * (no-op for pid/system targets). */
 	if (resctrl_target_group_rescan(intp_core_target_get()->cgroup_path) !=
 	    0)
 		return -1;

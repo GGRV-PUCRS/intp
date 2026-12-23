@@ -136,6 +136,19 @@ test('backends/proc-counters',
      suite: 'unit',
 )
 
+test_unit_resctrl = executable(
+        'test-unit-resctrl',
+        'test_resctrl.c',
+        include_directories: [test_common_inc],
+        dependencies: intp_internal_dep,
+        install: false,
+)
+
+test('backends/resctrl-groups',
+     test_unit_resctrl,
+     suite: 'unit',
+)
+
 test_unit_netp_ifaces = executable(
         'test-unit-netp-ifaces',
         'test_netp_ifaces.c',

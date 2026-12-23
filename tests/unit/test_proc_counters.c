@@ -4,150 +4,19 @@
  * of /proc or /sys: what they do when it cannot be read, when it did not
  * move, and when it started over. A sample without a value is right then,
  * and a 0 is not.
- *
- * The files are those of a directory of the test, and read() is called with
- * the interval, so the values are exact.
  */
 
-#include <sys/stat.h>
-
-#include <dirent.h>
 #include <errno.h>
 #include <math.h>
-#include <stdarg.h>
 #include <stdio.h>
-#include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
 
-#include "../../src/backends/common/procutil.h"
 #include "../../src/core/core.h"
 #include "../../src/core/detect.h"
 #include "../../src/plugins/portable-metrics/portable.h"
+#include "fake_files.h"
 #include "intp_test.h"
-
-static char root[] = "/tmp/intp-proc-XXXXXX";
-static struct intp_ctx ctx;
-static struct intp_core_target target;
-
-/* ---- the files ---------------------------------------------------------- */
-
-static const char *in_root(const char *path)
-{
-	static char p[256];
-
-	snprintf(p, sizeof(p), "%s%s", root, path);
-	return p;
-}
-
-/* Write a file, and make the directories above it. One that is there stays
- * the same file. */
-__attribute__((format(printf, 2, 3))) static void put(const char *path,
-						      const char *fmt, ...)
-{
-	char p[256];
-	struct stat sb;
-	va_list ap;
-
-	snprintf(p, sizeof(p), "%s", in_root(path));
-	for (char *s = p + strlen(root) + 1; (s = strchr(s, '/')); s++) {
-		*s = '\0';
-		(void)mkdir(p, 0755);
-		*s = '/';
-	}
-	if (lstat(p, &sb) == 0 && !S_ISREG(sb.st_mode))
-		(void)unlink(p); /* see block() */
-
-	FILE *f = fopen(p, "w");
-
-	if (!f) {
-		INTP_FAIL_("cannot write %s", p);
-		return;
-	}
-	va_start(ap, fmt);
-	vfprintf(f, fmt, ap);
-	va_end(ap);
-	fclose(f);
-}
-
-static void take(const char *path)
-{
-	INTP_EXPECT(unlink(in_root(path)) == 0);
-}
-
-/* A file that is there and that nobody can open, root included. */
-static void block(const char *path)
-{
-	char p[256];
-
-	take(path);
-	snprintf(p, sizeof(p), "%s", in_root(path));
-	INTP_EXPECT(symlink(p, p) == 0);
-}
-
-static void remove_tree(const char *dir)
-{
-	DIR *d = opendir(dir);
-	struct dirent *e;
-
-	while (d && (e = readdir(d)) != NULL) {
-		char p[512];
-		struct stat sb;
-
-		if (strcmp(e->d_name, ".") == 0 || strcmp(e->d_name, "..") == 0)
-			continue;
-		snprintf(p, sizeof(p), "%s/%s", dir, e->d_name);
-		if (lstat(p, &sb) == 0 && S_ISDIR(sb.st_mode))
-			remove_tree(p);
-		else
-			(void)unlink(p);
-	}
-	if (d)
-		closedir(d);
-	(void)rmdir(dir);
-}
-
-/* ---- the backends ------------------------------------------------------- */
-
-static const struct intp_core_backend *backend(const char *metric,
-					       const char *id)
-{
-	for (int i = 0; i < INTP_CORE_METRICS_COUNT; i++)
-		for (int k = 0; k < ctx.sel[i].n_candidates; k++) {
-			const struct intp_core_backend *b =
-				ctx.sel[i].candidates[k];
-
-			if (strcmp(b->metric, metric) == 0 &&
-			    strcmp(b->id, id) == 0)
-				return b;
-		}
-	INTP_FAIL_("no backend %s:%s", metric, id);
-	exit(1);
-}
-
-/* What read() returns, or its value when it has one: neither of the codes is
- * a value that a test expects. */
-static double sample(const struct intp_core_backend *b, double interval_sec)
-{
-	struct intp_core_sample s = {.value = NAN};
-	int rc = b->read(&s, interval_sec);
-
-	if (rc != 0)
-		return rc < 0 ? -1.0 : -2.0;
-	return s.value;
-}
-
-#define UNREAD	-1.0 /* no value, and the baseline stays */
-#define REBASED -2.0 /* no value, and a new baseline */
-
-#define EXPECT_SAMPLE(b, interval_sec, want)                              \
-	do {                                                              \
-		double got_ = sample((b), (interval_sec));                \
-                                                                          \
-		if (!(fabs(got_ - (want)) < 0.001))                       \
-			INTP_FAIL_("%s:%s reads %g, not %g", (b)->metric, \
-				   (b)->id, got_, (double)(want));        \
-	} while (0)
 
 /* ---- cpu ---------------------------------------------------------------- */
 
@@ -811,174 +680,6 @@ static void test_blk_cgroup(void)
 	intp_core_target_set(&target);
 }
 
-/* ---- mbw and llcocc from a resctrl group -------------------------------- */
-
-#define CGROUP_THREADS "/sys/fs/cgroup/x/cgroup.threads"
-
-/* A file of the monitoring group that intp makes for the target. */
-static const char *in_group(const char *file)
-{
-	static char p[128];
-
-	snprintf(p, sizeof(p), "/sys/fs/resctrl/mon_groups/intp_v2_rdt_%d/%s",
-		 (int)getpid(), file);
-	return p;
-}
-
-static void put_l3(int domain, const char *file, const char *count)
-{
-	char p[64];
-
-	snprintf(p, sizeof(p), "mon_data/mon_L3_%02d/%s", domain, file);
-	put(in_group(p), "%s\n", count);
-}
-
-static void put_resctrl(void)
-{
-	target.cgroup_path = "/sys/fs/cgroup/x";
-	target.mem_bw_max_bps_override = 1000;
-	target.llc_size_bytes_override = 1000;
-	intp_core_target_set(&target);
-	put(CGROUP_THREADS, "100\n");
-	put("/sys/fs/resctrl/info/L3_MON/num_rmids", "64\n");
-	put(in_group("tasks"), "%s", "");
-}
-
-static void take_resctrl(void)
-{
-	remove_tree(in_root("/sys/fs/resctrl"));
-	target.cgroup_path = NULL;
-	target.mem_bw_max_bps_override = 0;
-	target.llc_size_bytes_override = 0;
-	intp_core_target_set(&target);
-}
-
-static void test_mbw_group(void)
-{
-	const struct intp_core_backend *b = backend("mbw", "resctrl_mbm");
-	static const char mbm[] = "mbm_total_bytes";
-
-	/* As many L3 caches as two sockets of an EPYC may have. */
-	put_resctrl();
-	for (int i = 0; i < 40; i++)
-		put_l3(i, mbm, "1000");
-	INTP_EXPECT_EQ(b->init(), 0);
-	for (int i = 0; i < 40; i++)
-		put_l3(i, mbm, "1002");
-	EXPECT_SAMPLE(b, 1, 8);
-
-	/* The kernel has no count for one of them. */
-	put_l3(39, mbm, "Unavailable");
-	EXPECT_SAMPLE(b, 1, UNREAD);
-	put_l3(39, mbm, "1022");
-	EXPECT_SAMPLE(b, 2, 1);
-
-	/* A thread that is not in the group for a while. */
-	put(CGROUP_THREADS, "100\n101\n");
-	block(in_group("tasks"));
-	put_l3(0, mbm, "1102");
-	EXPECT_SAMPLE(b, 1, REBASED);
-	put(in_group("tasks"), "%s", "");
-	put_l3(0, mbm, "1112");
-	EXPECT_SAMPLE(b, 1, REBASED);
-	block(in_group("tasks"));
-	put_l3(0, mbm, "Error");
-	EXPECT_SAMPLE(b, 1, UNREAD);
-	put(in_group("tasks"), "%s", "");
-	put_l3(0, mbm, "1202");
-	EXPECT_SAMPLE(b, 2, REBASED);
-	put_l3(0, mbm, "1232");
-	EXPECT_SAMPLE(b, 1, 3);
-
-	/* The CPUs of a socket went offline, and its domain with them. The
-	 * others counted more than that one had. */
-	remove_tree(in_root(in_group("mon_data/mon_L3_01")));
-	put_l3(0, mbm, "9232");
-	EXPECT_SAMPLE(b, 1, REBASED);
-	put_l3(0, mbm, "9242");
-	EXPECT_SAMPLE(b, 1, 1);
-
-	/* They are back, and it counts from 0 again. */
-	put_l3(1, mbm, "20");
-	EXPECT_SAMPLE(b, 1, 2);
-	b->cleanup();
-	take_resctrl();
-}
-
-/* Some CPUs (AMD) have no count for a cache where the target has moved
- * nothing yet. */
-static void test_mbw_unused_cache(void)
-{
-	const struct intp_core_backend *b = backend("mbw", "resctrl_mbm");
-	static const char mbm[] = "mbm_total_bytes";
-
-	put_resctrl();
-	put_l3(0, mbm, "Unavailable");
-	put_l3(1, mbm, "Unavailable");
-	INTP_EXPECT(b->init() < 0);
-	put_l3(0, mbm, "1000");
-	INTP_EXPECT_EQ(b->init(), 0);
-	put_l3(0, mbm, "1050");
-	EXPECT_SAMPLE(b, 1, 5);
-
-	/* All of the first count is of this sample. */
-	put_l3(1, mbm, "100");
-	put_l3(0, mbm, "1070");
-	EXPECT_SAMPLE(b, 1, 12);
-	put_l3(1, mbm, "Unavailable");
-	EXPECT_SAMPLE(b, 1, UNREAD);
-	b->cleanup();
-
-	put_l3(1, mbm, "Error");
-	INTP_EXPECT(b->init() < 0);
-	take_resctrl();
-}
-
-/* The whole host: the group was there before intp, and so may be what a cache
- * says that it counted. */
-static void test_mbw_host(void)
-{
-	const struct intp_core_backend *b = backend("mbw", "resctrl_mbm");
-	static const char l3_0[] =
-		"/sys/fs/resctrl/mon_data/mon_L3_00/mbm_total_bytes";
-	static const char l3_1[] =
-		"/sys/fs/resctrl/mon_data/mon_L3_01/mbm_total_bytes";
-
-	put_resctrl();
-	target.cgroup_path = NULL;
-	intp_core_target_set(&target);
-	put(l3_0, "1000\n");
-	put(l3_1, "Unavailable\n");
-	INTP_EXPECT(b->init() >= 0);
-	put(l3_0, "1050\n");
-	EXPECT_SAMPLE(b, 1, 5);
-	put(l3_1, "5000\n");
-	EXPECT_SAMPLE(b, 1, REBASED);
-	put(l3_1, "5030\n");
-	EXPECT_SAMPLE(b, 1, 3);
-	b->cleanup();
-	take_resctrl();
-}
-
-static void test_llcocc_group(void)
-{
-	const struct intp_core_backend *b = backend("llcocc", "resctrl");
-	static const char occ[] = "llc_occupancy";
-
-	put_resctrl();
-	put_l3(0, occ, "100");
-	put_l3(1, occ, "200");
-	INTP_EXPECT_EQ(b->init(), 0);
-	EXPECT_SAMPLE(b, 1, 30);
-	put_l3(1, occ, "150");
-	put_l3(2, occ, "Unavailable"); /* it holds nothing of the target */
-	EXPECT_SAMPLE(b, 1, 25);
-	put_l3(1, occ, "Unavailable");
-	EXPECT_SAMPLE(b, 1, UNREAD);
-	b->cleanup();
-	take_resctrl();
-}
-
 /* ---- the portable metrics ----------------------------------------------- */
 
 static size_t portable(const char *metric, const char *id)
@@ -1151,14 +852,8 @@ int main(void)
 {
 	INTP_TEST_BEGIN("backends/proc-counters");
 
-	if (!mkdtemp(root)) {
-		INTP_EXPECT(0 && "mkdtemp failed");
+	if (begin_fake_files() != 0)
 		return INTP_TEST_END();
-	}
-	intp_core_target_set(&target);
-	intp_core_engine_set(INTP_ENGINE_STABLE);
-	INTP_EXPECT_EQ(intp_core_registry_build(&ctx), 0);
-	procutil_set_root(root);
 
 	test_cpu_system();
 	test_cpu_pid();
@@ -1174,15 +869,10 @@ int main(void)
 	test_blk_waiting("sysfs");
 	test_blk_paths();
 	test_blk_cgroup();
-	test_mbw_group();
-	test_mbw_unused_cache();
-	test_mbw_host();
-	test_llcocc_group();
 	test_steal();
 	test_threads();
 	test_portable_disabled();
 
-	procutil_set_root("");
-	remove_tree(root);
+	end_fake_files();
 	return INTP_TEST_END();
 }
