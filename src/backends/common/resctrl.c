@@ -24,6 +24,7 @@
 #include <string.h>
 #include <unistd.h>
 
+#include "../../core/core.h"
 #include "procutil.h"
 
 #define RESCTRL_ROOT "/sys/fs/resctrl"
@@ -255,61 +256,143 @@ int resctrl_assign_pids(const char *name, const pid_t *pids, size_t n_pids)
 	return -1;
 }
 
-/* Every domain, or none: the kernel writes "Unavailable" or "Error" in the
- * place of a count that it cannot give. Without that domain, what it had
- * counted leaves the sum and comes back later as if it were new. */
-static long sum_counter(const char *name, const char *file)
+struct resctrl_counter {
+	ino_t id; /* of its file: no other group or cache gets the same */
+	unsigned long long v;
+};
+
+/* Returns 1, 0 for one that has no count, or -1 with errno. */
+static int read_counter(const char *path, struct resctrl_counter *c)
 {
-	char base[RESCTRL_PATH_MAX];
-	unsigned long long sum = 0;
-	int n = 0;
+	FILE *f = procutil_open(path);
+	struct stat sb;
+	char word[16];
+	int rc = -1;
 
-	group_mon_data(name, base, sizeof(base));
+	if (!f)
+		return -1;
+	if (fstat(fileno(f), &sb) == 0) {
+		c->id = sb.st_ino;
+		if (fscanf(f, "%llu", &c->v) == 1)
+			rc = 1;
+		else if (fscanf(f, "%15s", word) == 1 &&
+			 strcmp(word, "Unavailable") == 0)
+			rc = 0;
+		else
+			errno = ENODATA; /* "Error" */
+	}
+	fclose(f);
+	return rc;
+}
 
+static const struct resctrl_counter *
+find_counter(const struct resctrl_event *ev, ino_t id)
+{
+	for (int i = 0; i < ev->n; i++)
+		if (ev->v[i].id == id)
+			return &ev->v[i];
+	return NULL;
+}
+
+/* The counters of one group. Some CPUs (AMD) have no count for a cache where
+ * the group has moved nothing yet ("Unavailable"), and that is no failure.
+ * For a cache that had a count, it means that this one is lost. */
+static int read_counters(const char *base, const char *file,
+			 const struct resctrl_event *last,
+			 struct resctrl_event *now)
+{
 	DIR *d = procutil_opendir(base);
 	struct dirent *e;
+	int rc = 0;
 
 	if (!d)
 		return -1;
-	while (n >= 0 && (e = readdir(d)) != NULL) {
+	while (rc == 0 && (e = readdir(d)) != NULL) {
 		char p[RESCTRL_PATH_MAX];
-		unsigned long long v;
+		struct resctrl_counter c;
 
 		if (strncmp(e->d_name, "mon_L3_", 7) != 0)
 			continue;
 		snprintf(p, sizeof(p), "%.200s/%.32s/%.64s", base, e->d_name,
 			 file);
 
-		FILE *f = procutil_open(p);
+		int got = read_counter(p, &c);
 
-		if (f && fscanf(f, "%llu", &v) == 1) {
-			sum += v;
-			n++;
-		} else {
-			if (f)
+		if (got < 0) {
+			rc = -1;
+		} else if (got == 0) {
+			if (find_counter(last, c.id)) {
 				errno = ENODATA;
-			n = -1;
+				rc = -1;
+			}
+		} else {
+			struct resctrl_counter *v =
+				realloc(now->v,
+					(size_t)(now->n + 1) * sizeof(*v));
+
+			if (v) {
+				v[now->n++] = c;
+				now->v = v;
+			} else {
+				rc = -1;
+			}
 		}
-		if (f)
-			fclose(f);
 	}
 	closedir(d);
-	return n > 0 ? (long)sum : -1;
+	return rc;
 }
 
-long resctrl_read_llc_occupancy(const char *name)
+int resctrl_read_event(const char *name, const char *file,
+		       struct resctrl_event *ev, unsigned long long *held,
+		       unsigned long long *counted)
 {
-	return sum_counter(name, "llc_occupancy");
+	char base[RESCTRL_PATH_MAX];
+	struct resctrl_event now = {0};
+
+	group_mon_data(name, base, sizeof(base));
+
+	int rc = read_counters(base, file, ev, &now);
+
+	if (rc == 0 && now.n == 0) {
+		errno = ENODATA;
+		rc = -1;
+	}
+	if (rc != 0) {
+		free(now.v);
+		return -1;
+	}
+
+	int kept = 0;
+
+	*held = 0;
+	*counted = 0;
+	for (int i = 0; i < now.n; i++) {
+		const struct resctrl_counter *c = find_counter(ev, now.v[i].id);
+		/* A group of intp starts at 0. What another one counted
+		 * before its first number is not of this time only. */
+		unsigned long long from = c ? c->v : 0, n;
+
+		if (c)
+			kept++;
+		else if (is_root_group(name))
+			rc = INTP_CORE_REBASED;
+		*held += now.v[i].v;
+		if (intp_core_count(&from, now.v[i].v, &n) != 0)
+			rc = INTP_CORE_REBASED;
+		else
+			*counted += n;
+	}
+	if (kept < ev->n)
+		rc = INTP_CORE_REBASED;
+	free(ev->v);
+	*ev = now;
+	return rc;
 }
 
-long resctrl_read_mbm_total(const char *name)
+void resctrl_event_free(struct resctrl_event *ev)
 {
-	return sum_counter(name, "mbm_total_bytes");
-}
-
-long resctrl_read_mbm_local(const char *name)
-{
-	return sum_counter(name, "mbm_local_bytes");
+	free(ev->v);
+	*ev = (struct resctrl_event){0};
 }
 
 int resctrl_remove_mongroup(const char *name)

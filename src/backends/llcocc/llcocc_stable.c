@@ -33,6 +33,7 @@
 static struct {
 	int valid;
 	char group[64];
+	struct resctrl_event occupancy;
 	long llc_size_bytes;
 } st;
 
@@ -64,6 +65,17 @@ static int resctrl_probe(void)
 	return 0;
 }
 
+/* What the lines of the target take in every L3 cache. */
+static int read_occupancy(unsigned long long *bytes)
+{
+	unsigned long long counted; /* of no meaning for an occupancy */
+
+	return resctrl_read_event(st.group, "llc_occupancy", &st.occupancy,
+				  bytes, &counted) < 0
+		       ? -1
+		       : 0;
+}
+
 static int resctrl_init_(void)
 {
 	/* Share the per-target mon_group with the mbw backend: both read
@@ -71,16 +83,14 @@ static int resctrl_init_(void)
 	 * there), and a cgroup/PID target's tasks can be in only one RMID,
 	 * so a private group would steal them from mbw (or vice versa). */
 	const struct intp_core_target *t = intp_core_target_get();
+	unsigned long long b;
 
 	if (resctrl_target_group_acquire(t ? t->pids : NULL,
 					 t ? (size_t)t->n_pids : 0,
 					 t ? t->cgroup_path : NULL, st.group,
 					 sizeof(st.group)) != 0)
 		return -1;
-
-	long b = resctrl_read_llc_occupancy(st.group);
-
-	if (b < 0) {
+	if (read_occupancy(&b) != 0) {
 		resctrl_target_group_release();
 		return -1;
 	}
@@ -101,9 +111,9 @@ static int resctrl_read_(struct intp_core_sample *out, double interval_sec)
 	    0)
 		return -1;
 
-	long b = resctrl_read_llc_occupancy(st.group);
+	unsigned long long b;
 
-	if (b < 0)
+	if (read_occupancy(&b) != 0)
 		return -1;
 
 	double v = (double)b / (double)st.llc_size_bytes * 100.0;
@@ -122,6 +132,7 @@ static int resctrl_read_(struct intp_core_sample *out, double interval_sec)
 static void resctrl_cleanup_(void)
 {
 	if (st.valid) {
+		resctrl_event_free(&st.occupancy);
 		resctrl_target_group_release();
 		st.valid = 0;
 	}

@@ -56,11 +56,13 @@ static const char *ceiling_note(void)
 
 /* ---- backend 1: resctrl MBM -------------------------------------------- */
 
+#define MBM_TOTAL "mbm_total_bytes"
+
 static struct {
 	int valid;
 	char group[64];
 	int held; /* the group had every thread at the last sample */
-	unsigned long long prev_bytes;
+	struct resctrl_event mbm;
 	long max_bps;
 } mb;
 
@@ -83,20 +85,18 @@ static int resctrl_init_(void)
 	 * uncore-PMU backends own the system-wide case; for a cgroup/PID
 	 * target the shared group scopes mbm_total_bytes to those tasks. */
 	const struct intp_core_target *t = intp_core_target_get();
+	unsigned long long held, bytes;
 
 	if (resctrl_target_group_acquire(t ? t->pids : NULL,
 					 t ? (size_t)t->n_pids : 0,
 					 t ? t->cgroup_path : NULL, mb.group,
 					 sizeof(mb.group)) != 0)
 		return -1;
-
-	long b = resctrl_read_mbm_total(mb.group);
-
-	if (b < 0) {
+	if (resctrl_read_event(mb.group, MBM_TOTAL, &mb.mbm, &held, &bytes) <
+	    0) {
 		resctrl_target_group_release();
 		return -1;
 	}
-	mb.prev_bytes = (unsigned long long)b;
 	mb.held = 1;
 	mb.max_bps = resolve_mem_bw_bps();
 	mb.valid = 1;
@@ -112,16 +112,13 @@ static int resctrl_read_(struct intp_core_sample *out, double interval_sec)
 	 * no-op when system-wide or PID-scoped. */
 	int held = resctrl_target_group_rescan(
 			   intp_core_target_get()->cgroup_path) == 0;
-	long now = resctrl_read_mbm_total(mb.group);
-	unsigned long long bytes;
+	unsigned long long now, bytes;
+	int rc = resctrl_read_event(mb.group, MBM_TOTAL, &mb.mbm, &now, &bytes);
 
-	if (now < 0) {
+	if (rc < 0) {
 		mb.held &= held;
 		return -1;
 	}
-
-	int rc = intp_core_count(&mb.prev_bytes, (unsigned long long)now,
-				 &bytes);
 
 	/* What a thread outside the group moved is in no sample. */
 	if (!mb.held || !held)
@@ -147,6 +144,7 @@ static int resctrl_read_(struct intp_core_sample *out, double interval_sec)
 static void resctrl_cleanup_(void)
 {
 	if (mb.valid) {
+		resctrl_event_free(&mb.mbm);
 		resctrl_target_group_release();
 		mb.valid = 0;
 	}

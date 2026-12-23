@@ -35,12 +35,24 @@ int resctrl_create_mongroup(const char *name);
  * (a thread of another control group, or of another user). */
 int resctrl_assign_pids(const char *name, const pid_t *pids, size_t n_pids);
 
-/* Sum a counter file (e.g. "llc_occupancy", "mbm_total_bytes",
- * "mbm_local_bytes") across every mon_L3_* domain in the group.
- * Returns the sum in bytes, or -1 when a domain cannot be read. */
-long resctrl_read_llc_occupancy(const char *name);
-long resctrl_read_mbm_total(const char *name);
-long resctrl_read_mbm_local(const char *name);
+/* One event of a group, as a backend last read it: a counter for each L3
+ * cache (mon_data/mon_L3_*). All zero before the first reading. */
+struct resctrl_counter;
+struct resctrl_event {
+	struct resctrl_counter *v;
+	int n;
+};
+
+/* Read an event ("llc_occupancy", "mbm_total_bytes") in every L3 cache: what
+ * the counters hold now, in bytes, and what they counted since the last
+ * reading. Returns 0; or INTP_CORE_REBASED, with only *held, when what one of
+ * them had counted is lost, since it started over or went away with its
+ * cache; or -1 with errno, and the last reading stays, when a cache that gave
+ * a count gives none, or when no cache gives one. */
+int resctrl_read_event(const char *name, const char *file,
+		       struct resctrl_event *ev, unsigned long long *held,
+		       unsigned long long *counted);
+void resctrl_event_free(struct resctrl_event *ev);
 
 /* Remove monitoring group. Safe to call when it doesn't exist. */
 int resctrl_remove_mongroup(const char *name);

@@ -40,11 +40,13 @@ static const char *in_root(const char *path)
 	return p;
 }
 
-/* Write a file, and make the directories above it. */
+/* Write a file, and make the directories above it. One that is there stays
+ * the same file. */
 __attribute__((format(printf, 2, 3))) static void put(const char *path,
 						      const char *fmt, ...)
 {
 	char p[256];
+	struct stat sb;
 	va_list ap;
 
 	snprintf(p, sizeof(p), "%s", in_root(path));
@@ -53,7 +55,8 @@ __attribute__((format(printf, 2, 3))) static void put(const char *path,
 		(void)mkdir(p, 0755);
 		*s = '/';
 	}
-	(void)unlink(p);
+	if (lstat(p, &sb) == 0 && !S_ISREG(sb.st_mode))
+		(void)unlink(p); /* see block() */
 
 	FILE *f = fopen(p, "w");
 
@@ -887,11 +890,72 @@ static void test_mbw_group(void)
 	put_l3(0, mbm, "1232");
 	EXPECT_SAMPLE(b, 1, 3);
 
-	/* The CPUs of a socket went offline, and its domain with them. */
+	/* The CPUs of a socket went offline, and its domain with them. The
+	 * others counted more than that one had. */
 	remove_tree(in_root(in_group("mon_data/mon_L3_01")));
+	put_l3(0, mbm, "9232");
 	EXPECT_SAMPLE(b, 1, REBASED);
-	put_l3(0, mbm, "1242");
+	put_l3(0, mbm, "9242");
 	EXPECT_SAMPLE(b, 1, 1);
+
+	/* They are back, and it counts from 0 again. */
+	put_l3(1, mbm, "20");
+	EXPECT_SAMPLE(b, 1, 2);
+	b->cleanup();
+	take_resctrl();
+}
+
+/* Some CPUs (AMD) have no count for a cache where the target has moved
+ * nothing yet. */
+static void test_mbw_unused_cache(void)
+{
+	const struct intp_core_backend *b = backend("mbw", "resctrl_mbm");
+	static const char mbm[] = "mbm_total_bytes";
+
+	put_resctrl();
+	put_l3(0, mbm, "Unavailable");
+	put_l3(1, mbm, "Unavailable");
+	INTP_EXPECT(b->init() < 0);
+	put_l3(0, mbm, "1000");
+	INTP_EXPECT_EQ(b->init(), 0);
+	put_l3(0, mbm, "1050");
+	EXPECT_SAMPLE(b, 1, 5);
+
+	/* All of the first count is of this sample. */
+	put_l3(1, mbm, "100");
+	put_l3(0, mbm, "1070");
+	EXPECT_SAMPLE(b, 1, 12);
+	put_l3(1, mbm, "Unavailable");
+	EXPECT_SAMPLE(b, 1, UNREAD);
+	b->cleanup();
+
+	put_l3(1, mbm, "Error");
+	INTP_EXPECT(b->init() < 0);
+	take_resctrl();
+}
+
+/* The whole host: the group was there before intp, and so may be what a cache
+ * says that it counted. */
+static void test_mbw_host(void)
+{
+	const struct intp_core_backend *b = backend("mbw", "resctrl_mbm");
+	static const char l3_0[] =
+		"/sys/fs/resctrl/mon_data/mon_L3_00/mbm_total_bytes";
+	static const char l3_1[] =
+		"/sys/fs/resctrl/mon_data/mon_L3_01/mbm_total_bytes";
+
+	put_resctrl();
+	target.cgroup_path = NULL;
+	intp_core_target_set(&target);
+	put(l3_0, "1000\n");
+	put(l3_1, "Unavailable\n");
+	INTP_EXPECT(b->init() >= 0);
+	put(l3_0, "1050\n");
+	EXPECT_SAMPLE(b, 1, 5);
+	put(l3_1, "5000\n");
+	EXPECT_SAMPLE(b, 1, REBASED);
+	put(l3_1, "5030\n");
+	EXPECT_SAMPLE(b, 1, 3);
 	b->cleanup();
 	take_resctrl();
 }
@@ -906,6 +970,9 @@ static void test_llcocc_group(void)
 	put_l3(1, occ, "200");
 	INTP_EXPECT_EQ(b->init(), 0);
 	EXPECT_SAMPLE(b, 1, 30);
+	put_l3(1, occ, "150");
+	put_l3(2, occ, "Unavailable"); /* it holds nothing of the target */
+	EXPECT_SAMPLE(b, 1, 25);
 	put_l3(1, occ, "Unavailable");
 	EXPECT_SAMPLE(b, 1, UNREAD);
 	b->cleanup();
@@ -1108,6 +1175,8 @@ int main(void)
 	test_blk_paths();
 	test_blk_cgroup();
 	test_mbw_group();
+	test_mbw_unused_cache();
+	test_mbw_host();
 	test_llcocc_group();
 	test_steal();
 	test_threads();
