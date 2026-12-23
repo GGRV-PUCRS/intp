@@ -122,6 +122,20 @@ test('backends/cgroup-counters',
      suite: 'unit',
 )
 
+# The backends that read counters of /proc and /sys, on files of the test.
+test_unit_proc_counters = executable(
+        'test-unit-proc-counters',
+        'test_proc_counters.c',
+        include_directories: [test_common_inc],
+        dependencies: intp_internal_dep,
+        install: false,
+)
+
+test('backends/proc-counters',
+     test_unit_proc_counters,
+     suite: 'unit',
+)
+
 test_unit_netp_ifaces = executable(
         'test-unit-netp-ifaces',
         'test_netp_ifaces.c',

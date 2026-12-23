@@ -20,6 +20,7 @@
  *			probeable; the fallback when no target given.
  */
 
+#include <errno.h>
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -175,29 +176,38 @@ static int cpu_pid_probe(void)
 }
 
 /* CPU time that the target's processes used since the last call. Taken
- * process by process: over their sum, one that ends hides the others. */
-static unsigned long pid_jiffies_used(void)
+ * process by process: over their sum, one that ends hides the others. When
+ * one that did not end cannot be read, returns -1 and leaves the time of
+ * all of them to the next call. */
+static int pid_jiffies_used(unsigned long *used)
 {
+	static unsigned long now[INTP_CORE_MAX_PIDS];
 	const struct intp_core_target *t = intp_core_target_get();
-	unsigned long used = 0;
 
+	*used = 0;
 	for (int i = 0; i < t->n_pids; i++) {
 		unsigned long u = 0, s = 0;
 
-		if (procutil_read_proc_stat(t->pids[i], &u, &s) != 0)
-			continue; /* ended */
-		if (u + s > pid_state.jiffies[i])
-			used += u + s - pid_state.jiffies[i];
-		pid_state.jiffies[i] = u + s;
+		now[i] = pid_state.jiffies[i];
+		errno = 0;
+		if (procutil_read_proc_stat(t->pids[i], &u, &s) == 0)
+			now[i] = u + s;
+		else if (!procutil_gone())
+			return -1;
+		if (now[i] > pid_state.jiffies[i])
+			*used += now[i] - pid_state.jiffies[i];
 	}
-	return used;
+	memcpy(pid_state.jiffies, now, (size_t)t->n_pids * sizeof(now[0]));
+	return 0;
 }
 
 static int cpu_pid_init(void)
 {
+	unsigned long before;
+
 	memset(&pid_state, 0, sizeof(pid_state));
-	(void)pid_jiffies_used();
-	if (procutil_read_stat_total(&pid_state.total_jiffies, NULL) != 0)
+	if (pid_jiffies_used(&before) != 0 ||
+	    procutil_read_stat_total(&pid_state.total_jiffies, NULL) != 0)
 		return -1;
 	pid_state.valid = 1;
 	return 0;
@@ -209,25 +219,24 @@ static int cpu_pid_read(struct intp_core_sample *out, double interval_sec)
 	if (!pid_state.valid)
 		return -1;
 
-	unsigned long tj = 0;
+	unsigned long tj = 0, dpj = 0;
 
-	if (procutil_read_stat_total(&tj, NULL) != 0)
+	/* While the clock of /proc/stat stands still there is no time to
+	 * divide by. */
+	if (procutil_read_stat_total(&tj, NULL) != 0 ||
+	    tj == pid_state.total_jiffies || pid_jiffies_used(&dpj) != 0)
 		return -1;
 
-	unsigned long dpj = pid_jiffies_used();
 	long dtj = (long)(tj - pid_state.total_jiffies);
 
 	pid_state.total_jiffies = tj;
+	if (dtj < 0)
+		return INTP_CORE_REBASED;
 
 	/* Target CPU time as a fraction of total CPU time across all
 	 * cores (system-relative; see v2.1 DESIGN.md). */
-	double v = 0.0;
+	double v = ((double)dpj / (double)dtj) * 100.0;
 
-	if (dtj > 0)
-		v = ((double)dpj / (double)dtj) * 100.0;
-
-	if (v < 0.0)
-		v = 0.0;
 	if (v > 100.0)
 		v = 100.0;
 	out->value = v;
@@ -266,7 +275,9 @@ static int cpu_sys_read(struct intp_core_sample *out, double interval_sec)
 
 	unsigned long total = 0, idle = 0;
 
-	if (procutil_read_stat_total(&total, &idle) != 0)
+	/* As in cpu_pid_read(). */
+	if (procutil_read_stat_total(&total, &idle) != 0 ||
+	    total == sys_state.total_jiffies)
 		return -1;
 
 	long dt = (long)(total - sys_state.total_jiffies);
@@ -274,8 +285,10 @@ static int cpu_sys_read(struct intp_core_sample *out, double interval_sec)
 
 	sys_state.total_jiffies = total;
 	sys_state.idle_jiffies = idle;
+	if (dt < 0)
+		return INTP_CORE_REBASED;
 
-	double v = (dt > 0) ? (1.0 - (double)di / (double)dt) * 100.0 : 0.0;
+	double v = (1.0 - (double)di / (double)dt) * 100.0;
 
 	if (v < 0.0)
 		v = 0.0;

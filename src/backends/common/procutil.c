@@ -22,12 +22,56 @@
 #include <string.h>
 #include <unistd.h>
 
+static const char *g_root = "";
+
+void procutil_set_root(const char *dir)
+{
+	g_root = dir;
+}
+
+/* Returns path, or the one below the root of the tests, written to buf. */
+static const char *rooted(const char *path, char *buf, size_t size)
+{
+	if (!g_root[0] ||
+	    (strncmp(path, "/proc/", 6) != 0 && strncmp(path, "/sys/", 5) != 0))
+		return path;
+	snprintf(buf, size, "%s%s", g_root, path);
+	return buf;
+}
+
+FILE *procutil_open(const char *path)
+{
+	char buf[512];
+
+	return fopen(rooted(path, buf, sizeof(buf)), "r");
+}
+
+DIR *procutil_opendir(const char *path)
+{
+	char buf[512];
+
+	return opendir(rooted(path, buf, sizeof(buf)));
+}
+
+int procutil_access(const char *path, int mode)
+{
+	char buf[512];
+
+	return access(rooted(path, buf, sizeof(buf)), mode);
+}
+
+int procutil_gone(void)
+{
+	return errno == 0 || errno == ENOENT || errno == ESRCH ||
+	       errno == ENODEV;
+}
+
 int procutil_read_file(const char *path, char *buf, size_t bufsize)
 {
 	if (!path || !buf || bufsize == 0)
 		return -1;
 
-	FILE *f = fopen(path, "r");
+	FILE *f = procutil_open(path);
 
 	if (!f)
 		return -1;
@@ -41,7 +85,7 @@ int procutil_read_file(const char *path, char *buf, size_t bufsize)
 
 long procutil_read_long(const char *path)
 {
-	FILE *f = fopen(path, "r");
+	FILE *f = procutil_open(path);
 
 	if (!f)
 		return -1;
@@ -56,7 +100,7 @@ long procutil_read_long(const char *path)
 
 int procutil_read_diskstats(struct diskstats_entry *entries, size_t max)
 {
-	FILE *f = fopen("/proc/diskstats", "r");
+	FILE *f = procutil_open("/proc/diskstats");
 
 	if (!f)
 		return -1;
@@ -97,7 +141,7 @@ int procutil_read_diskstats(struct diskstats_entry *entries, size_t max)
 int procutil_read_netdev_at(const char *path, struct netdev_entry *entries,
 			    size_t max)
 {
-	FILE *f = fopen(path, "r");
+	FILE *f = procutil_open(path);
 
 	if (!f)
 		return -1;
@@ -205,7 +249,7 @@ int procutil_read_cgroup_procs(const char *cgroup_path, pid_t *out, size_t max)
 
 	snprintf(p, sizeof(p), "%s/cgroup.procs", cgroup_path);
 
-	FILE *f = fopen(p, "r");
+	FILE *f = procutil_open(p);
 
 	if (!f)
 		return 0;
@@ -266,12 +310,12 @@ static void add_cgroup_ids(struct id_list *l, const char *cgroup_path,
 		return;
 	}
 
-	FILE *f = fopen(p, "r");
+	FILE *f = procutil_open(p);
 
 	if (!f && errno == ENOENT && strcmp(file, "cgroup.threads") == 0) {
 		/* cgroup v1 lists the threads in "tasks". */
 		snprintf(p, sizeof(p), "%s/tasks", cgroup_path);
-		f = fopen(p, "r");
+		f = procutil_open(p);
 	}
 	if (f) {
 		add_ids(l, f);
@@ -280,7 +324,7 @@ static void add_cgroup_ids(struct id_list *l, const char *cgroup_path,
 		l->partial = true;
 	}
 
-	DIR *d = opendir(cgroup_path);
+	DIR *d = procutil_opendir(cgroup_path);
 
 	if (!d) {
 		l->partial |= errno != ENOENT;
@@ -379,7 +423,7 @@ int procutil_read_all_cgroup_threads(const char *cgroup_path, pid_t **out)
 int procutil_read_all_ids(const char *path, pid_t **out)
 {
 	struct id_list l = {0};
-	FILE *f = fopen(path, "r");
+	FILE *f = procutil_open(path);
 
 	if (f) {
 		add_ids(&l, f);
@@ -425,7 +469,7 @@ int procutil_read_proc_tasks(pid_t pid, pid_t *out, size_t max)
 
 	snprintf(p, sizeof(p), "/proc/%d/task", (int)pid);
 
-	DIR *d = opendir(p);
+	DIR *d = procutil_opendir(p);
 
 	if (!d)
 		return 0;
@@ -450,7 +494,7 @@ int procutil_read_net_softirqs(unsigned long *net_tx, unsigned long *net_rx)
 	if (!net_tx || !net_rx)
 		return -1;
 
-	FILE *f = fopen("/proc/softirqs", "r");
+	FILE *f = procutil_open("/proc/softirqs");
 
 	if (!f)
 		return -1;
@@ -575,7 +619,7 @@ int procutil_read_stat_total(unsigned long *total_jiffies,
 	if (!total_jiffies)
 		return -1;
 
-	FILE *f = fopen("/proc/stat", "r");
+	FILE *f = procutil_open("/proc/stat");
 
 	if (!f)
 		return -1;
@@ -625,7 +669,7 @@ int procutil_read_proc_io(pid_t pid, unsigned long long *read_bytes,
 
 	snprintf(path, sizeof(path), "/proc/%d/io", (int)pid);
 
-	FILE *f = fopen(path, "r");
+	FILE *f = procutil_open(path);
 
 	if (!f)
 		return -1;
