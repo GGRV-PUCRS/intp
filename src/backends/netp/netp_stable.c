@@ -64,7 +64,7 @@ static int out_of_resources(void)
 }
 
 int netp_ifaces_add(struct netp_ifaces *l, ino_t netns, unsigned int index,
-		    const char *name, unsigned long long bytes)
+		    const char *name, unsigned long long count)
 {
 	if (l->n == l->cap) {
 		int cap = l->cap ? 2 * l->cap : 16;
@@ -78,7 +78,7 @@ int netp_ifaces_add(struct netp_ifaces *l, ino_t netns, unsigned int index,
 	l->v[l->n].netns = netns;
 	l->v[l->n].index = index;
 	snprintf(l->v[l->n].name, sizeof(l->v[l->n].name), "%s", name);
-	l->v[l->n++].bytes = bytes;
+	l->v[l->n++].count = count;
 	return 0;
 }
 
@@ -115,9 +115,9 @@ long long netp_ifaces_advance(struct netp_ifaces *prev, struct netp_ifaces *cur)
 			/* The count is lower while the kernel removes a veth,
 			 * and in a new namespace that got the number of an
 			 * old one. */
-			if (c->bytes >= p->bytes)
+			if (c->count >= p->count)
 				d = (d > 0 ? d : 0) +
-				    (long long)(c->bytes - p->bytes);
+				    (long long)(c->count - p->count);
 			break;
 		}
 	}

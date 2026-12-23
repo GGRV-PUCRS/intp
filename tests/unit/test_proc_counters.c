@@ -21,6 +21,7 @@
 
 #include "../../src/backends/common/procutil.h"
 #include "../../src/core/core.h"
+#include "../../src/core/detect.h"
 #include "intp_test.h"
 
 static char root[] = "/tmp/intp-proc-XXXXXX";
@@ -239,6 +240,110 @@ static void test_cpu_pid(void)
 	intp_core_target_set(&target);
 }
 
+/* ---- nets --------------------------------------------------------------- */
+
+static void put_softirqs(unsigned int net_tx, unsigned int net_rx, int timer)
+{
+	put("/proc/softirqs",
+	    "                    CPU0       CPU1\n"
+	    "          HI:          0          0\n"
+	    "       TIMER:          0 %10d\n"
+	    "      NET_TX: %10u          0\n"
+	    "      NET_RX: %10u          0\n",
+	    timer, net_tx, net_rx);
+}
+
+static void put_softirq_time(int softirq, int idle)
+{
+	put("/proc/stat", "cpu  0 0 0 %d 0 0 %d 0 0 0\n", idle, softirq);
+}
+
+static void test_nets_softirq(void)
+{
+	const struct intp_core_backend *b = backend("nets", "procfs_softirq");
+	double cpus = detect_cached()->num_cores;
+
+	put_softirqs(100, 100, 1000);
+	put_softirq_time(100, 100000);
+	INTP_EXPECT_EQ(b->init(), 0);
+
+	/* Half of the softirqs, in 1/1000 of the time of all CPUs. */
+	put_softirqs(110, 140, 1050);
+	put_softirq_time(110, 109990);
+	EXPECT_SAMPLE(b, 1, 0.05 * cpus);
+
+	/* No tick, then no file. */
+	put_softirqs(200, 200, 1050);
+	EXPECT_SAMPLE(b, 1, UNREAD);
+	put_softirq_time(120, 119980);
+	take("/proc/softirqs");
+	EXPECT_SAMPLE(b, 1, UNREAD);
+	put_softirqs(120, 230, 1150);
+	EXPECT_SAMPLE(b, 1, 0.05 * cpus);
+
+	/* A count that passes 32 bits. */
+	put_softirqs(4294967290u, 230, 1150);
+	put_softirq_time(120, 129980);
+	EXPECT_SAMPLE(b, 1, 0);
+	put_softirqs(4, 230, 1160);
+	put_softirq_time(130, 139970);
+	EXPECT_SAMPLE(b, 1, REBASED);
+	put_softirqs(14, 230, 1160);
+	put_softirq_time(140, 149960);
+	EXPECT_SAMPLE(b, 1, 0.1 * cpus);
+	b->cleanup();
+}
+
+/* Packets of three interfaces: a negative count leaves one out. */
+static void put_netdev(int lo, int docker0, int intp0, int intp1)
+{
+	const int packets[] = {lo, docker0, intp0, intp1};
+	const char *const name[] = {"lo", "docker0", "intp0", "intp1"};
+	char line[4][96];
+
+	for (int i = 0; i < 4; i++) {
+		line[i][0] = '\0';
+		if (packets[i] >= 0)
+			snprintf(line[i], sizeof(line[i]),
+				 "%s: 9 %d 0 0 0 0 0 0 9 1000 0 0 0 0 0 0\n",
+				 name[i], packets[i]);
+	}
+	put("/proc/net/dev", "Inter-|\n face |\n%s%s%s%s", line[0], line[1],
+	    line[2], line[3]);
+}
+
+static void test_nets_packets(void)
+{
+	const struct intp_core_backend *b =
+		backend("nets", "procfs_throughput");
+
+	/* 10000 packets in a second are 1 %. */
+	put_netdev(0, 0, 500000, 1000000);
+	INTP_EXPECT_EQ(b->init(), 0);
+	put_netdev(10000, 77, 510000, 1010000);
+	EXPECT_SAMPLE(b, 1, 3);
+
+	take("/proc/net/dev");
+	EXPECT_SAMPLE(b, 1, UNREAD);
+	put_netdev(10000, 77, 530000, 1010000);
+	EXPECT_SAMPLE(b, 2, 1);
+
+	/* One goes away, and comes with what it counted elsewhere. */
+	put_netdev(10000, 77, 540000, -1);
+	EXPECT_SAMPLE(b, 1, 1);
+	put_netdev(10000, 77, 550000, 7000000);
+	EXPECT_SAMPLE(b, 1, 1);
+	put_netdev(10000, 77, 550000, 7020000);
+	EXPECT_SAMPLE(b, 1, 2);
+
+	/* All that is left started over. */
+	put_netdev(-1, 77, 5, -1);
+	EXPECT_SAMPLE(b, 1, REBASED);
+	put_netdev(-1, 77, 20005, -1);
+	EXPECT_SAMPLE(b, 1, 2);
+	b->cleanup();
+}
+
 int main(void)
 {
 	INTP_TEST_BEGIN("backends/proc-counters");
@@ -248,11 +353,14 @@ int main(void)
 		return INTP_TEST_END();
 	}
 	intp_core_target_set(&target);
+	intp_core_engine_set(INTP_ENGINE_STABLE);
 	INTP_EXPECT_EQ(intp_core_registry_build(&ctx), 0);
 	procutil_set_root(root);
 
 	test_cpu_system();
 	test_cpu_pid();
+	test_nets_softirq();
+	test_nets_packets();
 
 	procutil_set_root("");
 	remove_tree(root);
