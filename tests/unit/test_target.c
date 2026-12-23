@@ -8,6 +8,7 @@
  *   - intp_parse_pid_list("1,2,3") -> 3 PIDs, correct values
  *   - intp_find_pids_by_comm(<own comm>) includes our own pid
  *   - nic_speed_bps_override flows through netp_resolve_speed
+ *   - a PID list is a "pid" target in the output, not "system" (intp)
  */
 
 #include <stdio.h>
@@ -109,11 +110,46 @@ static void test_nic_speed_override(void)
 	INTP_EXPECT_EQ(assumed, 1);
 }
 
+static void expect_target(pid_t opt_pid, pid_t *pids, int n, long want_pid)
+{
+	struct intp_options opts = {0};
+	struct intp_core_extras ex = {0};
+	struct intp_output_target ot;
+	struct intp_ctx *ctx = NULL;
+
+	if (opt_pid > 0) {
+		opts.target.kind = INTP_TARGET_PID;
+		opts.target.pid = opt_pid;
+	}
+	ex.engine = INTP_ENGINE_STABLE;
+	ex.pids = pids;
+	ex.n_pids = n;
+	INTP_EXPECT_EQ(intp_core_open_ex(&opts, &ex, &ctx), 0);
+	if (!ctx)
+		return;
+	INTP_EXPECT_EQ(intp_core_output_target(&ot), 0);
+	INTP_EXPECT_STREQ(ot.kind, "pid");
+	INTP_EXPECT_EQ(ot.pid, want_pid);
+	intp_close(ctx);
+}
+
+static void test_pid_list_label(void)
+{
+	pid_t pids[2] = {getpid(), getppid()};
+
+	expect_target(0, pids, 1, (long)pids[0]);
+	expect_target(0, pids, 2, 0);
+	/* The list replaces -p, so the output must not name that pid. */
+	expect_target(pids[1], pids, 1, (long)pids[0]);
+	expect_target(pids[0], pids, 2, 0);
+}
+
 int main(void)
 {
 	INTP_TEST_BEGIN("target-parsing");
 	test_parse_pid_list();
 	test_find_pids_by_comm();
 	test_nic_speed_override();
+	test_pid_list_label();
 	return INTP_TEST_END();
 }

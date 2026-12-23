@@ -188,6 +188,15 @@ int intp_core_open_ex(const struct intp_options *opts,
 			for (int i = 0; i < n; i++)
 				ctx->target.pids[i] = extras->pids[i];
 			ctx->target.n_pids = n;
+			/* The output names what is measured: a set of
+			 * processes, not the whole system or the -p pid
+			 * that the list replaced. */
+			if (!ctx->target.cgroup_path &&
+			    ctx->opts.target.kind != INTP_TARGET_VM) {
+				ctx->opts.target.kind = INTP_TARGET_PID;
+				ctx->opts.target.pid =
+					n == 1 ? extras->pids[0] : 0;
+			}
 		}
 		ctx->portable_enabled =
 			ctx->opts.experimental && extras->portable_metrics;
@@ -494,7 +503,8 @@ int intp_core_print_schema(struct intp_ctx *ctx, int fd)
 	fprintf(f, "\",\n");
 
 	fprintf(f, "  \"target\": { \"kind\": \"%s\"", target_kind_str(ctx));
-	if (ctx->opts.target.kind == INTP_TARGET_PID)
+	if (ctx->opts.target.kind == INTP_TARGET_PID &&
+	    ctx->opts.target.pid > 0)
 		fprintf(f, ", \"pid\": %d", (int)ctx->opts.target.pid);
 	if (ctx->opts.target.kind == INTP_TARGET_CGROUP) {
 		fprintf(f, ", \"cgroup\": \"");
