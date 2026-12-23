@@ -308,29 +308,16 @@ static int parse_engine(const char *s, int *out)
 	return 0;
 }
 
-/* Parse "metric:backend_id" for --force-backend (ported parse_force
- * from across-intp intp-hybrid.c @ 2e87b30fc762). */
-static int parse_force(const char *spec, struct intp_core_force *out)
+/* Split "metric:backend_id", the argument of --force-backend, in place
+ * (ported parse_force from across-intp intp-hybrid.c @ 2e87b30fc762). */
+static int parse_force(char *spec, struct intp_core_force *out)
 {
-	const char *colon = strchr(spec, ':');
+	char *colon = strchr(spec, ':');
 
 	if (!colon || colon == spec || !colon[1])
 		return -1;
-	static char metric_bufs[16][16];
-	static int n_used;
-
-	if (n_used >= 16)
-		return -1;
-
-	char *mbuf = metric_bufs[n_used];
-	size_t mlen = (size_t)(colon - spec);
-
-	if (mlen >= 16)
-		return -1;
-	memcpy(mbuf, spec, mlen);
-	mbuf[mlen] = '\0';
-	n_used++;
-	out->metric = mbuf;
+	*colon = '\0';
+	out->metric = spec;
 	out->backend_id = colon + 1;
 	return 0;
 }
@@ -499,24 +486,41 @@ static void print_open_error(const struct intp_options *o, int rc)
 		fprintf(stderr, "intp: open failed: %s\n", intp_strerror(rc));
 }
 
-#define MAX_DISABLED 32
+#define MAX_NAMES 64
 
-/* Split a comma-separated list (e.g. --enable-plugin a,b) into arr from
- * index n. Tokens are strdup'd (process-lifetime; never freed). */
-static size_t add_csv(const char *spec, const char **arr, size_t n, size_t max)
+/* A list that has n names takes at most MAX_NAMES. */
+static void expect_room(size_t n, const char *name)
 {
-	char *copy = strdup(spec);
+	if (n < MAX_NAMES)
+		return;
+	fprintf(stderr, "intp: more than %d names: %s\n", MAX_NAMES, name);
+	exit(2);
+}
 
-	if (!copy)
-		return n;
+/* Append a name to a list that NULL ends. */
+static void add_name(const char **list, const char *name)
+{
+	size_t n = 0;
 
-	char *save = NULL;
+	while (list[n])
+		n++;
+	expect_room(n, name);
+	list[n] = name;
+}
 
-	for (char *t = strtok_r(copy, ",", &save); t && n < max;
-	     t = strtok_r(NULL, ",", &save))
-		arr[n++] = strdup(t);
-	free(copy);
-	return n;
+/* The same for each name of a comma-separated list (e.g. --enable-plugin
+ * a,b). The copy of the option is never freed. */
+static void add_names(const char **list, const char *option)
+{
+	char *save = NULL, *copy = strdup(option);
+	char *name = copy ? strtok_r(copy, ",", &save) : NULL;
+
+	if (!name) {
+		fprintf(stderr, "intp: expected the name of a plugin\n");
+		exit(2);
+	}
+	for (; name; name = strtok_r(NULL, ",", &save))
+		add_name(list, name);
 }
 
 static int run_sampling(const struct intp_options *opts,
@@ -596,6 +600,9 @@ static int run_sampling(const struct intp_options *opts,
 		const struct intp_output_vtable *const *it = intp_output_list();
 		for (; *it; it++)
 			fprintf(stderr, " %s", (*it)->format_name);
+#if INTP_HAVE_OTEL
+		fprintf(stderr, " %s", intp_output_otlp.format_name);
+#endif
 		fprintf(stderr, "\n");
 		intp_close(ctx);
 		return 2;
@@ -664,17 +671,12 @@ int main(int argc, char *argv[])
 	bool do_list_backends = false;
 	bool do_serve = false;
 	struct intp_serve_target serve_tgt = {.port = 9100};
-	const char *disabled_backends[MAX_DISABLED + 1] = {NULL};
-	size_t n_disabled = 0;
-	const char *disabled_metrics[MAX_DISABLED + 1] = {NULL};
-	size_t n_disabled_metrics = 0;
-	const char *plugin_dirs[MAX_DISABLED + 1] = {NULL};
-	size_t n_plugin_dirs = 0;
-	const char *enabled_plugins[MAX_DISABLED + 1] = {NULL};
-	size_t n_enabled_plugins = 0;
-	const char *disabled_plugins[MAX_DISABLED + 1] = {NULL};
-	size_t n_disabled_plugins = 0;
-	struct intp_core_force forces[16];
+	const char *disabled_backends[MAX_NAMES + 1] = {NULL};
+	const char *disabled_metrics[MAX_NAMES + 1] = {NULL};
+	const char *plugin_dirs[MAX_NAMES + 1] = {NULL};
+	const char *enabled_plugins[MAX_NAMES + 1] = {NULL};
+	const char *disabled_plugins[MAX_NAMES + 1] = {NULL};
+	struct intp_core_force forces[MAX_NAMES];
 	struct intp_core_extras extras = {0};
 	static pid_t pid_list[INTP_CORE_MAX_PIDS + 1]; /* 1 more: too many */
 	const char *cgroup_arg = NULL;		       /* --cgroup */
@@ -819,17 +821,15 @@ int main(int argc, char *argv[])
 			opts.log_level++;
 			break;
 		case OPT_DISABLE_BACKEND:
-			if (n_disabled < MAX_DISABLED)
-				disabled_backends[n_disabled++] = optarg;
+			add_name(disabled_backends, optarg);
 			break;
 		case OPT_LIST_BACKENDS:
 			do_list_backends = true;
 			break;
 		case OPT_FORCE_BACKEND:
-			if (extras.n_forces >=
-				    sizeof(forces) / sizeof(forces[0]) ||
-			    parse_force(optarg, &forces[extras.n_forces]) !=
-				    0) {
+			expect_room(extras.n_forces, optarg);
+			if (parse_force(optarg, &forces[extras.n_forces]) !=
+			    0) {
 				fprintf(stderr,
 					"intp: bad --force-backend spec: %s\n",
 					optarg);
@@ -838,8 +838,7 @@ int main(int argc, char *argv[])
 			extras.n_forces++;
 			break;
 		case OPT_DISABLE_METRIC:
-			if (n_disabled_metrics < MAX_DISABLED)
-				disabled_metrics[n_disabled_metrics++] = optarg;
+			add_name(disabled_metrics, optarg);
 			break;
 		case OPT_NIC_SPEED:
 			if (parse_override("--nic-speed-bps", optarg,
@@ -888,18 +887,13 @@ int main(int argc, char *argv[])
 			}
 			break;
 		case OPT_PLUGIN_DIR:
-			if (n_plugin_dirs < MAX_DISABLED)
-				plugin_dirs[n_plugin_dirs++] = optarg;
+			add_name(plugin_dirs, optarg);
 			break;
 		case OPT_ENABLE_PLUGIN:
-			n_enabled_plugins =
-				add_csv(optarg, enabled_plugins,
-					n_enabled_plugins, MAX_DISABLED);
+			add_names(enabled_plugins, optarg);
 			break;
 		case OPT_DISABLE_PLUGIN:
-			n_disabled_plugins =
-				add_csv(optarg, disabled_plugins,
-					n_disabled_plugins, MAX_DISABLED);
+			add_names(disabled_plugins, optarg);
 			break;
 		default:
 			fprintf(stderr, "Try 'intp --help' for usage.\n");
@@ -973,16 +967,11 @@ int main(int argc, char *argv[])
 		return 2;
 	}
 
-	if (n_disabled > 0)
-		opts.disabled_backends = disabled_backends;
-	if (n_disabled_metrics > 0)
-		extras.disabled_metrics = disabled_metrics;
-	if (n_plugin_dirs > 0)
-		opts.plugin_dirs = plugin_dirs;
-	if (n_disabled_plugins > 0)
-		opts.disabled_plugins = disabled_plugins;
-	if (n_enabled_plugins > 0)
-		extras.enabled_plugins = enabled_plugins;
+	opts.disabled_backends = disabled_backends;
+	extras.disabled_metrics = disabled_metrics;
+	opts.plugin_dirs = plugin_dirs;
+	opts.disabled_plugins = disabled_plugins;
+	extras.enabled_plugins = enabled_plugins;
 	extras.forces = forces;
 
 	return run_sampling(&opts, &extras, format, duration_ms,

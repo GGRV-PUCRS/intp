@@ -47,14 +47,20 @@ static void plog(int min_level, const char *fmt, ...)
 	va_end(ap);
 }
 
-static bool name_in_list(const char *const *list, const char *name)
+/* The plugins that the operator named. */
+struct plugin_choice {
+	const char *const *enabled;  /* load only these, if any */
+	const char *const *disabled; /* do not load these */
+	unsigned long long found;    /* bit i: there is a disabled[i] */
+};
+
+/* Index of `name` in the list, or -1. */
+static int name_index(const char *const *list, const char *name)
 {
-	if (!list)
-		return false;
-	for (; *list; list++)
-		if (strcmp(*list, name) == 0)
-			return true;
-	return false;
+	for (int i = 0; list && list[i]; i++)
+		if (strcmp(list[i], name) == 0)
+			return i;
+	return -1;
 }
 
 static struct intp_plugin_set *set_of(struct intp_ctx *ctx)
@@ -142,7 +148,7 @@ static void register_provider(struct intp_ctx *ctx, void *handle,
 
 static void load_one(struct intp_ctx *ctx, const char *dir, const char *fname,
 		     uid_t dir_owner, bool allow_euid,
-		     const char *const *enabled, const char *const *disabled)
+		     struct plugin_choice *choice)
 {
 	char path[PATH_MAX];
 
@@ -199,12 +205,18 @@ static void load_one(struct intp_ctx *ctx, const char *dir, const char *fname,
 		dlclose(h);
 		return;
 	}
-	if (name_in_list(disabled, desc->name)) {
+
+	int off = name_index(choice->disabled, desc->name);
+
+	if (off >= 0) {
+		if (off < 64)
+			choice->found |= 1ULL << off;
 		plog(2, "%s: disabled by request", desc->name);
 		dlclose(h);
 		return;
 	}
-	if (enabled && enabled[0] && !name_in_list(enabled, desc->name)) {
+	if (choice->enabled && choice->enabled[0] &&
+	    name_index(choice->enabled, desc->name) < 0) {
 		dlclose(h);
 		return; /* allowlist active and this isn't on it */
 	}
@@ -265,7 +277,7 @@ static int cmp_name(const void *a, const void *b)
 }
 
 static void scan_dir(struct intp_ctx *ctx, const char *dir, bool allow_euid,
-		     const char *const *enabled, const char *const *disabled)
+		     struct plugin_choice *choice)
 {
 	struct stat st;
 
@@ -301,8 +313,7 @@ static void scan_dir(struct intp_ctx *ctx, const char *dir, bool allow_euid,
 
 	qsort(names, n, sizeof(names[0]), cmp_name); /* deterministic order */
 	for (size_t i = 0; i < n; i++)
-		load_one(ctx, dir, names[i], dir_owner, allow_euid, enabled,
-			 disabled);
+		load_one(ctx, dir, names[i], dir_owner, allow_euid, choice);
 }
 
 void intp_plugin_load_all(struct intp_ctx *ctx, const char *const *extra_dirs,
@@ -312,10 +323,20 @@ void intp_plugin_load_all(struct intp_ctx *ctx, const char *const *extra_dirs,
 	/* A setuid intp must not load user-controlled plugins (classic
 	 * privesc): skip --plugin-dir / $INTP_PLUGIN_DIR / $XDG dirs. */
 	bool setuid = (getuid() != geteuid());
+	struct plugin_choice choice = {.enabled = enabled,
+				       .disabled = disabled};
 
 	if (!setuid && extra_dirs) {
-		for (const char *const *d = extra_dirs; *d; d++)
-			scan_dir(ctx, *d, true, enabled, disabled);
+		for (const char *const *d = extra_dirs; *d; d++) {
+			char self[PATH_MAX];
+
+			/* With "/." a file is an error too. */
+			snprintf(self, sizeof(self), "%s/.", *d);
+			if (access(self, R_OK | X_OK) != 0)
+				fprintf(stderr, "intp: --plugin-dir %s: %s\n",
+					*d, strerror(errno));
+			scan_dir(ctx, *d, true, &choice);
+		}
 	}
 	if (!setuid) {
 		const char *env = getenv("INTP_PLUGIN_DIR");
@@ -328,15 +349,14 @@ void intp_plugin_load_all(struct intp_ctx *ctx, const char *const *extra_dirs,
 
 				for (char *tok = strtok_r(copy, ":", &save);
 				     tok; tok = strtok_r(NULL, ":", &save))
-					scan_dir(ctx, tok, true, enabled,
-						 disabled);
+					scan_dir(ctx, tok, true, &choice);
 				free(copy);
 			}
 		}
 	}
 
-	scan_dir(ctx, "/usr/local/lib/intp/plugins", false, enabled, disabled);
-	scan_dir(ctx, "/usr/lib/intp/plugins", false, enabled, disabled);
+	scan_dir(ctx, "/usr/local/lib/intp/plugins", false, &choice);
+	scan_dir(ctx, "/usr/lib/intp/plugins", false, &choice);
 
 	if (!setuid) {
 		char xdg[PATH_MAX];
@@ -350,8 +370,22 @@ void intp_plugin_load_all(struct intp_ctx *ctx, const char *const *extra_dirs,
 			snprintf(xdg, sizeof(xdg),
 				 "%s/.local/share/intp/plugins", home);
 		if (xdg[0])
-			scan_dir(ctx, xdg, true, enabled, disabled);
+			scan_dir(ctx, xdg, true, &choice);
 	}
+
+	/* The operator named these: tell without -v that it had no effect. */
+	for (int i = 0; enabled && enabled[i]; i++)
+		if (!provider_loaded(ctx, enabled[i]))
+			fprintf(stderr,
+				"intp: --enable-plugin %s: no such plugin was "
+				"loaded (-v says which ones intp refused)\n",
+				enabled[i]);
+	for (int i = 0; disabled && disabled[i] && i < 64; i++)
+		if (!(choice.found >> name_index(disabled, disabled[i]) & 1))
+			fprintf(stderr,
+				"intp: --disable-plugin %s: no such plugin was "
+				"found (-v says which ones intp refused)\n",
+				disabled[i]);
 }
 
 void intp_plugin_merge_schema(struct intp_ctx *ctx)

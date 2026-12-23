@@ -163,7 +163,39 @@ static int resolve_target(struct intp_ctx *ctx, const struct intp_options *opts)
 	return 0;
 }
 
-/* --force-backend, for a core metric or for one of the portable provider. */
+/* The operator's choices, for a core metric or for one of the portable
+ * provider, which has its own chains. A name that does not exist changes
+ * nothing, so say it. */
+static void disable_metric(struct intp_ctx *ctx, const char *name)
+{
+	if (intp_core_disable_metric(ctx, name) &&
+	    intp_portable_disable_metric(name))
+		fprintf(stderr,
+			"intp: --disable-metric %s: no such metric (see "
+			"--list-backends)\n",
+			name);
+}
+
+static void disable_backend(struct intp_ctx *ctx, const char *name)
+{
+	bool known = intp_portable_disable_backend(name) == 0;
+
+	/* intp_core_select() reads those of the core metrics from opts. */
+	for (size_t m = 0; m < INTP_CORE_METRICS_COUNT; m++) {
+		const struct intp_core_selection *sel = &ctx->sel[m];
+
+		for (int i = 0; i < sel->n_candidates; i++)
+			known |=
+				intp_core_names_backend(name, sel->metric,
+							sel->candidates[i]->id);
+	}
+	if (!known)
+		fprintf(stderr,
+			"intp: --disable-backend %s: no such backend in this "
+			"build (see --list-backends)\n",
+			name);
+}
+
 static void force_backend(struct intp_ctx *ctx, const struct intp_core_force *f)
 {
 	int rc = intp_core_force_backend(ctx, f->metric, f->backend_id);
@@ -300,14 +332,11 @@ int intp_core_open_ex(const struct intp_options *opts,
 		return rc;
 	}
 
-	/* The portable provider has its own chains. */
 	for (const char *const *p = extras ? extras->disabled_metrics : NULL;
-	     p && *p; p++) {
-		intp_core_disable_metric(ctx, *p);
-		(void)intp_portable_disable_metric(*p);
-	}
+	     p && *p; p++)
+		disable_metric(ctx, *p);
 	for (const char *const *p = ctx->opts.disabled_backends; p && *p; p++)
-		(void)intp_portable_disable_backend(*p);
+		disable_backend(ctx, *p);
 
 	/* Selection or init binding nothing is not an open() failure:
 	 * the context stays introspectable (--print-schema explains why

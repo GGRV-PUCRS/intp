@@ -64,6 +64,45 @@ test('cli/disable-portable',
      depends: intp_exe,
 )
 
+# A name that no metric, backend or plugin has changes nothing, so intp says
+# it. The names of the portable metrics are known without them too.
+test('cli/unknown-names',
+     find_program('sh'),
+     args: ['-c', '''
+        told() {
+                @0@ --print-schema "$@" 2>&1 >/dev/null |
+                        sed -n 's/^intp: \(--[^:]* [^ ]*\): no such.*/\1/p'
+        }
+        [ "$(told --disable-metric cpuu --disable-metric cpu \
+                  --disable-metric steal)" = "--disable-metric cpuu" ] || exit 1
+        [ "$(told --disable-backend cpu:diskstats --disable-backend diskstats \
+                  --disable-backend steal:proc_stat)" = \
+          "--disable-backend cpu:diskstats" ] || exit 1
+        [ "$(told --enable-plugin nope)" = "--enable-plugin nope" ] || exit 1
+        [ "$(told --disable-plugin nope)" = "--disable-plugin nope" ] || exit 1
+        [ "$(told --force-backend system.interference.cpu:cgroup)" = \
+          "--force-backend system.interference.cpu:cgroup" ] || exit 1
+        # Not there, and not a directory.
+        for dir in /nonexistent @0@; do
+                @0@ --plugin-dir $dir --print-schema 2>&1 >/dev/null |
+                        grep -q "^intp: --plugin-dir $dir: " || exit 1
+        done
+        # A list without a name, and more names than intp takes.
+        @0@ --enable-plugin , --print-schema >/dev/null 2>&1
+        [ $? -eq 2 ] || exit 1
+        # --force-backend took 16, and called the next one a bad spec.
+        for arg in --disable-metric=cpu --force-backend=cpu:procfs_system; do
+                set --
+                while [ $# -lt 64 ]; do set -- "$@" $arg; done
+                @0@ "$@" --print-schema >/dev/null 2>&1 || exit 1
+                @0@ "$@" $arg --print-schema 2>&1 >/dev/null |
+                        grep -q '^intp: more than 64 names' || exit 1
+        done
+     '''.format(meson.project_build_root() / 'src/cli/intp')],
+     suite: 'integration',
+     depends: intp_exe,
+)
+
 # Plugin loader (ADR-0004): with the hello-world example built, loading it
 # via --plugin-dir publishes its metric (app.hello.tick, starting at 0,
 # proving init + private storage + the sample loop), and --disable-plugin
@@ -77,6 +116,11 @@ if get_option('with_examples')
                 OUT=$($BIN --plugin-dir "$DIR" -i 50ms -d 160ms -f jsonl 2>/dev/null)
                 echo "$OUT" | grep -q '"app.hello.tick":0' || exit 1
                 $BIN --plugin-dir "$DIR" --disable-plugin hello-world -i 20ms -d 1ms -f jsonl 2>/dev/null | grep -q "app.hello.tick" && exit 1
+                for list in --enable-plugin --disable-plugin; do
+                        ERR=$($BIN --plugin-dir "$DIR" $list hello-world,hello-world,nope --print-schema 2>&1 >/dev/null)
+                        echo "$ERR" | grep -q -e "$list nope: no such plugin" || exit 1
+                        echo "$ERR" | grep -q hello-world && exit 1
+                done
                 exit 0
              '''.format(meson.project_build_root() / 'src/cli/intp',
                         meson.project_build_root() / 'examples/plugin-hello-world')],

@@ -125,7 +125,9 @@ struct intp_options {
 	/** Optional list of explicitly disabled backends (by name). */
 	const char *const *disabled_backends;
 
-	/** Verbosity: 0 = silent, 1 = warnings, 2 = info, 3 = debug. */
+	/** Verbosity: 0 = only what fails, such as an entry in one of the
+	 *  lists above that has no effect; 1 = warnings, 2 = info, 3 = debug.
+	 *  All of it goes to standard error. */
 	int log_level;
 
 	/** Opt in to experimental features (ADR-0008). Experimental

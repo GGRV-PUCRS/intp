@@ -595,15 +595,12 @@ int intp_core_force_backend(struct intp_ctx *ctx, const char *metric,
 	return -ENOENT;
 }
 
-void intp_core_disable_metric(struct intp_ctx *ctx, const char *metric)
+int intp_core_disable_metric(struct intp_ctx *ctx, const char *metric)
 {
-	for (size_t m = 0; m < INTP_CORE_METRICS_COUNT; m++) {
-		struct intp_core_selection *sel = &ctx->sel[m];
+	int m = metric_index(metric);
 
-		if (strcmp(sel->metric, metric) == 0) {
-			sel->disabled = true;
-			sel->active = NULL;
-			return;
-		}
-	}
+	if (m < 0)
+		return -ENOENT;
+	ctx->sel[m].disabled = true;
+	return 0;
 }
