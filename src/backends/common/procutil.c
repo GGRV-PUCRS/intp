@@ -347,31 +347,47 @@ static int give_ids(struct id_list *l, pid_t **out)
 	return (int)l->n;
 }
 
-int procutil_read_all_cgroup_procs(const char *cgroup_path, pid_t **out)
+/* Newer kernels (seen on 7.0) list a task that has just ended as 0 until it
+ * is gone, for some microseconds, so a list with a 0 is read again. One that
+ * stays is a task of another PID namespace. */
+static int read_all_cgroup_ids(const char *cgroup_path, const char *file,
+			       pid_t **out)
 {
-	struct id_list l = {0};
+	for (int tries = 20;; tries--) {
+		struct id_list l = {0};
+		size_t i = 0;
 
-	add_cgroup_ids(&l, cgroup_path, "cgroup.procs", 0);
-	return give_ids(&l, out);
+		add_cgroup_ids(&l, cgroup_path, file, 0);
+		while (i < l.n && l.v[i] != 0)
+			i++;
+		if (i == l.n || tries == 0)
+			return give_ids(&l, out);
+		free(l.v);
+	}
 }
 
-int procutil_read_id_file(const char *path, pid_t *out, size_t max)
+int procutil_read_all_cgroup_procs(const char *cgroup_path, pid_t **out)
 {
-	if (!path || !out || max == 0)
-		return 0;
+	return read_all_cgroup_ids(cgroup_path, "cgroup.procs", out);
+}
 
+int procutil_read_all_cgroup_threads(const char *cgroup_path, pid_t **out)
+{
+	return read_all_cgroup_ids(cgroup_path, "cgroup.threads", out);
+}
+
+int procutil_read_all_ids(const char *path, pid_t **out)
+{
+	struct id_list l = {0};
 	FILE *f = fopen(path, "r");
 
-	if (!f)
-		return 0;
-
-	size_t n = 0;
-	int id;
-
-	while (n < max && fscanf(f, "%d", &id) == 1)
-		out[n++] = (pid_t)id;
-	fclose(f);
-	return (int)n;
+	if (f) {
+		add_ids(&l, f);
+		fclose(f);
+	} else {
+		l.partial = true;
+	}
+	return give_ids(&l, out);
 }
 
 static int cmp_pid(const void *a, const void *b)

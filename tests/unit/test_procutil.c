@@ -218,6 +218,37 @@ static void test_cgroup_procs_recursion(void)
 	INTP_EXPECT_EQ(rec, 1002);
 	free(all);
 
+	/* A 0 that stays is a task of another PID namespace, and the caller
+	 * has to see it. */
+	write_procs(dotlxc, "0\n");
+	rec = procutil_read_all_cgroup_procs(top, &all);
+	INTP_EXPECT_EQ(rec, 1002);
+
+	int zeros = 0;
+
+	for (int i = 0; i < rec; i++)
+		zeros += all[i] == 0;
+	INTP_EXPECT_EQ(zeros, 1);
+	free(all);
+
+	/* cgroup v1 has the threads in "tasks". */
+	char rmpath[1024];
+
+	snprintf(rmpath, sizeof(rmpath), "%s/tasks", leaf);
+	FILE *f = fopen(rmpath, "w");
+
+	if (f) {
+		fputs(many, f);
+		fclose(f);
+	}
+	INTP_EXPECT_EQ(procutil_read_all_cgroup_threads(top, &all), 1000);
+	free(all);
+	INTP_EXPECT_EQ(procutil_read_all_ids(rmpath, &all), 1000);
+	INTP_EXPECT_EQ((int)all[999], 2999);
+	free(all);
+	unlink(rmpath);
+	INTP_EXPECT_EQ(procutil_read_all_ids(rmpath, &all), -1);
+
 	/* A subtree that cannot be read is not left out without a word: here
 	 * its path is too long. */
 	char deep[700];
@@ -238,8 +269,6 @@ static void test_cgroup_procs_recursion(void)
 		rmdir(deep);
 		deep[at[i]] = '\0';
 	}
-
-	char rmpath[160];
 
 	snprintf(rmpath, sizeof(rmpath), "%s/cgroup.procs", sub);
 	unlink(rmpath);
@@ -338,11 +367,10 @@ static void test_ids_missing(void)
 		fclose(f);
 	}
 
-	pid_t have[8], miss[8];
-	int n_have = procutil_read_id_file(path, have, 8);
+	pid_t *have, miss[8];
 
-	INTP_EXPECT_EQ(n_have, 3);
-	INTP_EXPECT_EQ(procutil_read_id_file("/nonexistent/tasks", have, 8), 0);
+	INTP_EXPECT_EQ(procutil_read_all_ids(path, &have), 3);
+	free(have);
 	unlink(path);
 
 	pid_t held[] = {3007, 3001, 3005};

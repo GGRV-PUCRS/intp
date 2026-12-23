@@ -96,7 +96,9 @@ static int resctrl_read_(struct intp_core_sample *out, double interval_sec)
 
 	/* Re-sync the shared mon_group with the cgroup's live members
 	 * (cadence-gated; no-op for pid/system targets). */
-	resctrl_target_group_rescan(intp_core_target_get()->cgroup_path);
+	if (resctrl_target_group_rescan(intp_core_target_get()->cgroup_path) !=
+	    0)
+		return -1;
 
 	long b = resctrl_read_llc_occupancy(st.group);
 
