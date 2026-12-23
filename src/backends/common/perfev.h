@@ -32,6 +32,12 @@ struct perfev_count {
 	uint64_t running;
 };
 
+/* When something was, in seconds. A time daemon makes CLOCK_MONOTONIC faster
+ * or slower for a while to correct it, but not the raw clock. */
+struct perfev_time {
+	double mono, raw;
+};
+
 /* Counters that are read together and added up: one per thread, per CPU or
  * per memory channel. A free place has the fd -1. */
 struct perfev_set {
@@ -40,7 +46,8 @@ struct perfev_set {
 		int clock_fd; /* measures `enabled` for it, or -1 */
 		pid_t tid;    /* the thread that it was opened for, or 0 */
 		struct perfev_count base, now;
-		double base_at, now_at; /* when (s) each had been read */
+		/* When intp began to read each, and when it had read it. */
+		struct perfev_time base_from, now_from, base_at, now_at;
 		double stood; /* for how long, at least, `enabled` stood still
 				 since the baseline */
 	} *v;
@@ -72,9 +79,18 @@ int perfev_set_start(struct perfev_set *s);
 /* The events since the baseline, which stays the same. Those of the time in
  * which a counter was not on the PMU are estimated from the rest of its time,
  * or from the other counters when it had none or the kernel did not measure
- * it. Returns 0, or -1 when a counter cannot be read or when none of them
- * counted what there was. */
-int perfev_set_read(struct perfev_set *s, double *events);
+ * it. interval is the time (s) that the caller divides them by: when intp
+ * loses its CPU between two of the counters, they are not of the same time, so
+ * each one goes by that between its own readings. With 0 the events are those
+ * that were counted. Returns 0, or -1 when a counter cannot be read or when
+ * none of them counted what there was. */
+int perfev_set_read(struct perfev_set *s, double interval, double *events);
+
+/* The same two for loads and misses that were opened together. Those of a
+ * thread, or of a CPU, are of the same time. */
+int perfev_pair_start(struct perfev_set *loads, struct perfev_set *misses);
+int perfev_pair_read(struct perfev_set *loads, struct perfev_set *misses,
+		     double *n_loads, double *n_misses);
 
 /* Make the last reading the baseline. */
 void perfev_set_advance(struct perfev_set *s);

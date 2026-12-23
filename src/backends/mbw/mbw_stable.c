@@ -208,7 +208,7 @@ static int pu_read(struct intp_core_sample *out, double interval_sec)
 	if (!pu.valid || interval_sec <= 0)
 		return -1;
 
-	int rc = perfev_set_read(&pu.set, &count);
+	int rc = perfev_set_read(&pu.set, interval_sec, &count);
 
 	if (perfev_set_outdated(&pu.set))
 		return INTP_CORE_REOPEN;

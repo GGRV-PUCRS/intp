@@ -1207,7 +1207,7 @@ static int mb_read(struct intp_core_sample *out, double iv)
 	if (!mb.valid || iv <= 0.0)
 		return -1;
 
-	int rc = perfev_set_read(&mb.misses, &misses);
+	int rc = perfev_set_read(&mb.misses, iv, &misses);
 
 	if (perfev_set_outdated(&mb.misses))
 		return INTP_CORE_REOPEN;

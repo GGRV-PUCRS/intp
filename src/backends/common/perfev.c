@@ -172,6 +172,21 @@ static double seconds(clockid_t clock)
 	return (double)t.tv_sec + (double)t.tv_nsec / 1e9;
 }
 
+static struct perfev_time time_now(void)
+{
+	return (struct perfev_time){.mono = seconds(CLOCK_MONOTONIC),
+				    .raw = seconds(CLOCK_MONOTONIC_RAW)};
+}
+
+/* How long it was, at least, by the clock of the counters: that is the raw one
+ * or, where the TSC is not stable, CLOCK_MONOTONIC. */
+static double passed(struct perfev_time from, struct perfev_time to)
+{
+	double mono = to.mono - from.mono, raw = to.raw - from.raw;
+
+	return mono < raw ? mono : raw;
+}
+
 static double since(uint64_t now, uint64_t base)
 {
 	return now > base ? (double)(now - base) : 0.0;
@@ -205,38 +220,67 @@ static struct perfev_cpu cgroup_cpu(const struct perfev_set *s)
 	return cpu;
 }
 
-static int read_counters(struct perfev_set *s)
+/* t: the time, which goes on. */
+static bool read_counter(struct perfev_counter *c, struct perfev_time *t)
 {
+	struct perfev_count clock = {0};
+
+	if (c->fd < 0)
+		return true;
+	c->now_from = *t;
+	if (!read_count(c->fd, &c->now) ||
+	    (c->clock_fd >= 0 && !read_count(c->clock_fd, &clock)))
+		return false;
+	if (clock.enabled > c->now.enabled)
+		c->now.enabled = clock.enabled;
+	c->now_at = *t = time_now();
+	c->stood = passed(c->base_at, c->now_from) -
+		   since(c->now.enabled, c->base.enabled) / 1e9;
+	return true;
+}
+
+/* with: the other set of a pair, or NULL. The two counters of a thread or a
+ * CPU are read one right after the other. */
+static int read_counters(struct perfev_set *s, struct perfev_set *with)
+{
+	struct perfev_time t = time_now();
+	bool all = true;
+
 	for (int i = 0; i < s->n; i++) {
-		struct perfev_counter *c = &s->v[i];
-		struct perfev_count clock = {0};
-
-		if (c->fd < 0)
-			continue;
-
-		double at = seconds(CLOCK_MONOTONIC);
-
-		if (!read_count(c->fd, &c->now) ||
-		    (c->clock_fd >= 0 && !read_count(c->clock_fd, &clock)))
-			return -1;
-		if (clock.enabled > c->now.enabled)
-			c->now.enabled = clock.enabled;
-		c->now_at = seconds(CLOCK_MONOTONIC);
-		c->stood = at - c->base_at -
-			   since(c->now.enabled, c->base.enabled) / 1e9;
+		all &= read_counter(&s->v[i], &t);
+		if (with)
+			all &= read_counter(&with->v[i], &t);
 	}
+	if (!all)
+		return -1;
 	if (s->cgroup)
 		s->cpu_now = cgroup_cpu(s);
+	if (with && with->cgroup)
+		with->cpu_now = cgroup_cpu(with);
 	return 0;
+}
+
+static void start(struct perfev_set *s)
+{
+	if (s->cpu_now.used >= 0.0)
+		s->cpu_now.missed = 0.0;
+	perfev_set_advance(s);
 }
 
 int perfev_set_start(struct perfev_set *s)
 {
-	if (read_counters(s) != 0)
+	if (read_counters(s, NULL) != 0)
 		return -1;
-	if (s->cpu_now.used >= 0.0)
-		s->cpu_now.missed = 0.0;
-	perfev_set_advance(s);
+	start(s);
+	return 0;
+}
+
+int perfev_pair_start(struct perfev_set *loads, struct perfev_set *misses)
+{
+	if (read_counters(loads, misses) != 0)
+		return -1;
+	start(loads);
+	start(misses);
 	return 0;
 }
 
@@ -244,24 +288,26 @@ void perfev_set_advance(struct perfev_set *s)
 {
 	for (int i = 0; i < s->n; i++) {
 		s->v[i].base = s->v[i].now;
+		s->v[i].base_from = s->v[i].now_from;
 		s->v[i].base_at = s->v[i].now_at;
 		s->v[i].stood = 0.0;
 	}
 	s->cpu_base = s->cpu_now;
 }
 
-int perfev_set_read(struct perfev_set *s, double *events)
+static int add_up(const struct perfev_set *s, double interval, double *events)
 {
 	double sum = 0.0, untimed = 0.0;
 	double enabled = 0.0, running = 0.0, counted = 0.0;
 
-	if (read_counters(s) != 0)
-		return -1;
 	for (int i = 0; i < s->n; i++) {
 		const struct perfev_counter *c = &s->v[i];
-		double n = since(c->now.value, c->base.value);
-		double on = since(c->now.enabled, c->base.enabled);
-		double ran = since(c->now.running, c->base.running);
+		double took = c->now_from.raw - c->base_from.raw;
+		double scale =
+			interval > 0.0 && took > 0.0 ? interval / took : 1.0;
+		double n = scale * since(c->now.value, c->base.value);
+		double on = scale * since(c->now.enabled, c->base.enabled);
+		double ran = scale * since(c->now.running, c->base.running);
 
 		/* Since Linux 6.12, the counter of a cgroup on a CPU that is
 		 * busy with it counts at once, but its times stand still until
@@ -283,6 +329,19 @@ int perfev_set_read(struct perfev_set *s, double *events)
 		sum *= enabled / counted;
 	*events = sum + untimed * (running < enabled ? enabled / running : 1.0);
 	return 0;
+}
+
+int perfev_set_read(struct perfev_set *s, double interval, double *events)
+{
+	return read_counters(s, NULL) != 0 ? -1 : add_up(s, interval, events);
+}
+
+int perfev_pair_read(struct perfev_set *loads, struct perfev_set *misses,
+		     double *n_loads, double *n_misses)
+{
+	if (read_counters(loads, misses) != 0 || add_up(loads, 0, n_loads) != 0)
+		return -1;
+	return add_up(misses, 0, n_misses);
 }
 
 /* The CPUs that are online, as the kernel lists them, or NULL. The caller
@@ -340,7 +399,7 @@ static bool cpus_changed(const struct perfev_set *s)
 		const struct perfev_counter *c = &s->v[i];
 
 		if (c->fd >= 0 &&
-		    c->stood > 0.002 + 0.002 * (c->now_at - c->base_at))
+		    c->stood > 0.002 + 0.002 * passed(c->base_at, c->now_at))
 			return true;
 	}
 	return false;

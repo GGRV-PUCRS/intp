@@ -63,8 +63,7 @@ static void free_state(void)
  * perfev_open_cpus() opened with the result `family`. */
 static int start(const char *backend_id, int family)
 {
-	if (family < 0 || perfev_set_start(&st.loads) != 0 ||
-	    perfev_set_start(&st.misses) != 0) {
+	if (family < 0 || perfev_pair_start(&st.loads, &st.misses) != 0) {
 		free_state();
 		return -1;
 	}
@@ -125,10 +124,8 @@ static int generic_read(struct intp_core_sample *out, double interval_sec)
 		return -1;
 
 	double loads, misses, v;
-	int rc = perfev_set_read(&st.loads, &loads);
+	int rc = perfev_pair_read(&st.loads, &st.misses, &loads, &misses);
 
-	if (perfev_set_read(&st.misses, &misses) != 0)
-		rc = -1;
 	if (perfev_set_outdated(&st.misses))
 		return INTP_CORE_REOPEN;
 	if (rc != 0)

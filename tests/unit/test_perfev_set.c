@@ -32,7 +32,7 @@
 
 #define N 3
 
-static int wr[N]; /* the writing ends of the pipes */
+static int wr[N + 1]; /* the writing ends of the pipes */
 
 static void count(int i, uint64_t value, uint64_t enabled, uint64_t running)
 {
@@ -46,7 +46,7 @@ static double events(struct perfev_set *s)
 {
 	double v;
 
-	if (perfev_set_read(s, &v) != 0)
+	if (perfev_set_read(s, 0, &v) != 0)
 		return -1;
 	perfev_set_advance(s);
 	return v;
@@ -499,6 +499,80 @@ static void test_threads_ended(void)
 	put_cpu_time(-1);
 }
 
+/* The loads and the misses of each CPU are read one right after the other. */
+static void test_pair(void)
+{
+	struct perfev_set loads, misses;
+	double l = 0, m = 0;
+
+	INTP_EXPECT_EQ(perfev_set_alloc(&loads, 2), 0);
+	INTP_EXPECT_EQ(perfev_set_alloc(&misses, 2), 0);
+	for (int i = 0; i < 4; i++) {
+		int p[2];
+
+		INTP_EXPECT_EQ(pipe2(p, O_NONBLOCK | O_CLOEXEC), 0);
+		(i % 2 ? &misses : &loads)->v[i / 2].fd = p[0];
+		wr[i] = p[1];
+		count(i, 0, 0, 0);
+	}
+	INTP_EXPECT_EQ(perfev_pair_start(&loads, &misses), 0);
+	count(0, 100, 10, 10);
+	count(1, 40, 10, 10);
+	count(2, 100, 10, 5);
+	count(3, 10, 10, 10);
+	INTP_EXPECT_EQ(perfev_pair_read(&loads, &misses, &l, &m), 0);
+	INTP_EXPECT(fabs(l - 300) < 1e-6);
+	INTP_EXPECT(fabs(m - 50) < 1e-6);
+	INTP_EXPECT(loads.v[0].now_at.raw <= misses.v[0].now_from.raw);
+	INTP_EXPECT(misses.v[0].now_at.raw <= loads.v[1].now_from.raw);
+	INTP_EXPECT(loads.v[1].now_at.raw <= misses.v[1].now_from.raw);
+	count(0, 200, 20, 20);
+	count(1, 80, 20, 20);
+	count(2, 200, 20, 10); /* and nothing from the last one */
+	INTP_EXPECT_EQ(perfev_pair_read(&loads, &misses, &l, &m), -1);
+	for (int i = 0; i < 4; i++)
+		close(wr[i]);
+	perfev_set_free(&loads);
+	perfev_set_free(&misses);
+}
+
+/* intp lost its CPU for a second before it read the second counter for the
+ * baseline: its events are those of a shorter time. */
+static void test_interval(void)
+{
+	struct perfev_set s;
+	double v = 0;
+
+	INTP_EXPECT_EQ(perfev_set_alloc(&s, 2), 0);
+	for (int i = 0; i < 2; i++) {
+		int p[2];
+
+		INTP_EXPECT_EQ(pipe2(p, O_NONBLOCK | O_CLOEXEC), 0);
+		s.v[i].fd = p[0];
+		wr[i] = p[1];
+		count(i, 0, 0, 0);
+	}
+	INTP_EXPECT_EQ(perfev_set_start(&s), 0);
+	s.v[0].base_from.raw -= 3000;
+	s.v[1].base_from.raw -= 2000;
+	count(0, 600, 10, 10);
+	count(1, 400, 10, 10);
+	INTP_EXPECT_EQ(perfev_set_read(&s, 3000, &v), 0);
+	INTP_EXPECT(fabs(v - 1200) < 12);
+	count(0, 600, 10, 10);
+	count(1, 400, 10, 10);
+	INTP_EXPECT_EQ(perfev_set_read(&s, 0, &v), 0);
+	INTP_EXPECT(fabs(v - 1000) < 1e-6);
+	/* The first one had no turn: as many events as the second one. */
+	count(0, 0, 3000, 0);
+	count(1, 400, 2000, 2000);
+	INTP_EXPECT_EQ(perfev_set_read(&s, 3000, &v), 0);
+	INTP_EXPECT(fabs(v - 1200) < 12);
+	close(wr[0]);
+	close(wr[1]);
+	perfev_set_free(&s);
+}
+
 /* For how long the time of a counter stood still, at least. */
 static void test_stood(void)
 {
@@ -514,12 +588,27 @@ static void test_stood(void)
 	(void)events(&s);
 	nanosleep(&(struct timespec){.tv_nsec = 30000000}, NULL);
 	count(0, 0, hour, hour);
-	INTP_EXPECT_EQ(perfev_set_read(&s, &(double){0}), 0);
-	INTP_EXPECT(s.v[0].stood >= 0.03 && s.v[0].stood < 3600);
+	INTP_EXPECT_EQ(perfev_set_read(&s, 0, &(double){0}), 0);
+	/* Less by the raw clock while the other one is made faster. */
+	INTP_EXPECT(s.v[0].stood >= 0.025 && s.v[0].stood < 3600);
 	perfev_set_advance(&s);
 	count(0, 0, 2 * hour, 2 * hour);
-	INTP_EXPECT_EQ(perfev_set_read(&s, &(double){0}), 0);
+	INTP_EXPECT_EQ(perfev_set_read(&s, 0, &(double){0}), 0);
 	INTP_EXPECT(s.v[0].stood <= 0);
+	perfev_set_advance(&s);
+
+	/* One of the clocks was an hour faster, and the counter goes by the
+	 * other. */
+	for (int i = 0; i < 2; i++) {
+		struct perfev_time *at = &s.v[0].base_at;
+		double *faster = i ? &at->raw : &at->mono;
+
+		*faster -= 3600;
+		count(0, 0, 2 * hour, 2 * hour);
+		INTP_EXPECT_EQ(perfev_set_read(&s, 0, &(double){0}), 0);
+		INTP_EXPECT(s.v[0].stood < 3600);
+		*faster += 3600;
+	}
 	close(wr[0]);
 	perfev_set_free(&s);
 }
@@ -612,7 +701,7 @@ static void test_cpus_changed(void)
 		/* It was offline for a part of an interval of 10 s. The time
 		 * of a cgroup also stands still where the cgroup does not
 		 * run. */
-		s.v[1].now_at = 10;
+		s.v[1].now_at = (struct perfev_time){10, 10};
 		s.v[1].stood = 0.01;
 		INTP_EXPECT(!perfev_set_outdated(&s));
 		s.v[1].stood = 0.05;
@@ -670,6 +759,8 @@ int main(void)
 		return INTP_TEST_END();
 	}
 	test_read();
+	test_pair();
+	test_interval();
 	test_open_threads();
 	test_open_clocks();
 	test_open_again();
