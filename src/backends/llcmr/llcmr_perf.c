@@ -17,8 +17,8 @@
  *			opened one per PID, which counts the main thread
  *			only); otherwise system-wide, one pair per online
  *			CPU (the origin opened CPU 0 only).
- *   perf_raw		raw vendor codes (Skylake/EPYC fallback table),
- *			with the same per-thread or per-CPU slots.
+ *   perf_raw		raw codes of Intel, with the same per-thread or
+ *			per-CPU slots.
  *
  * The first two serve the eBPF engine too: v3.3's BPF programs took one
  * interrupt per 1000 events and the kernel limits those (ADR-0021).
@@ -41,7 +41,8 @@ typedef struct {
 	struct perfev_set loads;
 	struct perfev_set misses;
 	int valid;
-	int arch_fallback; /* PERFEV_LLC_ARCH on any counter (guest vPMU) */
+	int arch_fallback; /* not events of the last level: see generic_read()
+			    */
 	const char *backend_id;
 } llcmr_state_t;
 
@@ -67,7 +68,10 @@ static int start(const char *backend_id, int family)
 		free_state();
 		return -1;
 	}
-	st.arch_fallback = family == PERFEV_LLC_ARCH;
+	/* On AMD the last-level events of Linux, where it has them, count the
+	 * L2 as the generic ones do. */
+	st.arch_fallback = family == PERFEV_LLC_ARCH ||
+			   detect_cached()->vendor == VENDOR_AMD;
 	st.backend_id = backend_id;
 	set_valid();
 	return 0;
@@ -146,9 +150,10 @@ static int generic_read(struct intp_core_sample *out, double interval_sec)
 	out->value = v;
 	out->status = INTP_CORE_OK;
 	out->backend_id = st.backend_id;
-	/* Guest vPMU fallback: architectural cache-references/misses, a
-	 * different event family from the host LL-read events. Directional
-	 * only; never compare it with a host llcmr value (ADR-0010). */
+	/* The generic cache-references/misses, a different event family from
+	 * the LL-read events: a guest vPMU has no others, and on AMD and ARM
+	 * they are of a lower cache level. Directional only; never compare it
+	 * with a host llcmr value (ADR-0010). */
 	if (st.arch_fallback) {
 		out->status = INTP_CORE_DEGRADED;
 		if (!out->note)
@@ -158,7 +163,7 @@ static int generic_read(struct intp_core_sample *out, double interval_sec)
 }
 
 /* Mark the state valid and publish its event family (for --print-schema
- * and the llcocc proxy, ADR-0019): "arch_cache_refs" under a guest vPMU,
+ * and the llcocc proxy, ADR-0019): "arch_cache_refs" for the generic events,
  * "vendor_raw" for the perf_raw codes, "ll_read" otherwise. */
 static void set_valid(void)
 {
@@ -176,48 +181,34 @@ static void hwcache_cleanup(void)
 	free_state();
 }
 
-/* ---- backend 2: raw event codes (vendor table) ------------------------- */
+/* ---- backend 2: raw event codes ---------------------------------------- */
 
-typedef struct {
-	cpu_vendor_t vendor;
-	uint64_t loads_config;
-	uint64_t misses_config;
-} raw_codes_t;
-
-/* Conservative defaults known to work on common CPUs; users can override
- * via --force-backend if their SoC needs different codes. */
-static const raw_codes_t raw_table[] = {
-	/* Intel: LONGEST_LAT_CACHE.REFERENCE 0x4F2E,
-	 * LONGEST_LAT_CACHE.MISS 0x412E */
-	{VENDOR_INTEL, 0x4F2E, 0x412E},
-	/* AMD Zen: L3_LOOKUP_STATE = 0x04, L3_MISS = 0x06 (PMCx0F4 family) */
-	{VENDOR_AMD, 0x04, 0x06},
-	/* ARMv8 LL_CACHE 0x32, LL_CACHE_MISS_RD 0x37 */
-	{VENDOR_ARM, 0x32, 0x37},
-};
+/* LONGEST_LAT_CACHE.REFERENCE and .MISS are the same on all CPUs of Intel. The
+ * origin has codes for the others, too. Those for AMD are of the PMU of the
+ * L3, and something else in that of a core. On ARM perf_hwcache has the same
+ * events, but only where the CPU has them: with a raw code Linux opens them on
+ * all, and they stay at 0. */
+#define RAW_LOADS  0x4F2E
+#define RAW_MISSES 0x412E
 
 static int raw_probe(void)
 {
 	const system_capabilities_t *c = detect_cached();
 
-	if (!c->perf_usable)
+	if (c->vendor != VENDOR_INTEL || !c->perf_usable)
 		return -1;
 	if (c->env == ENV_VM && !c->pmu_passthrough)
 		return -1;
 	return 0;
 }
 
-static const raw_codes_t *raw_codes;
-
 static int raw_open(pid_t pid, int cpu, int *fd_loads, int *fd_misses)
 {
 	*fd_misses = -1;
-	*fd_loads =
-		perfev_open(PERF_TYPE_RAW, raw_codes->loads_config, pid, cpu);
+	*fd_loads = perfev_open(PERF_TYPE_RAW, RAW_LOADS, pid, cpu);
 	if (*fd_loads < 0)
 		return -1;
-	*fd_misses =
-		perfev_open(PERF_TYPE_RAW, raw_codes->misses_config, pid, cpu);
+	*fd_misses = perfev_open(PERF_TYPE_RAW, RAW_MISSES, pid, cpu);
 	if (*fd_misses < 0) {
 		int saved = errno;
 
@@ -231,16 +222,6 @@ static int raw_open(pid_t pid, int cpu, int *fd_loads, int *fd_misses)
 
 static int raw_init(void)
 {
-	const system_capabilities_t *c = detect_cached();
-
-	raw_codes = NULL;
-	for (size_t i = 0; i < sizeof(raw_table) / sizeof(raw_table[0]); i++)
-		if (raw_table[i].vendor == c->vendor)
-			raw_codes = &raw_table[i];
-	if (!raw_codes) {
-		errno = EOPNOTSUPP;
-		return -1;
-	}
 	return start_target("perf_raw", raw_open);
 }
 
@@ -339,7 +320,8 @@ static const struct intp_core_backend b_raw = {
 	.id = "perf_raw",
 	.description = "perf_event_open vendor raw codes (fallback)",
 	.model = "miss_per_reference",
-	.requires = "requires PMU-backed perf (in a VM, PMU passthrough)",
+	.requires = "requires PMU-backed perf (in a VM, PMU passthrough) of "
+		    "Intel",
 	.priority = INTP_PRIORITY_LOWEST,
 	.probe = raw_probe,
 	.init = raw_init,

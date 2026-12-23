@@ -332,6 +332,20 @@ test('backends/perfev-set',
      suite: 'unit',
 )
 
+# The cache events of Intel, AMD and ARM, with a syscall() of the test.
+test_unit_cpu_vendor = executable(
+        'test-unit-cpu-vendor',
+        'test_cpu_vendor.c',
+        include_directories: [test_common_inc],
+        dependencies: intp_internal_dep,
+        install: false,
+)
+
+test('backends/cpu-vendor',
+     test_unit_cpu_vendor,
+     suite: 'unit',
+)
+
 test_unit_plugin_abi = executable(
         'test-unit-plugin-abi',
         'test_plugin_abi.c',

@@ -402,9 +402,10 @@ int perfev_open_llc_cache(pid_t pid, int cpu, int *fd_loads, int *fd_misses)
 	 * (LLC-loads/LLC-load-misses) are <not supported> under a KVM vPMU even
 	 * with pmu=on, whereas the ARCHITECTURAL
 	 * PERF_COUNT_HW_CACHE_REFERENCES/_MISSES ARE virtualized and count --
-	 * and they match the W4 ground-truth's cache-references/misses. On
-	 * bare/host the LL events succeed, so this fallback engages only in the
-	 * vm-guest (directional llcmr, same event family as the GT). */
+	 * and they match the W4 ground-truth's cache-references/misses. On an
+	 * Intel host the LL events succeed, so there this fallback engages only
+	 * in the vm-guest (directional llcmr, same event family as the GT). On
+	 * AMD and ARM hosts it counts a lower cache level. */
 	*fd_loads =
 		perfev_open(PERF_TYPE_HARDWARE,
 			    (uint64_t)PERF_COUNT_HW_CACHE_REFERENCES, pid, cpu);

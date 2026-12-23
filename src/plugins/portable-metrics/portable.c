@@ -1124,9 +1124,15 @@ static void mb_cleanup(void)
 	memset(&mb, 0, sizeof(mb));
 }
 
-/* Take the baseline of the counters that were opened with the result rc. */
+/* Take the baseline of the counters that were opened with the result rc. The
+ * generic misses are those of the last-level cache on Intel, but of the L1 on
+ * ARM. */
 static int mb_start(const char *bid, int rc)
 {
+	if (rc == PERFEV_LLC_ARCH && detect_cached()->vendor != VENDOR_INTEL) {
+		errno = EOPNOTSUPP;
+		rc = -1;
+	}
 	if (rc < 0 || perfev_set_start(&mb.misses) != 0) {
 		mb_cleanup();
 		return -1;
@@ -1144,7 +1150,8 @@ static int mb_perf_ok(int need_sys)
 {
 	const system_capabilities_t *c = detect_cached();
 
-	if (!c->perf_usable)
+	/* All that a core of AMD counts is the misses of the L2. */
+	if (!c->perf_usable || c->vendor == VENDOR_AMD)
 		return -1;
 	if (c->perf_paranoid > (need_sys ? 0 : 1) && !perfev_privileged())
 		return -1;
