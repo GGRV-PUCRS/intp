@@ -695,31 +695,14 @@ int procutil_read_stat_total(unsigned long *total_jiffies,
 	}
 	fclose(f);
 
-	/* "cpu  user nice sys idle iowait irq softirq steal guest gnice" */
-	unsigned long u, ni, sy, id, io, ir, sf, st, gu, gn;
-	int matched =
-		sscanf(line, "cpu  %lu %lu %lu %lu %lu %lu %lu %lu %lu %lu", &u,
-		       &ni, &sy, &id, &io, &ir, &sf, &st, &gu, &gn);
+	/* "cpu  user nice sys idle iowait irq softirq steal guest gnice". The
+	 * time of the guests is in user and nice too. */
+	unsigned long u, ni, sy, id, io = 0, ir = 0, sf = 0, st = 0;
 
-	if (matched < 4)
+	if (sscanf(line, "cpu  %lu %lu %lu %lu %lu %lu %lu %lu", &u, &ni, &sy,
+		   &id, &io, &ir, &sf, &st) < 4)
 		return -1;
-	if (matched < 10) {
-		if (matched < 5)
-			io = 0;
-		if (matched < 6)
-			ir = 0;
-		if (matched < 7)
-			sf = 0;
-		if (matched < 8)
-			st = 0;
-		if (matched < 9)
-			gu = 0;
-		gn = 0;
-	}
-
-	unsigned long total = u + ni + sy + id + io + ir + sf + st + gu + gn;
-
-	*total_jiffies = total;
+	*total_jiffies = u + ni + sy + id + io + ir + sf + st;
 	if (idle_jiffies)
 		*idle_jiffies = id + io;
 	return 0;

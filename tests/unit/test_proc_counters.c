@@ -58,6 +58,10 @@ static void test_cpu_system(void)
 	EXPECT_SAMPLE(b, 1, REBASED);
 	put_stat(40, 20);
 	EXPECT_SAMPLE(b, 1, 75);
+
+	/* The time of guests is in user and nice too. */
+	put("/proc/stat", "cpu  70 30 0 60 0 0 0 0 30 30\n");
+	EXPECT_SAMPLE(b, 1, 60);
 	b->cleanup();
 }
 
@@ -164,6 +168,11 @@ static void test_nets_softirq(void)
 	EXPECT_SAMPLE(b, 1, REBASED);
 	put_softirqs(14, 230, 1160);
 	put_softirq_time(140, 149960);
+	EXPECT_SAMPLE(b, 1, 0.1 * cpus);
+
+	/* Half of the time is that of a guest. */
+	put_softirqs(24, 230, 1160);
+	put("/proc/stat", "cpu  5000 0 0 154950 0 0 150 0 5000 0\n");
 	EXPECT_SAMPLE(b, 1, 0.1 * cpus);
 	b->cleanup();
 }
@@ -731,6 +740,10 @@ static void test_steal(void)
 	put_steal(50, 1350);
 	INTP_EXPECT(isnan(read_portable(i)));
 	put_steal(70, 1430);
+	INTP_EXPECT(fabs(read_portable(i) - 20) < 0.001);
+
+	/* The time of guests is in user too. */
+	put("/proc/stat", "cpu  40 0 0 1470 0 0 0 90 40 0\n");
 	INTP_EXPECT(fabs(read_portable(i) - 20) < 0.001);
 	intp_portable_cleanup();
 }

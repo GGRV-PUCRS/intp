@@ -164,14 +164,14 @@ static int proc_stat_steal(unsigned long long *steal, unsigned long long *total)
 	int rc = -1;
 
 	if (fgets(line, sizeof(line), f) && strncmp(line, "cpu ", 4) == 0) {
-		unsigned long long v[10] = {0};
+		/* The two after these, the time of guests, are in user and
+		 * nice too. */
+		unsigned long long v[8];
 		int n = sscanf(line + 4,
-			       "%llu %llu %llu %llu %llu %llu %llu %llu %llu "
-			       "%llu",
-			       &v[0], &v[1], &v[2], &v[3], &v[4], &v[5], &v[6],
-			       &v[7], &v[8], &v[9]);
+			       "%llu %llu %llu %llu %llu %llu %llu %llu", &v[0],
+			       &v[1], &v[2], &v[3], &v[4], &v[5], &v[6], &v[7]);
 
-		if (n >= 8) {
+		if (n == 8) {
 			unsigned long long t = 0;
 
 			for (int i = 0; i < n; i++)

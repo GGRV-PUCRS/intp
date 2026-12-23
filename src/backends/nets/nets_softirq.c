@@ -66,20 +66,14 @@ static int read_softirq_jiffies(unsigned long *out, unsigned long *total)
 	}
 	fclose(f);
 
-	unsigned long u, ni, sy, id, io, ir, sf2, st, gu, gn;
-	int n = sscanf(line, "cpu  %lu %lu %lu %lu %lu %lu %lu %lu %lu %lu", &u,
-		       &ni, &sy, &id, &io, &ir, &sf2, &st, &gu, &gn);
+	unsigned long u, ni, sy, id, io, ir, sf2, st = 0;
 
-	if (n < 7)
+	if (sscanf(line, "cpu  %lu %lu %lu %lu %lu %lu %lu %lu", &u, &ni, &sy,
+		   &id, &io, &ir, &sf2, &st) < 7)
 		return -1;
-	if (n < 8)
-		st = 0;
-	if (n < 9)
-		gu = 0;
-	if (n < 10)
-		gn = 0;
 	*out = sf2;
-	*total = u + ni + sy + id + io + ir + sf2 + st + gu + gn;
+	/* The time of guests is in user and nice too. */
+	*total = u + ni + sy + id + io + ir + sf2 + st;
 	return 0;
 }
 

@@ -101,8 +101,8 @@ int procutil_is_hidden(pid_t id);
 int procutil_read_proc_stat(pid_t pid, unsigned long *utime,
 			    unsigned long *stime);
 
-/* Read aggregate /proc/stat first line. total includes user+nice+sys+
- * idle+iowait+irq+softirq+steal+guest+guest_nice. */
+/* Read aggregate /proc/stat first line. total is user+nice+sys+idle+iowait+
+ * irq+softirq+steal: the kernel counts the time of guests in user and nice. */
 int procutil_read_stat_total(unsigned long *total_jiffies,
 			     unsigned long *idle_jiffies);
 
