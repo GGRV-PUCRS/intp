@@ -105,8 +105,10 @@ test('cli/unknown-names',
 
 # Plugin loader (ADR-0004): with the hello-world example built, loading it
 # via --plugin-dir publishes its metric (app.hello.tick, starting at 0,
-# proving init + private storage + the sample loop), and --disable-plugin
-# suppresses it. Gated on with_examples (the .so must exist).
+# proving init + private storage + the sample loop) and lists it in
+# --print-schema, and --disable-plugin suppresses it. --enable-plugin leaves
+# out what is installed on this machine. Gated on with_examples (the .so must
+# exist).
 if get_option('with_examples')
         test('cli/plugin-loads-and-publishes',
              find_program('sh'),
@@ -116,6 +118,16 @@ if get_option('with_examples')
                 OUT=$($BIN --plugin-dir "$DIR" -i 50ms -d 160ms -f jsonl 2>/dev/null)
                 echo "$OUT" | grep -q '"app.hello.tick":0' || exit 1
                 $BIN --plugin-dir "$DIR" --disable-plugin hello-world -i 20ms -d 1ms -f jsonl 2>/dev/null | grep -q "app.hello.tick" && exit 1
+                schema() {
+                        n=$1
+                        shift
+                        $BIN --plugin-dir "$DIR" --print-schema "$@" | python3 -c "
+import json, sys
+m = json.load(sys.stdin)['metrics']
+sys.exit(len(m) != $n or m['app.hello.tick']['plugin'] != 'hello-world')"
+                }
+                schema 8 || exit 1
+                schema 16 --experimental --portable-metrics || exit 1
                 for list in --enable-plugin --disable-plugin; do
                         ERR=$($BIN --plugin-dir "$DIR" $list hello-world,hello-world,nope --print-schema 2>&1 >/dev/null)
                         echo "$ERR" | grep -q -e "$list nope: no such plugin" || exit 1

@@ -441,7 +441,10 @@ static void json_escape(FILE *f, const char *s)
 			fputs("\\t", f);
 			break;
 		default:
-			fputc(*s, f);
+			if ((unsigned char)*s < 0x20)
+				fprintf(f, "\\u%04x", *s);
+			else
+				fputc(*s, f);
 			break;
 		}
 	}
@@ -563,6 +566,21 @@ const char *intp_core_metric_help(const char *name)
 	return (s && s->description) ? s->description : "";
 }
 
+/* Begin the entry of a metric that is not one of the seven. intp has
+ * nothing to say about the stability (NULL) of those of a plugin. */
+static void print_metric(FILE *f, const struct intp_metric_schema *s,
+			 const char *stability)
+{
+	fprintf(f, ",\n    \"");
+	json_escape(f, s->name);
+	fprintf(f, "\": {\n      \"unit\": \"%s\",\n", intp_unit_name(s->unit));
+	if (stability)
+		fprintf(f, "      \"stability\": \"%s\",\n", stability);
+	fprintf(f, "      \"description\": \"");
+	json_escape(f, s->description);
+	fprintf(f, "\",\n");
+}
+
 int intp_core_print_schema(struct intp_ctx *ctx, int fd)
 {
 	if (!ctx || fd < 0)
@@ -609,7 +627,7 @@ int intp_core_print_schema(struct intp_ctx *ctx, int fd)
 		const struct intp_core_selection *sel = &ctx->sel[m];
 		const struct intp_core_backend *b = sel->active;
 
-		fprintf(f, "    \"%s\": {\n", sel->full_name);
+		fprintf(f, "%s    \"%s\": {\n", m ? ",\n" : "", sel->full_name);
 		fprintf(f, "      \"unit\": \"%s\",\n",
 			intp_unit_name(INTP_UNIT_RATIO));
 		/* Stability per ADR-0008, sourced internally: the seven
@@ -661,45 +679,43 @@ int intp_core_print_schema(struct intp_ctx *ctx, int fd)
 			json_escape(f, sel->rejected[i]);
 			fprintf(f, "\" }");
 		}
-		fprintf(f, "%s]\n", n ? "\n      " : "");
-		fprintf(f, "    }%s\n",
-			(m + 1 < INTP_CORE_METRICS_COUNT ||
-			 ctx->portable_enabled)
-				? ","
-				: "");
+		fprintf(f, "%s]\n    }", n ? "\n      " : "");
 	}
 
 	/* system.portable.* (ADR-0009): present only when the provider
 	 * is enabled; every entry is marked experimental (ADR-0008). */
-	if (ctx->portable_enabled) {
-		size_t n = intp_portable_count();
+	for (size_t i = 0; ctx->portable_enabled && i < intp_portable_count();
+	     i++) {
+		const char *backend = intp_portable_backend(i);
 
-		for (size_t i = 0; i < n; i++) {
-			const struct intp_metric_schema *s =
-				&ctx->schema[INTP_CORE_METRICS_COUNT + i];
+		print_metric(f, &ctx->schema[INTP_CORE_METRICS_COUNT + i],
+			     "experimental");
+		fprintf(f, "      \"available\": %s",
+			backend ? "true" : "false");
+		if (intp_portable_disabled(i))
+			fprintf(f, ",\n      \"disabled\": true");
+		if (backend)
+			fprintf(f, ",\n      \"backend\": \"%s\"", backend);
+		fprintf(f, "\n    }");
+	}
 
-			fprintf(f, "    \"%s\": {\n", s->name);
-			fprintf(f, "      \"unit\": \"%s\",\n",
-				intp_unit_name(s->unit));
-			fprintf(f, "      \"stability\": \"experimental\",\n");
-			fprintf(f, "      \"description\": \"");
-			json_escape(f, s->description);
-			fprintf(f, "\",\n");
+	const struct intp_plugin_set *set = ctx->plugins;
 
-			const char *pb = intp_portable_backend(i);
+	for (size_t i = 0; set && i < set->n_providers; i++) {
+		const struct intp_plugin_descriptor *plugin =
+			set->providers[i].desc;
 
-			fprintf(f, "      \"available\": %s",
-				pb ? "true" : "false");
-			if (intp_portable_disabled(i))
-				fprintf(f, ",\n      \"disabled\": true");
-			if (pb)
-				fprintf(f, ",\n      \"backend\": \"%s\"", pb);
-			fprintf(f, "\n    }%s\n", (i + 1 < n) ? "," : "");
+		for (const struct intp_metric_schema *s = plugin->metrics;
+		     s && s->name; s++) {
+			print_metric(f, s, NULL);
+			fprintf(f, "      \"available\": true,\n"
+				   "      \"plugin\": \"");
+			json_escape(f, plugin->name);
+			fprintf(f, "\"\n    }");
 		}
 	}
 
-	fprintf(f, "  }\n");
-	fprintf(f, "}\n");
+	fprintf(f, "\n  }\n}\n");
 
 	fclose(f);
 	return 0;

@@ -227,8 +227,8 @@ int intp_subscribe(struct intp_ctx *ctx, intp_sample_callback cb, void *user);
  * intp_print_schema — write a JSON description of the metrics to fd.
  *
  * Includes the unit and the selected backend of each core metric and, when
- * they are on, of each portable metric. It is not a JSON Schema and does
- * not list the metrics of plugins.
+ * they are on, of each portable metric, and the unit and the plugin of each
+ * metric of a loaded plugin. It is not a JSON Schema.
  *
  * Returns 0 on success, negative errno on failure.
  */
