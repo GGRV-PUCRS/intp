@@ -111,7 +111,7 @@ struct portable_metric {
 /* PSI 'some' cumulative stall time (microseconds) from the total= field. */
 static int psi_some_total_us(const char *path, unsigned long long *out)
 {
-	FILE *f = fopen(path, "r");
+	FILE *f = procutil_open(path);
 
 	if (!f)
 		return -1;
@@ -134,7 +134,7 @@ static int psi_some_total_us(const char *path, unsigned long long *out)
 /* CFS-bandwidth throttled time (microseconds) from a cgroup cpu.stat. */
 static int cpu_stat_throttled_us(const char *path, unsigned long long *out)
 {
-	FILE *f = fopen(path, "r");
+	FILE *f = procutil_open(path);
 
 	if (!f)
 		return -1;
@@ -154,7 +154,7 @@ static int cpu_stat_throttled_us(const char *path, unsigned long long *out)
 /* /proc/stat aggregate cpu line: *steal = field 8 (jiffies), *total = sum. */
 static int proc_stat_steal(unsigned long long *steal, unsigned long long *total)
 {
-	FILE *f = fopen("/proc/stat", "r");
+	FILE *f = procutil_open("/proc/stat");
 
 	if (!f)
 		return -1;
@@ -229,7 +229,8 @@ static pid_t tid_buf[PORTABLE_MAX_TIDS];
  * forked after start AND payloads that live in CHILD cgroups, as incus/lxc
  * and nested k8s pods place them under the cgroup v2 "no internal
  * processes" rule), else /proc/<pid>/task of each static --pids PID.
- * *capped is set when the PORTABLE_MAX_TIDS cap was reached. */
+ * *capped is set when the PORTABLE_MAX_TIDS cap was reached. Returns the
+ * count, or -1 when a list cannot be read. */
 static int collect_target_tids(pid_t *out, int max, int *capped)
 {
 	const struct intp_core_target *t = intp_core_target_get();
@@ -242,9 +243,14 @@ static int collect_target_tids(pid_t *out, int max, int *capped)
 		n = procutil_read_cgroup_threads_rec(t->cgroup_path, out,
 						     (size_t)max);
 	} else {
-		for (int i = 0; i < t->n_pids && n < max; i++)
-			n += procutil_read_proc_tasks(t->pids[i], out + n,
-						      (size_t)(max - n));
+		for (int i = 0; i < t->n_pids && n < max; i++) {
+			int got = procutil_read_proc_tasks(t->pids[i], out + n,
+							   (size_t)(max - n));
+
+			if (got < 0)
+				return -1;
+			n += got;
+		}
 	}
 	if (n >= max)
 		*capped = 1;
@@ -281,7 +287,9 @@ static void tidmap_put(struct tid_ent *map, pid_t tid, unsigned long long val)
 }
 
 /* Read every target TID into a->cur and, when `delta` is non-NULL, sum the
- * per-TID deltas against a->prev. Returns -1 when no TID was readable. */
+ * per-TID deltas against a->prev. Returns -1 when no TID was readable, or
+ * when one that is there was not: left out of the baselines, it would count
+ * in the next scan as a thread that was born since this one. */
 static int tidacc_scan(struct tidacc *a, tid_reader_fn rd,
 		       unsigned long long *delta)
 {
@@ -298,8 +306,12 @@ static int tidacc_scan(struct tidacc *a, tid_reader_fn rd,
 	for (int i = 0; i < n; i++) {
 		unsigned long long v;
 
-		if (rd(tid_buf[i], &v) != 0)
+		errno = 0;
+		if (rd(tid_buf[i], &v) != 0) {
+			if (!procutil_gone())
+				return -1;
 			continue; /* exited mid-scan */
+		}
 		any = 1;
 		tidmap_put(a->cur, tid_buf[i], v);
 		if (!delta)
@@ -355,7 +367,7 @@ static int read_tid_runqdelay(pid_t tid, unsigned long long *out)
 	snprintf(path, sizeof(path), "/proc/%d/task/%d/schedstat", (int)tid,
 		 (int)tid);
 
-	FILE *f = fopen(path, "r");
+	FILE *f = procutil_open(path);
 
 	if (!f)
 		return -1;
@@ -377,7 +389,7 @@ static int read_tid_nonvol(pid_t tid, unsigned long long *out)
 	snprintf(path, sizeof(path), "/proc/%d/task/%d/status", (int)tid,
 		 (int)tid);
 
-	FILE *f = fopen(path, "r");
+	FILE *f = procutil_open(path);
 
 	if (!f)
 		return -1;
@@ -762,7 +774,7 @@ static void schedlat_pid_cleanup(void)
 
 static int schedlat_sys_probe(void)
 {
-	return access("/proc/pressure/cpu", R_OK) == 0 ? 0 : -1;
+	return procutil_access("/proc/pressure/cpu", R_OK) == 0 ? 0 : -1;
 }
 static int schedlat_sys_init(void)
 {
@@ -845,7 +857,7 @@ static void psi_mem_cleanup(void)
 
 static int psi_mem_sys_probe(void)
 {
-	return access("/proc/pressure/memory", R_OK) == 0 ? 0 : -1;
+	return procutil_access("/proc/pressure/memory", R_OK) == 0 ? 0 : -1;
 }
 static int psi_mem_sys_init(void)
 {
@@ -911,7 +923,7 @@ static void psi_io_cleanup(void)
 
 static int psi_io_sys_probe(void)
 {
-	return access("/proc/pressure/io", R_OK) == 0 ? 0 : -1;
+	return procutil_access("/proc/pressure/io", R_OK) == 0 ? 0 : -1;
 }
 static int psi_io_sys_init(void)
 {
@@ -1047,19 +1059,19 @@ static int steal_read(struct intp_core_sample *out, double iv)
 	(void)iv;
 	if (!steal_st.valid)
 		return -1;
-	unsigned long long cs = 0, ct = 0;
+	unsigned long long cs = 0, ct = 0, ds = 0, dt = 0;
 
-	if (proc_stat_steal(&cs, &ct) != 0)
+	/* While the clock of /proc/stat stands still there is no time to
+	 * divide by. */
+	if (proc_stat_steal(&cs, &ct) != 0 || ct == steal_st.prev_total)
 		return -1;
-	unsigned long long ds =
-		(cs >= steal_st.prev_steal) ? cs - steal_st.prev_steal : 0;
-	unsigned long long dt =
-		(ct >= steal_st.prev_total) ? ct - steal_st.prev_total : 0;
 
-	steal_st.prev_steal = cs;
-	steal_st.prev_total = ct;
-	out->value =
-		(dt > 0) ? clamp_pct((double)ds / (double)dt * 100.0) : 0.0;
+	int back = intp_core_count(&steal_st.prev_steal, cs, &ds);
+
+	if (intp_core_count(&steal_st.prev_total, ct, &dt) != 0 || back)
+		return INTP_CORE_REBASED;
+
+	out->value = clamp_pct((double)ds / (double)dt * 100.0);
 	out->status = INTP_CORE_OK;
 	out->backend_id = "proc_stat";
 	out->note = NULL;

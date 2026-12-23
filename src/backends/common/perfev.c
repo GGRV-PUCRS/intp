@@ -420,11 +420,14 @@ int perfev_target_threads(const pid_t *pids, int n_pids, pid_t **tids_out)
 	if (!tids)
 		return -1;
 	for (int i = 0; i < n_pids;) {
-		size_t got = (size_t)procutil_read_proc_tasks(pids[i], tids + n,
-							      cap - n);
+		int got = procutil_read_proc_tasks(pids[i], tids + n, cap - n);
 
-		if (got < cap - n) {
-			n += got;
+		if (got < 0) {
+			free(tids);
+			return -1;
+		}
+		if ((size_t)got < cap - n) {
+			n += (size_t)got;
 			i++;
 			continue;
 		}

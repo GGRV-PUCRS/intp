@@ -348,10 +348,13 @@ static void add_cgroup_ids(struct id_list *l, const char *cgroup_path,
 		char child[512];
 		struct stat st;
 
+		if (fstatat(dirfd(d), de->d_name, &st, 0) != 0 ||
+		    !S_ISDIR(st.st_mode))
+			continue;
 		if ((size_t)snprintf(child, sizeof(child), "%s/%s", cgroup_path,
 				     de->d_name) >= sizeof(child))
 			l->partial = true;
-		else if (stat(child, &st) == 0 && S_ISDIR(st.st_mode))
+		else
 			add_cgroup_ids(l, child, file, depth + 1);
 	}
 	closedir(d);
@@ -376,7 +379,7 @@ int procutil_read_cgroup_threads_rec(const char *cgroup_path, pid_t *out,
 	if (!cgroup_path || !out || max == 0)
 		return 0;
 	add_cgroup_ids(&l, cgroup_path, "cgroup.threads", 0);
-	return (int)l.n;
+	return l.partial ? -1 : (int)l.n;
 }
 
 /* The count, and the list to the caller; -1 when it is not whole. */
@@ -472,7 +475,7 @@ int procutil_read_proc_tasks(pid_t pid, pid_t *out, size_t max)
 	DIR *d = procutil_opendir(p);
 
 	if (!d)
-		return 0;
+		return procutil_gone() ? 0 : -1;
 
 	size_t n = 0;
 	struct dirent *de;

@@ -121,12 +121,14 @@ int procutil_read_cgroup_procs_rec(const char *cgroup_path, pid_t *out,
  * proc_pid_schedstat, fs/proc/array.c task_context_switch_counts), so
  * per-task scheduler metrics must be read per TID or the worker threads
  * of a multi-threaded workload are never counted (across-intp C38). A cgroup
- * v1 directory has the same list in "tasks". */
+ * v1 directory has the same list in "tasks". Returns -1 when a list that is
+ * there cannot be read. */
 int procutil_read_cgroup_threads_rec(const char *cgroup_path, pid_t *out,
 				     size_t max);
 
 /* List the TIDs of process `pid` from /proc/<pid>/task into out[] (up to
- * max). Returns the count; 0 if the process is gone. */
+ * max). Returns the count; 0 if the process is gone, -1 if it is there and
+ * the list cannot be read. */
 int procutil_read_proc_tasks(pid_t pid, pid_t *out, size_t max);
 
 /* IDs of want[] that are not in have[], written to out[] (up to max) in

@@ -22,6 +22,7 @@
 #include "../../src/backends/common/procutil.h"
 #include "../../src/core/core.h"
 #include "../../src/core/detect.h"
+#include "../../src/plugins/portable-metrics/portable.h"
 #include "intp_test.h"
 
 static char root[] = "/tmp/intp-proc-XXXXXX";
@@ -344,6 +345,112 @@ static void test_nets_packets(void)
 	b->cleanup();
 }
 
+/* ---- the portable metrics ----------------------------------------------- */
+
+static size_t portable(const char *metric, const char *id)
+{
+	size_t i = 0;
+
+	while (i < INTP_PORTABLE_COUNT &&
+	       strcmp(intp_portable_name(i) + strlen("system.portable."),
+		      metric) != 0)
+		i++;
+	INTP_EXPECT_STREQ(intp_portable_backend(i), id);
+	return i;
+}
+
+static double read_portable(size_t i)
+{
+	struct intp_core_sample s;
+
+	intp_portable_read(i, &s);
+	if (s.status == INTP_CORE_UNAVAILABLE)
+		return NAN;
+	INTP_EXPECT(!isnan(s.value));
+	return s.value;
+}
+
+static void put_steal(int steal, int idle)
+{
+	put("/proc/stat", "cpu  0 0 0 %d 0 0 0 %d 0 0\n", idle, steal);
+}
+
+static void test_steal(void)
+{
+	size_t i;
+
+	put_steal(100, 1000);
+	INTP_EXPECT_EQ(intp_portable_select_and_init(), 0);
+	i = portable("steal", "proc_stat");
+	put_steal(110, 1090);
+	INTP_EXPECT(fabs(read_portable(i) - 10) < 0.001);
+
+	/* No tick, no file, and both in the next value. */
+	INTP_EXPECT(isnan(read_portable(i)));
+	take("/proc/stat");
+	INTP_EXPECT(isnan(read_portable(i)));
+	put_steal(150, 1150);
+	INTP_EXPECT(fabs(read_portable(i) - 40) < 0.001);
+
+	/* It went back, as after the move of a guest to another host. */
+	put_steal(50, 1350);
+	INTP_EXPECT(isnan(read_portable(i)));
+	put_steal(70, 1430);
+	INTP_EXPECT(fabs(read_portable(i) - 20) < 0.001);
+	intp_portable_cleanup();
+}
+
+static void put_wait(int tid, long long wait_ns)
+{
+	char p[64];
+
+	snprintf(p, sizeof(p), "/proc/%d/task/%d/schedstat", tid, tid);
+	put(p, "5 %lld 1\n", wait_ns);
+}
+
+/* schedlat follows each thread. One that a scan leaves out must not count
+ * as new in the next one, with all that it waited in its life. */
+static void test_threads(void)
+{
+	long cpus = sysconf(_SC_NPROCESSORS_ONLN);
+	double all = 6000.0 / 1e7 / (double)cpus; /* percent, in a second */
+	double t[4], v;
+	size_t i;
+
+	target.n_pids = 2;
+	target.pids[0] = 300;
+	target.pids[1] = 400;
+	intp_core_target_set(&target);
+	put_wait(400, 5000);
+	put_wait(300, 5000);
+	put("/proc/300/task/301/comm", "a thread\n");
+	put_wait(301, 9000000000000);
+	t[0] = intp_core_now();
+	INTP_EXPECT_EQ(intp_portable_select_and_init(), 0);
+	t[1] = intp_core_now();
+	i = portable("schedlat", "schedstat_pid");
+
+	put_wait(300, 6000);
+	block("/proc/301/task/301/schedstat");
+	INTP_EXPECT(isnan(read_portable(i)));
+
+	/* 1000 and 5000 ns since the start. */
+	put_wait(301, 9000000005000);
+	t[2] = intp_core_now();
+	v = read_portable(i);
+	t[3] = intp_core_now();
+	INTP_EXPECT(v >= all / (t[3] - t[0]) * 0.999 &&
+		    v <= all / (t[2] - t[1]) * 1.001);
+
+	/* The list of the threads of one of the processes. */
+	remove_tree(in_root("/proc/300/task"));
+	put("/proc/300/task", "not a directory\n");
+	INTP_EXPECT(isnan(read_portable(i)));
+	intp_portable_cleanup();
+	target.n_pids = 0;
+	intp_core_target_set(&target);
+}
+
 int main(void)
 {
 	INTP_TEST_BEGIN("backends/proc-counters");
@@ -361,6 +468,8 @@ int main(void)
 	test_cpu_pid();
 	test_nets_softirq();
 	test_nets_packets();
+	test_steal();
+	test_threads();
 
 	procutil_set_root("");
 	remove_tree(root);
