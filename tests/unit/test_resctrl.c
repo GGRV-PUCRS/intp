@@ -51,6 +51,7 @@ static struct {
 	const char *born_in; /* the tasks that such a thread is in, until the
 			      * next cgroup is listed */
 	const char *ended;   /* another thread that can join none */
+	const char *moved;   /* one that has just got a control group */
 	const char *busy;    /* a control group that gets no other group yet */
 	const char *reads;   /* when this file is opened, ... */
 	const char *removed; /* ... another program has removed this group */
@@ -166,6 +167,12 @@ static ssize_t write_tasks(void *path, const char *buf, size_t size)
 	if (atoi(id) / FIRST_SHORT_LIVED == 1 ||
 	    (fake.ended && strcmp(id, fake.ended) == 0)) {
 		errno = ESRCH;
+		return WRITE_FAILS;
+	}
+	if (fake.moved && strcmp(id, fake.moved) == 0) {
+		fake.moved = NULL;
+		put("/sys/fs/resctrl/web/tasks", "%s", id);
+		errno = EINVAL;
 		return WRITE_FAILS;
 	}
 	for (int i = 0; i < 2; i++)
@@ -1184,6 +1191,26 @@ static void test_control_groups(void)
 	take_resctrl();
 }
 
+/* Another program gives one a control group while it is about to join the
+ * group of intp in the control group where it was. */
+static void test_moved_while_it_joins(void)
+{
+	const struct intp_core_backend *b = backend("mbw", "resctrl_mbm");
+
+	put_resctrl(1);
+	put_control_group("web", "");
+	put(CGROUP_THREADS, "100\n101\n");
+	fake.moved = "101\n";
+	INTP_EXPECT_EQ(b->init(), 0);
+	EXPECT_SAMPLE(b, 1, REBASED);
+	INTP_EXPECT_STREQ(content(in_group(".", "tasks")), "100\n");
+	INTP_EXPECT_STREQ(content(in_group("web", "tasks")), "101\n");
+	put_l3("web", 0, MBM, "20");
+	EXPECT_SAMPLE(b, 1, 2);
+	b->cleanup();
+	take_resctrl();
+}
+
 /* ---- the start ---------------------------------------------------------- */
 
 /* A thread of a process, and when it started, in clock ticks since boot. */
@@ -1840,6 +1867,7 @@ int main(void)
 	test_host_part_without_counter();
 	test_not_taken_out();
 	test_control_groups();
+	test_moved_while_it_joins();
 	test_no_group();
 	test_short_lived();
 	test_short_lived_in_group();

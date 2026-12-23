@@ -1293,9 +1293,10 @@ int resctrl_target_group_acquire(const pid_t *pids, size_t n_pids,
 	if (!g_tgt.host && sync_groups() < 0) {
 		int err = errno;
 
-		/* Another intp has a thread, somebody has the lock, or RMIDs
-		 * are not free yet: that ends, and rescan() waits for it. */
-		g_tgt.left_out = err == EBUSY || err == EAGAIN;
+		/* Another intp has a thread, somebody has the lock, RMIDs are
+		 * not free yet, or a thread has just got another control group
+		 * (EINVAL): that ends, and rescan() waits for it. */
+		g_tgt.left_out = err == EBUSY || err == EAGAIN || err == EINVAL;
 		tell(err);
 		if (!g_tgt.left_out) {
 			forget_target();

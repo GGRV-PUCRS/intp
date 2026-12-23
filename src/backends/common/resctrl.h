@@ -38,8 +38,10 @@
  *              RMID cost). Backends pass their target's pids/cgroup, which
  *              stay as they are until release(), so this module stays
  *              decoupled from the core target type. When another intp has a
- *              thread of the target, it returns 0 without a group: there is
- *              nothing to read, and rescan() tries again.
+ *              thread of the target, or the kernel refuses one that has just
+ *              got another control group, or for another reason that ends, it
+ *              returns 0: there may be nothing to read, and rescan() tries
+ *              again.
  *   rescan()   makes the groups hold the live threads of the target again,
  *              and for a cgroup no others, every sample. Returns -1 when it
  *              had to move a thread since the event was read, or could not:
