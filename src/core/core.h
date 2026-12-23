@@ -161,7 +161,8 @@ struct intp_core_backend {
 	const char *id;	    /* backend id: "procfs_system", "resctrl", … */
 	const char *description; /* one line, for --list-backends */
 	const char *model;	 /* semantic model id (ADR-0010) */
-	const char *scope;	 /* "system" | "pid" | "cgroup" | "vm" */
+	const char *scope;	 /* "system" | "pid" | "cgroup" | "vm", or
+				  * NULL: whatever the target is */
 	const char *
 		requires; /* human-readable probe requirement */
 	enum intp_priority priority;

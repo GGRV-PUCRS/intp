@@ -683,7 +683,6 @@ static const struct intp_core_backend netp_cgroup_backend = {
 	.description = "per-container netns /proc/<pid>/net/dev (host "
 		       "NIC-speed normalized)",
 	.model = "link_share_bytes",
-	.scope = "cgroup",
 	.requires = "requires a PID target in an isolated netns with readable "
 		    "/proc/<pid>/net/dev",
 	.priority = INTP_PRIORITY_LOW,

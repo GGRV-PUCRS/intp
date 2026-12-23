@@ -181,7 +181,6 @@ static const struct intp_core_backend b_resctrl = {
 	.id = "resctrl",
 	.description = "resctrl llc_occupancy summed across L3 domains",
 	.model = "occupancy_share",
-	.scope = "pid",
 	.requires = "requires resctrl occupancy monitoring (CMT/AMD QoS/MPAM) "
 		    "and a known LLC size",
 	.priority = INTP_PRIORITY_MEDIUM,
@@ -197,7 +196,6 @@ static const struct intp_core_backend b_proxy = {
 	.id = "proxy_from_miss_ratio",
 	.description = "directional-only proxy: llcmr percentage",
 	.model = "proxy_from_miss_ratio",
-	.scope = "system",
 	.requires = "requires usable perf events (llcmr miss-ratio source)",
 	.priority = INTP_PRIORITY_LOWEST,
 	.probe = proxy_probe,

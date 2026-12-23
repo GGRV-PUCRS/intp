@@ -377,7 +377,6 @@ static const struct intp_core_backend b_resctrl = {
 	.id = "resctrl_mbm",
 	.description = "resctrl mbm_total_bytes summed across L3 domains",
 	.model = "mbm_bandwidth_share",
-	.scope = "cgroup",
 	.requires = "requires mounted resctrl with MBM (Intel RDT, AMD QoS, or "
 		    "ARM MPAM)",
 	.priority = INTP_PRIORITY_LOWEST,

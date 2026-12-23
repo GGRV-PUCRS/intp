@@ -448,7 +448,6 @@ static const struct intp_core_backend b_hwcache = {
 	.id = "perf_hwcache",
 	.description = "perf_event_open PERF_TYPE_HW_CACHE LL access/miss",
 	.model = "miss_per_reference",
-	.scope = "pid",
 	.requires = "requires PMU-backed perf within perf_event_paranoid "
 		    "limits (or root)",
 	.priority = INTP_PRIORITY_LOW,
@@ -463,7 +462,6 @@ static const struct intp_core_backend b_raw = {
 	.id = "perf_raw",
 	.description = "perf_event_open vendor raw codes (fallback)",
 	.model = "miss_per_reference",
-	.scope = "system",
 	.requires = "requires PMU-backed perf (in a VM, PMU passthrough)",
 	.priority = INTP_PRIORITY_LOWEST,
 	.probe = raw_probe,

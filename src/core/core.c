@@ -44,10 +44,10 @@ int intp_core_log_level(void)
 }
 
 static const char *const metric_descriptions[INTP_CORE_METRICS_COUNT] = {
-	"NIC-level network utilization (share of physical link bandwidth)",
+	"network utilization (traffic as a share of the link speed)",
 	"network stack utilization (CPU time in NET_TX/NET_RX softirq)",
 	"block I/O utilization (see per-backend semantic model)",
-	"memory bandwidth utilization (share of sustained DRAM bandwidth)",
+	"memory bandwidth utilization (share of the peak DRAM bandwidth)",
 	"last-level cache miss ratio (misses / references)",
 	"last-level cache occupancy (share of LLC capacity)",
 	"CPU utilization (busy share of total CPU time)",
@@ -421,6 +421,14 @@ static void json_escape(FILE *f, const char *s)
  * when the uncore IMC backend is not active (ADR-0016). */
 extern const char *intp_mbw_event_encoding(void);
 
+/* --print-schema: what a backend without a scope of its own measures. */
+static const char *target_scope(const struct intp_core_target *t)
+{
+	if (t->cgroup_path)
+		return "cgroup";
+	return t->n_pids > 0 ? "pid" : "system";
+}
+
 /* --print-schema: the mbw normalization ceiling and where it came from,
  * so a fallback ceiling (across-intp C34) is visible up front. */
 static void print_mbw_ceiling(FILE *f, const struct intp_ctx *ctx)
@@ -545,8 +553,6 @@ int intp_core_print_schema(struct intp_ctx *ctx, int fd)
 	}
 
 	fprintf(f, "{\n");
-	fprintf(f, "  \"$schema\": "
-		   "\"https://json-schema.org/draft/2020-12/schema\",\n");
 	fprintf(f, "  \"intp_version\": \"%s\",\n", intp_version_string());
 	fprintf(f, "  \"schema_version\": \"%s\",\n", INTP_SCHEMA_VERSION_STR);
 	fprintf(f, "  \"host\": \"");
@@ -591,7 +597,8 @@ int intp_core_print_schema(struct intp_ctx *ctx, int fd)
 			fprintf(f, "      \"model\": \"%s\",\n",
 				b->model ? b->model : "unspecified");
 			fprintf(f, "      \"scope\": \"%s\",\n",
-				b->scope ? b->scope : "system");
+				b->scope ? b->scope
+					 : target_scope(&ctx->target));
 			const char *metric = intp_core_metric_short_names[m];
 			const char *family = intp_llcmr_event_family();
 
