@@ -173,8 +173,19 @@ static int otlp_emit(struct intp_plugin_ctx *ctx,
 		snprintf(pidbuf, sizeof(pidbuf), "%ld", ot.pid);
 		attrs[n++] = (struct otlp_kv){"process.pid", pidbuf};
 	}
-	for (size_t i = 0; i < g.n_env_attrs && n < OTLP_MAX_ATTRS; i++)
-		attrs[n++] = g.env_attrs[i];
+	/* A key of OTEL_RESOURCE_ATTRIBUTES that is already in the list, such
+	 * as service.name, replaces the value: OTLP allows each key once. */
+	for (size_t i = 0; i < g.n_env_attrs; i++) {
+		size_t k = 0;
+
+		while (k < n && strcmp(attrs[k].key, g.env_attrs[i].key) != 0)
+			k++;
+		if (k == OTLP_MAX_ATTRS)
+			break;
+		attrs[k] = g.env_attrs[i];
+		if (k == n)
+			n++;
+	}
 
 	char *body = otlp_json_build(sample, attrs, n);
 
