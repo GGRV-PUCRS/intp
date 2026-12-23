@@ -262,8 +262,9 @@ enum intp_probe_result intp_probe_ebpf(void);
 /**
  * intp_serve_prometheus — start the Prometheus exposition HTTP server.
  *
- * Binds 0.0.0.0:port and serves /metrics in the standard Prometheus text
- * format. Blocks until SIGINT/SIGTERM, then returns 0.
+ * Binds 127.0.0.1:port and serves /metrics in the standard Prometheus text
+ * format. Blocks until SIGINT/SIGTERM, then returns 0. The --serve option
+ * of the CLI can bind another address.
  *
  * A background thread runs the normal sampling loop on a default
  * system-wide context (1 s cadence); each scrape renders the latest
