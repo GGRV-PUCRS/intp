@@ -15,6 +15,7 @@
 #include <sys/syscall.h>
 #include <sys/wait.h>
 
+#include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <glob.h>
@@ -30,6 +31,7 @@
 #include "intp_test.h"
 
 #define CGROUP_THREADS "/sys/fs/cgroup/x/cgroup.threads"
+#define NEXT_THREADS   "/sys/fs/cgroup/x/y/cgroup.threads"
 #define MBM	       "mbm_total_bytes"
 #define OCCUPANCY      "llc_occupancy"
 
@@ -46,14 +48,23 @@ static struct {
 	int short_lived;   /* so many times the cgroup has a new thread, which
 			    * ends before it can join a group */
 	const char *threads; /* of the cgroup after that */
+	const char *born_in; /* the tasks that such a thread is in, until the
+			      * next cgroup is listed */
 	const char *ended;   /* another thread that can join none */
 	const char *busy;    /* a control group that gets no other group yet */
 	const char *reads;   /* when this file is opened, ... */
 	const char *removed; /* ... another program has removed this group */
+	const char *ends;    /* once this file is read, its process has ended,
+			      * ... */
+	const char *thread;  /* ... or only this thread of it */
 	double now;
 	double look;	  /* how long the next look at the cgroup takes */
 	const char *slow; /* to read this file takes a second */
+	int daemon; /* at each look at the group there is a new process without
+		     * a parent, and this is the last one */
 } fake;
+
+static void put_thread(int pid, int tid, unsigned long long start);
 
 static bool is_group(const char *path)
 {
@@ -200,8 +211,11 @@ static void put_next(const char *path, FILE *now)
 static void put_threads(void)
 {
 	if (fake.short_lived > 0) {
-		put(CGROUP_THREADS, "100\n102\n%d\n",
-		    FIRST_SHORT_LIVED + fake.short_lived--);
+		int tid = FIRST_SHORT_LIVED + fake.short_lived--;
+
+		put(CGROUP_THREADS, "100\n102\n%d\n", tid);
+		if (fake.born_in)
+			put(fake.born_in, "100\n102\n103\n%d\n", tid);
 	} else {
 		put(CGROUP_THREADS, "%s", fake.threads);
 		fake.threads = NULL;
@@ -215,12 +229,23 @@ FILE *fopen(const char *path, const char *mode)
 
 	if (fake.threads && *mode == 'r' && strstr(path, CGROUP_THREADS))
 		put_threads();
+	if (fake.born_in && *mode == 'r' && strstr(path, NEXT_THREADS))
+		put(fake.born_in, "100\n102\n103\n");
 	if (strstr(path, CGROUP_THREADS)) {
 		fake.now += fake.look;
 		fake.look = 0;
 	}
 	if (fake.slow && *mode == 'r' && strstr(path, fake.slow))
 		fake.now += 1;
+	if (fake.daemon && *mode == 'r' && strstr(path, "_ns") &&
+	    strstr(path, "/tasks")) {
+		FILE *in = open_file(path, "a");
+
+		fake.daemon++;
+		put_thread(fake.daemon, fake.daemon, 5);
+		fprintf(in, "%d\n", fake.daemon);
+		fclose(in);
+	}
 	if (fake.reads && *mode == 'r' && strstr(path, fake.reads)) {
 		fake.reads = NULL;
 		INTP_EXPECT(rmdir(in_root(fake.removed)) == 0);
@@ -230,6 +255,15 @@ FILE *fopen(const char *path, const char *mode)
 
 	FILE *f = open_file(path, mode);
 
+	if (fake.ends && *mode == 'r' && strstr(path, fake.ends)) {
+		char process[256];
+
+		snprintf(process, sizeof(process), "%.*s",
+			 (int)(strstr(path, "/task/") - path), path);
+		fake.ends = NULL;
+		remove_tree(fake.thread ? in_root(fake.thread) : process);
+		fake.thread = NULL;
+	}
 	if (f && *mode == 'r')
 		put_next(path, f);
 	if (!f || *mode != 'a')
@@ -686,6 +720,31 @@ static void test_short_lived(void)
 	INTP_EXPECT_STREQ(content(in_group(".", "tasks")), "100\n102\n");
 	EXPECT_SAMPLE(b, 1, 0);
 	b->cleanup();
+	take_resctrl();
+}
+
+/* One that was in the group, as its parent is, and has ended before all of the
+ * cgroups are listed, is no reason to have no value. */
+static void test_short_lived_in_group(void)
+{
+	const struct intp_core_backend *b = backend("mbw", "resctrl_mbm");
+	char tasks[128];
+
+	put_resctrl(1);
+	put(CGROUP_THREADS, "100\n102\n");
+	put(NEXT_THREADS, "103\n");
+	INTP_EXPECT_EQ(b->init(), 0);
+	snprintf(tasks, sizeof(tasks), "%s", in_group(".", "tasks"));
+	put_l3(".", 0, MBM, "10");
+	fake.short_lived = 10;
+	fake.threads = "100\n102\n";
+	fake.born_in = tasks;
+	listen_to_intp();
+	EXPECT_SAMPLE(b, 1, 1);
+	INTP_EXPECT_STREQ(heard(), "");
+	INTP_EXPECT(fake.short_lived > 0);
+	b->cleanup();
+	remove_tree(in_root("/sys/fs/cgroup/x/y"));
 	take_resctrl();
 }
 
@@ -1377,12 +1436,108 @@ static void test_process_children(void)
 	put_l3("web", 0, MBM, "40");
 	EXPECT_SAMPLE(b, 1, 4);
 
+	/* One that starts daemons all the time has a value nevertheless. */
+	char before[256];
+
+	snprintf(before, sizeof(before), "%s", content(in_group(".", "tasks")));
+	fake.daemon = PID + 100;
+	put_l3("web", 0, MBM, "50");
+	EXPECT_SAMPLE(b, 1, 1);
+	for (; fake.daemon > PID + 100; fake.daemon--) {
+		char p[64];
+
+		snprintf(p, sizeof(p), "/proc/%d", fake.daemon);
+		remove_tree(in_root(p));
+	}
+	fake.daemon = 0;
+	put(in_group(".", "tasks"), "%s", before);
+	put(in_group("web", "tasks"), "2147480103\n");
+
+	/* A new one has lost its parent by now, and what it started was moved. */
+	put(in_group(".", "tasks"), "%d\n%d\n%d\n%d\n", PID, PID + 1, PID + 2,
+	    PID + 4);
+	put_thread(PID + 4, PID + 4, 5);
+	put("/proc/2147480104/task/2147480104/children", "2147480105 ");
+	put_thread(PID + 5, PID + 5, 5);
+	put("/sys/fs/resctrl/web/tasks", "2147480103\n2147480105\n");
+	EXPECT_SAMPLE(b, 1, REBASED);
+	INTP_EXPECT_STREQ(content(in_group("web", "tasks")),
+			  "2147480103\n2147480105\n");
+	put_l3("web", 0, MBM, "100");
+	EXPECT_SAMPLE(b, 1, 5);
+
+	/* Only the group led to that one, and nothing does once somebody has
+	 * moved it. */
+	put(in_group(".", "tasks"), "%s", before);
+	EXPECT_SAMPLE(b, 1, REBASED);
+	INTP_EXPECT(strstr(content(in_group(".", "tasks")), "104\n") != NULL);
+
 	/* All of it ends while intp looks for it: a thread is still there, and
 	 * its process is not. */
-	remove_tree(in_root("/proc/2147480100"));
-	remove_tree(in_root("/proc/2147480102"));
-	remove_tree(in_root("/proc/2147480103"));
+	fake.ends = "/proc/2147480100/task/2147480100/stat";
+	for (int i = 1; i < 6; i++) {
+		char p[64];
+
+		snprintf(p, sizeof(p), "/proc/%d", PID + i);
+		remove_tree(in_root(p));
+	}
 	EXPECT_SAMPLE(b, 1, 0);
+	INTP_EXPECT(!fake.ends);
+	b->cleanup();
+	remove_tree(in_root("/proc"));
+	take_resctrl();
+}
+
+/* A process has two threads, and one of them ends while intp looks for what
+ * they have started, once it has read the other one, which gets the process
+ * that it has started. */
+static void test_thread_ends(bool first_ends)
+{
+	const struct intp_core_backend *b = backend("mbw", "resctrl_mbm");
+	static const char task[] = "/proc/2147480100/task";
+	char list[64], next[80], ends[64], children[80];
+
+	put_resctrl(1);
+	put_control_group("web", "");
+	target.cgroup_path = NULL;
+	target.pids[0] = PID;
+	target.n_pids = 1;
+	intp_core_target_set(&target);
+	put_thread(PID, PID, 5);
+	put_thread(PID, PID + 1, 5);
+	INTP_EXPECT_EQ(b->init(), 0);
+	EXPECT_SAMPLE(b, 1, 0);
+
+	/* The kernel lists the first one first, a file system any of them. */
+	DIR *d = opendir(in_root(task));
+	const struct dirent *e;
+
+	do
+		e = readdir(d);
+	while (e && *e->d_name == '.');
+
+	int first = atoi(e ? e->d_name : "0");
+
+	closedir(d);
+	INTP_EXPECT(first == PID || first == PID + 1);
+
+	int second = first == PID ? PID + 1 : PID;
+
+	snprintf(list, sizeof(list), "%s/%d/children", task,
+		 first_ends ? second : first);
+	snprintf(next, sizeof(next), "%s.next", list);
+	snprintf(ends, sizeof(ends), "%s/%d", task,
+		 first_ends ? first : second);
+	snprintf(children, sizeof(children), "%s/children", ends);
+	put(children, "%d ", PID + 2);
+	put(next, "%d ", PID + 2);
+	put_thread(PID + 2, PID + 2, 5);
+	put("/sys/fs/resctrl/web/tasks", "%d\n", PID + 2);
+	fake.ends = list;
+	fake.thread = ends;
+	EXPECT_SAMPLE(b, 1, REBASED);
+	INTP_EXPECT(!fake.ends);
+	INTP_EXPECT_STREQ(content(in_group("web", "tasks")), "2147480102\n");
 	b->cleanup();
 	remove_tree(in_root("/proc"));
 	take_resctrl();
@@ -1661,10 +1816,13 @@ int main(void)
 	test_control_groups();
 	test_no_group();
 	test_short_lived();
+	test_short_lived_in_group();
 	test_births();
 	test_stale();
 	test_thread_moved();
 	test_process_children();
+	test_thread_ends(false);
+	test_thread_ends(true);
 	test_process_moved();
 	test_other_intp();
 	test_other_intp_process();

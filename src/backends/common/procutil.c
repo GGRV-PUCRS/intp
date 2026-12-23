@@ -278,6 +278,8 @@ struct id_list {
 	size_t n, cap;
 	bool fixed;
 	bool partial; /* one that is there could not be read */
+	procutil_ids_fn listed;
+	void *arg;
 };
 
 static bool id_list_full(const struct id_list *l)
@@ -326,8 +328,12 @@ static void add_cgroup_ids(struct id_list *l, const char *cgroup_path,
 		f = procutil_open(p);
 	}
 	if (f) {
+		size_t before = l->n;
+
 		add_ids(l, f);
 		fclose(f);
+		if (l->listed && l->n > before)
+			l->listed(l->v + before, l->n - before, l->arg);
 	} else if (errno != ENOENT && errno != ENODEV) {
 		l->partial = true;
 	}
@@ -356,8 +362,11 @@ static void add_cgroup_ids(struct id_list *l, const char *cgroup_path,
 		char child[1024];
 		struct stat st;
 
-		if (fstatat(dirfd(d), de->d_name, &st, 0) != 0 ||
-		    !S_ISDIR(st.st_mode))
+		/* A cgroup has some 60 files. */
+		if (de->d_type != DT_DIR &&
+		    (de->d_type != DT_UNKNOWN ||
+		     fstatat(dirfd(d), de->d_name, &st, 0) != 0 ||
+		     !S_ISDIR(st.st_mode)))
 			continue;
 		if ((size_t)snprintf(child, sizeof(child), "%s/%s", cgroup_path,
 				     de->d_name) >= sizeof(child))
@@ -395,10 +404,10 @@ static int give_ids(struct id_list *l, pid_t **out)
  * is gone, for some microseconds, so a list with a 0 is read again. One that
  * stays is a task of another PID namespace. */
 static int read_all_cgroup_ids(const char *cgroup_path, const char *file,
-			       pid_t **out)
+			       pid_t **out, procutil_ids_fn listed, void *arg)
 {
 	for (int tries = 20;; tries--) {
-		struct id_list l = {0};
+		struct id_list l = {.listed = listed, .arg = arg};
 		size_t i = 0;
 
 		add_cgroup_ids(&l, cgroup_path, file, 0);
@@ -412,12 +421,20 @@ static int read_all_cgroup_ids(const char *cgroup_path, const char *file,
 
 int procutil_read_all_cgroup_procs(const char *cgroup_path, pid_t **out)
 {
-	return read_all_cgroup_ids(cgroup_path, "cgroup.procs", out);
+	return read_all_cgroup_ids(cgroup_path, "cgroup.procs", out, NULL,
+				   NULL);
 }
 
 int procutil_read_all_cgroup_threads(const char *cgroup_path, pid_t **out)
 {
-	return read_all_cgroup_ids(cgroup_path, "cgroup.threads", out);
+	return procutil_list_cgroup_threads(cgroup_path, out, NULL, NULL);
+}
+
+int procutil_list_cgroup_threads(const char *cgroup_path, pid_t **out,
+				 procutil_ids_fn listed, void *arg)
+{
+	return read_all_cgroup_ids(cgroup_path, "cgroup.threads", out, listed,
+				   arg);
 }
 
 int procutil_read_all_ids(const char *path, pid_t **out)

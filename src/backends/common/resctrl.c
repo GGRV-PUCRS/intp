@@ -69,8 +69,9 @@ static struct {
 	size_t n_pids;
 	const char *cgroup_path;
 
-	/* Its threads when the groups were last looked at. */
-	struct pid_list last;
+	/* Its threads when the groups were last looked at, and for a process
+	 * target the processes of all of them. */
+	struct pid_list last, procs;
 	unsigned long long last_at; /* in clock ticks since boot */
 	bool started;		    /* the groups have had all of them */
 	bool left_out;		    /* one was in none of the groups then */
@@ -216,6 +217,24 @@ static int pid_list_add(struct pid_list *l, pid_t pid)
 	return pid_list_append(l, &pid, 1);
 }
 
+/* Add the processes that a thread has started. */
+static int add_children(pid_t pid, pid_t tid, struct pid_list *l)
+{
+	char path[64];
+	int rc = 0, child;
+
+	snprintf(path, sizeof(path), "/proc/%d/task/%d/children", (int)pid,
+		 (int)tid);
+
+	FILE *f = procutil_open(path);
+
+	while (f && rc == 0 && fscanf(f, "%d", &child) == 1)
+		rc = pid_list_add(l, (pid_t)child);
+	if (f)
+		fclose(f);
+	return rc;
+}
+
 /* Append root and every transitive descendant TGID currently visible in
  * /proc, breadth-first via /proc/<pid>/task/<tid>/children. A process that
  * is in the list already came with its descendants.
@@ -242,50 +261,82 @@ static int collect_tree_via_proc(pid_t root, struct pid_list *l)
 		if (!td)
 			continue;
 
+		struct pid_list tids = {0};
 		struct dirent *e;
 
-		while ((e = readdir(td)) != NULL) {
-			if (e->d_name[0] == '.')
-				continue;
+		while (rc == 0 && (e = readdir(td)) != NULL) {
+			pid_t tid = (pid_t)atoi(e->d_name);
 
-			char children_path[320];
-
-			snprintf(children_path, sizeof(children_path),
-				 "/proc/%d/task/%s/children", (int)pid,
-				 e->d_name);
-
-			FILE *cf = procutil_open(children_path);
-
-			if (!cf)
-				continue;
-
-			int child;
-
-			while (rc == 0 && fscanf(cf, "%d", &child) == 1)
-				rc = pid_list_add(l, (pid_t)child);
-			fclose(cf);
+			if (tid > 0)
+				rc = pid_list_append(&tids, &tid, 1);
 		}
 		closedir(td);
+		/* When a thread ends, the first one of its process that lives
+		 * gets what it has started: read that one last, and when it
+		 * has ended by now, the next one again. */
+		for (size_t i = tids.n; rc == 0 && i > 0; i--)
+			rc = add_children(pid, tids.v[i - 1], l);
+		for (size_t i = 1;
+		     rc == 0 && i < tids.n && procutil_has_ended(tids.v[i - 1]);
+		     i++)
+			rc = add_children(pid, tids.v[i], l);
+		free(tids.v);
 	}
 	return rc;
 }
 
+static int cmp_tid(const void *a, const void *b)
+{
+	pid_t x = *(const pid_t *)a, y = *(const pid_t *)b;
+
+	return (x > y) - (x < y);
+}
+
+/* The threads of one cgroup were just listed. When one of them is new, add
+ * what the groups hold now: if it ends before all the cgroups are listed, it
+ * was there. */
+static void see_births(const pid_t *tids, size_t n, void *born)
+{
+	size_t i = 0;
+
+	while (i < n && bsearch(&tids[i], g_tgt.last.v, g_tgt.last.n,
+				sizeof(*tids), cmp_tid))
+		i++;
+	if (i == n)
+		return;
+	for (int g = 0; g < g_tgt.ctrl.n; g++) {
+		char tasks[RESCTRL_PATH_MAX];
+		pid_t *have;
+
+		in_group(tasks, g_tgt.ctrl.v[g].name, g_tgt.name, "tasks");
+
+		int n_have = procutil_read_all_ids(tasks, &have);
+
+		if (n_have > 0)
+			(void)pid_list_append(born, have, (size_t)n_have);
+		free(have);
+	}
+}
+
 /* The threads of the target: for a cgroup those of all below it too, for
- * processes those of their descendants too. What a process of a cgroup started
- * may be in another cgroup by now. */
-static int target_threads(const pid_t *pids, size_t n_pids,
-			  const char *cgroup_path, pid_t **out)
+ * processes those of their descendants too, which it adds to `procs`. What a
+ * process of a cgroup started may be in another cgroup by now. */
+static int target_threads(struct pid_list *procs, const char *cgroup_path,
+			  struct pid_list *born, pid_t **out)
 {
 	struct pid_list all = {0};
 	int rc = 0;
 
 	if (cgroup_path)
-		return procutil_read_all_cgroup_threads(cgroup_path, out);
-	for (size_t i = 0; rc == 0 && i < n_pids; i++)
-		rc = collect_tree_via_proc(pids[i], &all);
+		return procutil_list_cgroup_threads(cgroup_path, out,
+						    born ? see_births : NULL,
+						    born);
+	for (size_t i = 0; rc == 0 && i < procs->n; i++)
+		rc = collect_tree_via_proc(procs->v[i], &all);
 	if (rc == 0)
 		rc = perfev_target_threads(all.v, (int)all.n, out);
-	free(all.v);
+	free(procs->v);
+	*procs = all;
 	return rc;
 }
 
@@ -747,7 +798,8 @@ static void forget_target(void)
 {
 	remove_groups();
 	free(g_tgt.last.v);
-	g_tgt.last = (struct pid_list){0};
+	free(g_tgt.procs.v);
+	g_tgt.last = g_tgt.procs = (struct pid_list){0};
 }
 
 /* Put threads of one control group in the group that intp has in it. Returns
@@ -998,45 +1050,67 @@ static bool runs_since(pid_t tid, unsigned long long at)
 	return stat_field(tid, 22, &start) && start <= at;
 }
 
-/* Add the processes of the threads that were there the last time and still
- * run. */
-static int last_processes(struct pid_list *procs)
+/* Keep the processes that were there the last time and still run. That an ID
+ * goes to another process between this and the walk is not noticed: the kernel
+ * hands out all the others before it comes to one again. */
+static void keep_processes(void)
 {
-	int rc = 0;
+	size_t n = 0;
 
-	for (size_t i = 0; rc == 0 && i < g_tgt.last.n; i++) {
-		pid_t tid = g_tgt.last.v[i];
-		pid_t pid = runs_since(tid, g_tgt.last_at)
-				    ? procutil_read_tgid(tid)
-				    : 0;
+	for (size_t i = 0; i < g_tgt.procs.n; i++)
+		if (runs_since(g_tgt.procs.v[i], g_tgt.last_at))
+			g_tgt.procs.v[n++] = g_tgt.procs.v[i];
+	g_tgt.procs.n = n;
+}
+
+/* Add the processes of the threads that are in the groups, but not among
+ * those that were found: the parent of these has ended. */
+static int add_orphans(struct pid_list *in, pid_t *found, size_t n_found)
+{
+	pid_t *tids = malloc((in->n + 1) * sizeof(*tids));
+	int rc = tids ? 0 : -1;
+	size_t n = tids ? procutil_ids_missing(found, n_found, in->v, in->n,
+					       tids, in->n)
+			: 0;
+
+	for (size_t i = 0; rc == 0 && i < n; i++) {
+		pid_t pid = procutil_read_tgid(tids[i]);
 
 		if (pid > 0)
-			rc = pid_list_add(procs, pid);
+			rc = pid_list_add(&g_tgt.procs, pid);
 	}
+	free(tids);
 	return rc;
 }
 
 /* Look once whether the groups hold the threads of the target and, for a
  * cgroup, no others, and move those that are in the wrong place. For a process
- * target it looks for the threads of `procs`, and of what these started.
+ * target it looks for the threads of its processes, and of what these started.
  * Returns whether to look again, or -1 with errno when a thread that is there
  * cannot join, and adds those that joined and those that went back to *changed.
  * *moved: whether one that joined was in the groups the last time. */
-static int sync_once(const struct pid_list *procs, int *changed, bool *moved)
+static int sync_once(int *changed, bool *moved, bool again)
 {
-	struct pid_list in = {0};
+	struct pid_list in = {0}, born = {0};
 	pid_t *want = NULL, *news = NULL;
 	int n = 0, back, rc = -1;
 
+	if (again && g_tgt.last.n > 0)
+		qsort(g_tgt.last.v, g_tgt.last.n, sizeof(*g_tgt.last.v),
+		      cmp_tid);
 	/* Listed before the groups: what these threads start in between is in
 	 * them, and not one that is missing. */
-	if (g_tgt.cgroup_path || procs->n > 0)
-		n = target_threads(procs->v, procs->n, g_tgt.cgroup_path,
-				   &want);
+	if (g_tgt.cgroup_path || g_tgt.procs.n > 0)
+		n = target_threads(&g_tgt.procs, g_tgt.cgroup_path,
+				   again ? &born : NULL, &want);
 	if (n < 0 && errno == ESRCH && !g_tgt.cgroup_path && g_tgt.last.n > 0)
 		n = 0; /* the last one has just ended */
+
+	size_t n_procs = g_tgt.procs.n;
+
 	back = n < 0 ? -1 : read_groups(&in, want, (size_t)n);
-	if (back < 0)
+	if (back < 0 ||
+	    (!g_tgt.cgroup_path && add_orphans(&in, want, (size_t)n) != 0))
 		goto out;
 
 	size_t left = procutil_ids_missing(in.v, in.n, want, (size_t)n, want,
@@ -1049,6 +1123,7 @@ static int sync_once(const struct pid_list *procs, int *changed, bool *moved)
 	size_t n_new = procutil_ids_missing(g_tgt.last.v, g_tgt.last.n, want,
 					    left, news, left);
 
+	n_new = procutil_ids_missing(born.v, born.n, news, n_new, news, n_new);
 	rc = left > 0 || g_tgt.ctrl.n == 0 ? enrol(want, left) : 0;
 	/* More than the new ones have joined. One that is not new, and has not
 	 * joined, has ended. */
@@ -1058,15 +1133,19 @@ static int sync_once(const struct pid_list *procs, int *changed, bool *moved)
 	 * groups. One that went back may have been about to enter the cgroup:
 	 * a new thread is in its group first. And one of the cgroup that has
 	 * started and ended since the last time may have been in no group,
-	 * and may have left others. */
+	 * and may have left others. What a new orphan has started was not
+	 * looked for; one that the second look finds is newer than the first,
+	 * and there can be new ones all the time. */
 	rc = rc < 0 ? -1
-		    : rc > 0 || back > 0 || (g_tgt.cgroup_path && n_new > 0);
+		    : rc > 0 || back > 0 || (g_tgt.cgroup_path && n_new > 0) ||
+			      (!again && g_tgt.procs.n > n_procs);
 	free(g_tgt.last.v);
 	g_tgt.last = in;
 	g_tgt.last_at = ticks_since_boot();
 	in = (struct pid_list){0};
 out:
 	free(in.v);
+	free(born.v);
 	free(want);
 	free(news);
 	return rc;
@@ -1085,7 +1164,6 @@ out:
  * since they can be of its target, too. */
 static int sync_groups(void)
 {
-	struct pid_list procs = {0};
 	int again = 0, changed = 0, tries = 0;
 	bool moved = false;
 	static bool told;
@@ -1095,16 +1173,16 @@ static int sync_groups(void)
 	 * what it had the last time and has started since. Not all of that is
 	 * in the groups by inheritance: what a thread was about to start when
 	 * it joined is not, nor what somebody has moved. */
-	if (!g_tgt.cgroup_path)
-		again = !g_tgt.started && g_tgt.last.n == 0
-				? pid_list_append(&procs, g_tgt.pids,
-						  g_tgt.n_pids)
-				: last_processes(&procs);
+	if (g_tgt.started || g_tgt.last.n > 0) {
+		keep_processes();
+	} else if (!g_tgt.cgroup_path) {
+		g_tgt.procs.n = 0;
+		again = pid_list_append(&g_tgt.procs, g_tgt.pids, g_tgt.n_pids);
+	}
 	if (again == 0)
 		do
-			again = sync_once(&procs, &changed, &moved);
+			again = sync_once(&changed, &moved, tries > 0);
 		while (again > 0 && ++tries < SYNC_TRIES);
-	free(procs.v);
 	if (again > 0)
 		errno = EAGAIN;
 	if (again != 0 && *g_tgt.holder && !g_tgt.started) {

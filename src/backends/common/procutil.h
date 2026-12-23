@@ -86,6 +86,12 @@ int procutil_read_all_netdev(const char *path, struct netdev_entry **out);
 int procutil_read_all_diskstats(struct diskstats_entry **out);
 int procutil_read_all_cgroup_procs(const char *cgroup_path, pid_t **out);
 int procutil_read_all_cgroup_threads(const char *cgroup_path, pid_t **out);
+
+/* The same, and `listed` gets those of each cgroup right after they are read:
+ * with many cgroups, a thread can have ended when all have been read. */
+typedef void (*procutil_ids_fn)(const pid_t *ids, size_t n, void *arg);
+int procutil_list_cgroup_threads(const char *cgroup_path, pid_t **out,
+				 procutil_ids_fn listed, void *arg);
 int procutil_read_all_ids(const char *path, pid_t **out);
 
 /* The name in sysfs of the interface that has `name`, also as an alternative
