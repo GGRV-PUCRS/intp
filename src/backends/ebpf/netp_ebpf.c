@@ -13,8 +13,7 @@
  *   cgroup target : canonical bytes from the cgroup_skb counters.
  *	v3.3 reads them from agg_global — cgroup_skb is attached ONLY
  *	to the target cgroup, so agg_global.netp_* equals the target's
- *	bytes (the membw_est fidelity fix dropped the per-cgroup HASH
- *	update). Preserved as-is.
+ *	bytes. Preserved as-is.
  *   VM target	   : host tap iface in /proc/net/dev (cgroup_skb cannot
  *	see guest traffic).
  *   system-wide   : device-level bytes from net_dev_xmit /
