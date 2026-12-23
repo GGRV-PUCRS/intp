@@ -71,7 +71,7 @@ fi
 # splice().
 data=$(mktemp -p /dev/shm)
 out=$(mktemp)
-head -c 256M /dev/zero > "$data"
+head -c $((256 << 20)) /dev/zero > "$data"
 for _ in 1 2; do
     (echo 0 > "$cg/cgroup.procs"
         while :; do dd if="$data" of=/dev/null bs=1M 2> /dev/null; done) &

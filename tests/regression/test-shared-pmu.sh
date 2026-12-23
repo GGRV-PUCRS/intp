@@ -44,7 +44,7 @@ trap cleanup EXIT
 
 # Read more than an L3 holds, over and over, on one CPU. Not with cat, which
 # copies nothing where it uses splice().
-head -c 256M /dev/zero > "$data"
+head -c $((256 << 20)) /dev/zero > "$data"
 cpu=$(taskset -cp $$ | sed 's/.*: //; s/[,-].*//')
 taskset -c "$cpu" bash -c \
     "while :; do dd if='$data' of=/dev/null bs=1M 2> /dev/null; done" &

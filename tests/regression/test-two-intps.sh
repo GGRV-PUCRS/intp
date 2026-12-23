@@ -7,7 +7,8 @@
 #
 # A thread is in one monitoring group at a time. Through 0.11.0 the second
 # intp took the threads of the first one, and nobody looked after those of a
-# process target, so that mbw read about 0 from then on.
+# process target, so that mbw read about 0 from then on. Those of a cgroup went
+# to and fro, and each of the two read a part.
 #
 # Requires root, and a CPU with resctrl monitoring and allocation (77 =
 # skipped without): wired as the opt-in 'live' meson suite. The binary comes
@@ -71,7 +72,7 @@ data=$(mktemp -p /dev/shm)
 first=$(mktemp)
 second=$(mktemp)
 said=$(mktemp)
-head -c 256M /dev/zero > "$data"
+head -c $((256 << 20)) /dev/zero > "$data"
 (echo 0 > "$cg/in/cgroup.procs"
     while :; do dd if="$data" of=/dev/null bs=1M 2> /dev/null; done) &
 load=$!
