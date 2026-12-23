@@ -14,6 +14,8 @@
 
 #include <intp/intp.h>
 
+#include <sys/resource.h>
+
 #include <errno.h>
 #include <getopt.h>
 #include <limits.h>
@@ -181,6 +183,19 @@ static void print_version(void)
 static void print_help(void)
 {
 	fputs(usage_text, stdout);
+}
+
+/* The counters take several descriptors per CPU, or per thread of a
+ * process target. The usual soft limit of 1024 is too low for a host with
+ * a few hundred CPUs or a server with as many threads. */
+static void raise_fd_limit(void)
+{
+	struct rlimit rl;
+
+	if (getrlimit(RLIMIT_NOFILE, &rl) == 0 && rl.rlim_cur < rl.rlim_max) {
+		rl.rlim_cur = rl.rlim_max;
+		(void)setrlimit(RLIMIT_NOFILE, &rl);
+	}
 }
 
 static volatile sig_atomic_t g_running = 1;
@@ -446,6 +461,8 @@ static int run_sampling(const struct intp_options *opts,
 			const struct intp_serve_target *serve_tgt)
 {
 	struct intp_ctx *ctx = NULL;
+	raise_fd_limit();
+
 	int rc = intp_core_open_ex(opts, extras, &ctx);
 
 	if (rc) {

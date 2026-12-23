@@ -397,9 +397,11 @@ int intp_core_serve_prometheus_ex(struct intp_ctx *ctx,
 		inet_pton(AF_INET, "127.0.0.1", &sa.sin_addr);
 	}
 
+	/* MHD_USE_AUTO picks epoll or poll. The default, select(), refuses a
+	 * socket numbered 1024 or higher, and the counters come first. */
 	struct MHD_Daemon *d =
-		MHD_start_daemon(MHD_USE_INTERNAL_POLLING_THREAD, opts->port,
-				 NULL, NULL, &prom_handler, &st,
+		MHD_start_daemon(MHD_USE_AUTO | MHD_USE_INTERNAL_POLLING_THREAD,
+				 opts->port, NULL, NULL, &prom_handler, &st,
 				 MHD_OPTION_SOCK_ADDR,
 				 (const struct sockaddr *)&sa, MHD_OPTION_END);
 
