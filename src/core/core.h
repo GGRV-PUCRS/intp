@@ -14,7 +14,13 @@
  * metric through one specific kernel interface:
  *   probe()   — 0 if usable on this host (cheap, no side effects)
  *   init()    — 0 on success, allocates resources (fds, mon_groups, …)
- *   read()    — fills *out, returns 0 on success
+ *	and takes the baseline of a counter
+ *   read()    — fills *out with what the counters show over
+ *	interval_sec, the time since the backend last took its baseline,
+ *	takes a new one and returns 0. A negative return means that it
+ *	read nothing and left the baseline as it was, so the next value
+ *	covers this time too. INTP_CORE_REBASED means a new baseline and
+ *	no value.
  *   cleanup() — releases all resources, must be safe to call twice
  *
  * Concurrency: backends keep file-scope state (ported v2.1 design), so
@@ -124,6 +130,24 @@ struct intp_core_sample {
 
 const char *intp_core_status_str(enum intp_core_status s);
 
+/* What read() returns when it took a new baseline and has no value for this
+ * sample. The counter may have started over, as that of a cgroup that was
+ * removed and created again: what it counted before that is lost. */
+#define INTP_CORE_REBASED 1
+
+typedef int (*intp_core_read_fn)(struct intp_core_sample *out,
+				 double interval_sec);
+
+/* CLOCK_MONOTONIC, in seconds. */
+double intp_core_now(void);
+
+/* Call a backend's read() with the time since *base_at, when it last took
+ * its baseline, and move that when it takes a new one. A sample can cover
+ * more than one interval: the reading before it failed, or intp was held
+ * up. Returns what read() returned. */
+int intp_core_timed_read(intp_core_read_fn read, double *base_at,
+			 struct intp_core_sample *out);
+
 /* ------------------------------------------------------------------------ */
 /* Backend descriptor and linker-section registration (ADR-0001)             */
 /* ------------------------------------------------------------------------ */
@@ -180,7 +204,7 @@ struct intp_core_backend {
 	const char *(*defer)(void);
 	int (*probe)(void);
 	int (*init)(void);
-	int (*read)(struct intp_core_sample *out, double interval_sec);
+	intp_core_read_fn read;
 	void (*cleanup)(void);
 };
 
@@ -221,6 +245,7 @@ struct intp_core_selection {
 	const struct intp_core_backend *candidates[INTP_CORE_MAX_BACKENDS];
 	int n_candidates;
 	const struct intp_core_backend *active; /* NULL = unavailable */
+	double base_at; /* when it last took its baseline */
 	struct intp_core_rejection rejected[INTP_CORE_MAX_BACKENDS];
 	int n_rejected;
 	bool disabled; /* by operator */
@@ -335,7 +360,7 @@ int intp_core_registry_build(struct intp_ctx *ctx);
 int intp_core_select(struct intp_ctx *ctx);
 int intp_core_init_backends(struct intp_ctx *ctx);
 void intp_core_read_metric(struct intp_core_selection *sel,
-			   struct intp_core_sample *out, double interval_sec);
+			   struct intp_core_sample *out);
 /* The value (percent) the named metric read last, or NAN when it has not
  * been read or its last read was unavailable. Metrics are read in
  * intp_core_metric_short_names order, so a proxy backend repeats a metric

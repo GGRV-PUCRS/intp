@@ -42,7 +42,6 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <time.h>
 #include <unistd.h>
 
 #include "../../core/core.h"
@@ -140,14 +139,6 @@ double netp_link_share(struct netp_ifaces *prev, struct netp_ifaces *cur,
 	double v = (double)d / sec / (double)speed_bps * 100.0;
 
 	return v > 99.0 ? 99.0 : v;
-}
-
-static double now_sec(void)
-{
-	struct timespec ts;
-
-	clock_gettime(CLOCK_MONOTONIC, &ts);
-	return (double)ts.tv_sec + (double)ts.tv_nsec / 1e9;
 }
 
 /* Append the interfaces of a /proc/<pid>/net/dev: `only`, or every one but
@@ -276,7 +267,7 @@ static int sysfs_iface(const char *name, struct netp_ifaces *l)
  * partial. */
 static int sysfs_ifaces(const char *only, struct netp_ifaces *l)
 {
-	l->at = now_sec();
+	l->at = intp_core_now();
 	if (only && only[0])
 		return sysfs_iface(only, l) != 0 && out_of_resources() ? -1 : 0;
 
@@ -380,7 +371,7 @@ static struct {
 
 static int procfs_ifaces(const char *only, struct netp_ifaces *l)
 {
-	l->at = now_sec();
+	l->at = intp_core_now();
 	if (netdev_ifaces("/proc/net/dev", 0, only, l) == 0)
 		return 0;
 	netp_ifaces_free(l);
@@ -492,7 +483,7 @@ static int cgroup_ifaces(struct netp_ifaces *l)
 	int n_pids = t->n_pids, n = 0;
 	pid_t *members = NULL;
 
-	l->at = now_sec();
+	l->at = intp_core_now();
 	if (t->cgroup_path)
 		n_pids = procutil_read_all_cgroup_procs(t->cgroup_path,
 							&members);

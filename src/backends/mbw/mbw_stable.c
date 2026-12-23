@@ -120,7 +120,7 @@ static int resctrl_read_(struct intp_core_sample *out, double interval_sec)
 
 	mb.prev_bytes = now;
 	if (held != 0)
-		return -1;
+		return INTP_CORE_REBASED;
 
 	double bps = (double)delta / interval_sec;
 	double v = bps / (double)mb.max_bps * 100.0;

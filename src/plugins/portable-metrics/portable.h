@@ -53,8 +53,7 @@ int intp_portable_select_and_init(void);
 /* Read metric i. Fills *out; on any failure (no active backend, read
  * error, out-of-range i) reports INTP_CORE_UNAVAILABLE with value NAN.
  * Safe to call without a prior intp_portable_select_and_init(). */
-void intp_portable_read(size_t i, struct intp_core_sample *out,
-			double interval_sec);
+void intp_portable_read(size_t i, struct intp_core_sample *out);
 
 /* Operator override (--force-backend metric:backend_id), recorded before
  * intp_portable_select_and_init(): the named backend is bound if its

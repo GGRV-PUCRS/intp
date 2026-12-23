@@ -90,7 +90,7 @@ struct portable_backend {
 	unsigned int lineage; /* enum intp_core_lineage; 0 = stable */
 	int (*probe)(void);
 	int (*init)(void);
-	int (*read)(struct intp_core_sample *out, double interval_sec);
+	intp_core_read_fn read; /* the contract of the core backends */
 	void (*cleanup)(void);
 };
 
@@ -100,6 +100,7 @@ struct portable_metric {
 	int n_backends;
 	struct portable_backend *active; /* selected at probe time */
 	struct portable_backend *forced; /* --force-backend, or NULL */
+	double base_at; /* when the active one last took its baseline */
 };
 
 /* ------------------------------------------------------------------ shared
@@ -1602,21 +1603,20 @@ int intp_portable_select_and_init(void)
 	for (size_t i = 0; i < INTP_PORTABLE_COUNT; i++) {
 		struct portable_metric *m = portable_all[i];
 
-		if (m->forced && portable_bind_forced(m) == 0) {
-			any++;
-			continue;
+		if (!m->forced || portable_bind_forced(m) != 0) {
+			portable_select_backend(m);
+			if (!m->active || portable_init_metric(m) != 0)
+				continue;
 		}
-		portable_select_backend(m);
-		if (m->active && portable_init_metric(m) == 0)
-			any++;
+		m->base_at = intp_core_now();
+		any++;
 	}
 	return any > 0 ? 0 : -ENODEV;
 }
 
 /* Ported metric_read(): a failing read degrades to unavailable for the
  * tick rather than emitting stale or zero values. */
-void intp_portable_read(size_t i, struct intp_core_sample *out,
-			double interval_sec)
+void intp_portable_read(size_t i, struct intp_core_sample *out)
 {
 	if (!out)
 		return;
@@ -1632,7 +1632,7 @@ void intp_portable_read(size_t i, struct intp_core_sample *out,
 
 	if (!m->active || !m->active->read)
 		return;
-	if (m->active->read(out, interval_sec) != 0) {
+	if (intp_core_timed_read(m->active->read, &m->base_at, out) != 0) {
 		out->status = INTP_CORE_UNAVAILABLE;
 		out->backend_id = m->active->backend_id;
 	}

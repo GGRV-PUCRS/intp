@@ -82,7 +82,7 @@ int main(void)
 	INTP_EXPECT(proxy->read(&o, 1.0) != 0);
 
 	fake_value = 37.5;
-	intp_core_read_metric(&mr, &s, 1.0);
+	intp_core_read_metric(&mr, &s);
 	INTP_EXPECT_EQ(proxy->read(&o, 1.0), 0);
 	INTP_EXPECT(near(o.value, 37.5));
 	INTP_EXPECT_EQ(o.status, INTP_CORE_PROXY);
@@ -91,13 +91,13 @@ int main(void)
 	INTP_EXPECT(near(o.value, 37.5));
 
 	fake_value = 120.0;
-	intp_core_read_metric(&mr, &s, 1.0);
+	intp_core_read_metric(&mr, &s);
 	INTP_EXPECT_EQ(proxy->read(&o, 1.0), 0);
 	INTP_EXPECT(near(o.value, 99.0));
 
 	/* llcmr unavailable this sample: so is the proxy. */
 	fake_rc = -1;
-	intp_core_read_metric(&mr, &s, 1.0);
+	intp_core_read_metric(&mr, &s);
 	INTP_EXPECT(proxy->read(&o, 1.0) != 0);
 
 	intp_core_set_llcmr_family(NULL);

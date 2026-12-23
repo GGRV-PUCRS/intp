@@ -96,7 +96,6 @@ int intp_core_buf_append(struct intp_sample_buffer *buf, const char *name,
  * and read high. The values read here are discarded. */
 static void start_first_interval(struct intp_ctx *ctx)
 {
-	double interval_sec = (double)ctx->opts.interval_ms / 1000.0;
 	struct intp_core_sample s;
 
 	clock_gettime(CLOCK_MONOTONIC, &ctx->next_deadline);
@@ -104,10 +103,10 @@ static void start_first_interval(struct intp_ctx *ctx)
 	ctx->deadline_armed = true;
 
 	for (size_t m = 0; m < INTP_CORE_METRICS_COUNT; m++)
-		intp_core_read_metric(&ctx->sel[m], &s, interval_sec);
+		intp_core_read_metric(&ctx->sel[m], &s);
 	if (ctx->portable_enabled)
 		for (size_t i = 0; i < intp_portable_count(); i++)
-			intp_portable_read(i, &s, interval_sec);
+			intp_portable_read(i, &s);
 }
 
 /**
@@ -133,13 +132,11 @@ int intp_core_sample(struct intp_ctx *ctx, struct intp_sample *out)
 		return -rc;
 	timespec_add_ms(&ctx->next_deadline, ctx->opts.interval_ms);
 
-	double interval_sec = (double)ctx->opts.interval_ms / 1000.0;
-
 	ctx->buf.len = 0;
 	for (size_t m = 0; m < INTP_CORE_METRICS_COUNT; m++) {
 		struct intp_core_sample s;
 
-		intp_core_read_metric(&ctx->sel[m], &s, interval_sec);
+		intp_core_read_metric(&ctx->sel[m], &s);
 
 		if (s.status == INTP_CORE_UNAVAILABLE || isnan(s.value)) {
 			intp_core_buf_append(&ctx->buf,
@@ -164,7 +161,7 @@ int intp_core_sample(struct intp_ctx *ctx, struct intp_sample *out)
 			enum intp_unit unit = intp_portable_unit(i);
 			const char *name = intp_portable_name(i);
 
-			intp_portable_read(i, &s, interval_sec);
+			intp_portable_read(i, &s);
 
 			if (s.status == INTP_CORE_UNAVAILABLE ||
 			    isnan(s.value)) {

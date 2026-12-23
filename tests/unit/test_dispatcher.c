@@ -56,23 +56,33 @@ static const struct intp_core_backend fake_fifty = {
 INTP_BACKEND_REGISTER(fake_fifty);
 
 /* A backend for "llcocc" that works as the real ones do: it returns what
- * accrued since it was last read. Here that is time, 10% per interval. */
-static struct timespec accrual_prev;
+ * accrued since it last took its baseline. Here that is time, so the value
+ * is 10% whatever the sample covers. It can fail, or start over. */
+static double accrual_prev;
+static int accrual_fail;   /* so many readings from now on */
+static int accrual_rebase; /* at the next one */
 
 static int accrual_init(void)
 {
-	return clock_gettime(CLOCK_MONOTONIC, &accrual_prev);
+	accrual_prev = intp_core_now();
+	return 0;
 }
 
 static int accrual_read(struct intp_core_sample *out, double interval_sec)
 {
-	struct timespec now;
+	if (accrual_fail > 0) {
+		accrual_fail--;
+		return -1;
+	}
 
-	clock_gettime(CLOCK_MONOTONIC, &now);
-	double sec = (double)(now.tv_sec - accrual_prev.tv_sec) +
-		     (double)(now.tv_nsec - accrual_prev.tv_nsec) / 1e9;
+	double now = intp_core_now();
+	double sec = now - accrual_prev;
 
 	accrual_prev = now;
+	if (accrual_rebase) {
+		accrual_rebase = 0;
+		return INTP_CORE_REBASED;
+	}
 	out->value = 10.0 * sec / interval_sec;
 	out->status = INTP_CORE_OK;
 	out->backend_id = "fake_accrual";
@@ -95,6 +105,37 @@ static const struct intp_core_backend fake_accrual = {
 };
 
 INTP_BACKEND_REGISTER(fake_accrual);
+
+/* Take a sample. The value of fake_accrual in it, 0 when it has none, or -1
+ * when there is no sample. */
+static double accrual_sample(struct intp_ctx *ctx)
+{
+	struct intp_sample s;
+
+	if (intp_sample(ctx, &s) != 0)
+		return -1;
+
+	const struct intp_metric_value *v =
+		intp_sample_find(&s, INTP_METRIC_LLCOCC);
+
+	return v && v->kind != INTP_VALUE_NONE ? v->d : 0;
+}
+
+static int reads_ten_percent(struct intp_ctx *ctx)
+{
+	double v = accrual_sample(ctx);
+
+	return v > 0.05 && v < 0.2;
+}
+
+static int reads_nothing(struct intp_ctx *ctx, int samples)
+{
+	int ok = 1;
+
+	while (samples-- > 0)
+		ok &= accrual_sample(ctx) == 0;
+	return ok;
+}
 
 int main(void)
 {
@@ -191,6 +232,24 @@ int main(void)
 	/* host string is populated. */
 	INTP_EXPECT_NOT_NULL(s.host);
 	INTP_EXPECT(strlen(s.host) > 0);
+
+	/* --- a value is the mean over the time it covers --- */
+	/* The one after samples without a reading covers them too. */
+	accrual_fail = 3;
+	INTP_EXPECT(reads_nothing(ctx, 3));
+	INTP_EXPECT(reads_ten_percent(ctx));
+
+	/* Unless the counter started over: that sample has no value, and
+	 * the next one covers one interval. */
+	accrual_fail = 3;
+	accrual_rebase = 1;
+	INTP_EXPECT(reads_nothing(ctx, 4));
+	INTP_EXPECT(reads_ten_percent(ctx));
+
+	/* A program that is held up, or calls late, gets the mean as well. */
+	late = (struct timespec){.tv_nsec = 450 * 1000 * 1000};
+	nanosleep(&late, NULL);
+	INTP_EXPECT(reads_ten_percent(ctx));
 
 	intp_close(ctx);
 

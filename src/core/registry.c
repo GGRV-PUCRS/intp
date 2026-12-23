@@ -20,6 +20,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 #include "core.h"
 
@@ -121,6 +122,25 @@ const char *intp_core_status_str(enum intp_core_status s)
 	default:
 		return "unavailable";
 	}
+}
+
+double intp_core_now(void)
+{
+	struct timespec ts;
+
+	clock_gettime(CLOCK_MONOTONIC, &ts);
+	return (double)ts.tv_sec + (double)ts.tv_nsec / 1e9;
+}
+
+int intp_core_timed_read(intp_core_read_fn read, double *base_at,
+			 struct intp_core_sample *out)
+{
+	double now = intp_core_now();
+	int rc = read(out, now - *base_at);
+
+	if (rc >= 0)
+		*base_at = now;
+	return rc;
 }
 
 static bool backend_disabled(const struct intp_ctx *ctx,
@@ -372,6 +392,7 @@ int intp_core_init_backends(struct intp_ctx *ctx)
 		}
 
 		sel->active = bound;
+		sel->base_at = intp_core_now();
 		if (bound)
 			ctx->n_active++;
 	}
@@ -419,7 +440,7 @@ const char *intp_llcmr_event_family(void)
 }
 
 void intp_core_read_metric(struct intp_core_selection *sel,
-			   struct intp_core_sample *out, double interval_sec)
+			   struct intp_core_sample *out)
 {
 	if (!out)
 		return;
@@ -429,7 +450,7 @@ void intp_core_read_metric(struct intp_core_selection *sel,
 	out->note = NULL;
 
 	if (sel && sel->active && sel->active->read &&
-	    sel->active->read(out, interval_sec) != 0) {
+	    intp_core_timed_read(sel->active->read, &sel->base_at, out) != 0) {
 		out->status = INTP_CORE_UNAVAILABLE;
 		out->backend_id = sel->active->id;
 	}

@@ -71,14 +71,14 @@ static void test_read_without_init_reports_unavailable(void)
 	for (size_t i = 0; i <= intp_portable_count(); i++) {
 		struct intp_core_sample s;
 
-		intp_portable_read(i, &s, 1.0);
+		intp_portable_read(i, &s);
 		INTP_EXPECT_EQ(s.status, INTP_CORE_UNAVAILABLE);
 		INTP_EXPECT(isnan(s.value));
 		INTP_EXPECT_NOT_NULL(s.backend_id);
 	}
 
 	/* NULL out must be tolerated. */
-	intp_portable_read(0, NULL, 1.0);
+	intp_portable_read(0, NULL);
 
 	/* Cleanup without init is idempotent and safe. */
 	intp_portable_cleanup();

@@ -180,6 +180,11 @@ void intp_close(struct intp_ctx *ctx);
  * intp_sample — collect one sample.
  *
  * Blocks until the next sample is ready (subject to opts.interval_ms).
+ * Each value is the mean since the metric was last read: over one
+ * interval, or over more after a sample in which it could not be read, or
+ * when the call comes late. llcocc is the occupancy of the cache at the
+ * time of the call.
+ *
  * The returned struct's lifetime is tied to ctx; do not free its
  * fields. Subsequent calls overwrite the buffer.
  *
