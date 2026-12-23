@@ -52,15 +52,15 @@ allows):
 | `intp`                  | The CLI binary and manpage. Depends on `libintp0`.              |
 | `libintp0`              | The shared library `libintp.so.0`. Runtime-linkable.            |
 | `libintp-dev`           | Public headers, `intp.pc`, static lib (if built).               |
-| `intp-doc`              | The `docs/` tree as installed `share/doc/intp/`.                |
-| `intp-plugin-gpu-nvml`  | NVIDIA GPU plugin (often a *contrib* / *non-free* repo).        |
-| `intp-plugin-gpu-rocm`  | AMD GPU plugin.                                                 |
-| `intp-plugin-gpu-zes`   | Intel GPU plugin.                                               |
-| `intp-plugin-db-*`      | Database plugins (one sub-package per database).                |
+| `intp-doc`              | The user and design documents, in `share/doc/intp/`.            |
 
-A static-binary release (`intp-static-x86_64.tar.gz`) is attached to
-each GitHub release as a fallback for users on distros where `intp`
-hasn't landed yet. It is not the recommended distribution path.
+Later plugins get one package each, `intp-plugin-<name>`, so that their
+dependencies stay out of the base package. There is none yet.
+
+A tarball with the binary is attached to each GitHub release, as a
+fallback for users on distros where `intp` hasn't landed yet (see
+[Static-binary release](#static-binary-release)). It is not the
+recommended distribution path.
 
 ---
 
@@ -120,9 +120,7 @@ because the code keeps byte rates in a `long`. The test suite passes on
 all six, natively on amd64 and under qemu-user on the others; the BPF
 objects were loaded on amd64 only.
 
-Optional builds (`gpu-nvml`, `otel`, etc.) get their own
-`Build-Depends:` lines under separate `Build-Profiles:` so they don't
-gate the base build.
+`-Dwith_otel` needs libcurl and stays off in the package.
 
 ### Lintian
 
@@ -189,7 +187,7 @@ ln -s packaging/debian debian
 
 # binary build + lintian locally
 dpkg-buildpackage -us -uc
-lintian -EvIL +pedantic ../intp_0.10.0-1_amd64.changes
+lintian --profile debian -EvIL +pedantic ../intp_0.10.0-1_amd64.changes
 
 # source packages for jammy, noble and resolute from one orig tarball
 # (after the remote gate passes and the tag is stamped on main)
@@ -292,8 +290,7 @@ Notes for the Launchpad build environment:
 - noble has `linux-bpf-dev` only in its updates and security pockets,
   which PPA builds use by default.
 - `jammy` (22.04) cannot build eBPF from its archive (libbpf 0.5 <
-  0.8, no standalone `bpftool`, and Launchpad resolves only the first
-  alternative of a Build-Depends entry). `make-source-package.sh`
+  0.8, no standalone `bpftool`). `make-source-package.sh`
   applies a jammy variant to its temporary `debian/` copy: no clang,
   bpftool, libbpf-dev or linux-bpf-dev, and an empty `EBPF_ARCHES`, so
   `-Dwith_ebpf=disabled`. The binary stays
@@ -303,7 +300,7 @@ Notes for the Launchpad build environment:
   which carry at most the `/usr/sbin/bpftool` wrapper. The noble variant
   names `linux-tools-generic` alone, which installs a versioned
   `/usr/lib/linux-tools/<kver>/bpftool` that the meson probe finds.
-  `packaging/debian/control` keeps `bpftool` first for Debian.
+  `packaging/debian/control` names `bpftool`, a real package in Debian.
 
 ---
 
@@ -311,7 +308,8 @@ Notes for the Launchpad build environment:
 
 ### Source layout
 
-`packaging/rpm/intp.spec` is a single-file spec.
+Not written yet. The plan is a single-file spec, `packaging/rpm/intp.spec`,
+along these lines:
 
 ```
 %global meson_options -Dwith_tests=true -Dwith_examples=false
@@ -357,7 +355,8 @@ package via the standard `fedpkg` workflow.
 
 ### Source layout
 
-`packaging/arch/PKGBUILD` is the standard PKGBUILD.
+Not written yet. The plan is a standard `packaging/arch/PKGBUILD`, along
+these lines:
 
 ```bash
 pkgname=intp
@@ -403,8 +402,8 @@ package() {
 
 ## Alpine
 
-`packaging/alpine/APKBUILD` follows Alpine conventions. Two
-gotchas:
+Not written yet. `packaging/alpine/APKBUILD` is to follow Alpine
+conventions. Two gotchas:
 
 - **musl-clean:** any glibc-only call site (e.g. `strlcpy` was
   glibc-only until recently) breaks here first. CI runs an Alpine
@@ -418,9 +417,10 @@ Submit via the standard `aports` workflow.
 
 ## Nix / NixOS
 
-`packaging/nix/default.nix` is a standard `mkDerivation`. A `flake.nix`
-lands post-1.0. The hermetic nature of Nix builds is a forcing
-function for build-determinism cleanups; we welcome bug reports here.
+Not written yet. The plan is a standard `mkDerivation` in
+`packaging/nix/default.nix`, and a `flake.nix` after 1.0. The hermetic
+nature of Nix builds is a forcing function for build-determinism
+cleanups; we welcome bug reports here.
 
 ---
 
@@ -470,8 +470,7 @@ in a way that breaks the distro package.
   capabilities, but the integration model with Flatpak's permission
   system is worth exploring.
 - **Container image** — a minimal `intp:latest` for use as a
-  Kubernetes DaemonSet image, mirroring the Helm chart in
-  `integrations/k8s/`.
+  Kubernetes DaemonSet image.
 
 These are not on the critical path; they will land as PRs from
 maintainers who care about a specific channel.

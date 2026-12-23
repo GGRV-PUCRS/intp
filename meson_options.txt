@@ -28,28 +28,28 @@ option(
     'with_gpu_nvml',
     type: 'boolean',
     value: false,
-    description: 'Build the NVIDIA GPU plugin (intp-plugin-gpu-nvml). Requires the NVML SDK.',
+    description: 'Reserved for an NVIDIA GPU plugin. Builds nothing yet.',
 )
 
 option(
     'with_gpu_rocm',
     type: 'boolean',
     value: false,
-    description: 'Build the AMD GPU plugin (intp-plugin-gpu-rocm). Requires ROCm SMI.',
+    description: 'Reserved for an AMD GPU plugin. Builds nothing yet.',
 )
 
 option(
     'with_gpu_zes',
     type: 'boolean',
     value: false,
-    description: 'Build the Intel GPU plugin (intp-plugin-gpu-zes). Requires Level Zero Sysman.',
+    description: 'Reserved for an Intel GPU plugin. Builds nothing yet.',
 )
 
 option(
     'with_otel',
     type: 'boolean',
     value: false,
-    description: 'Reserved: the OTLP/HTTP+JSON metrics exporter (libcurl-based) ships as an out-of-tree output-sink plugin (see docs/design/0011-otlp-output-sink.md). No in-tree sink is built yet.',
+    description: 'Build the OpenTelemetry output (--format otlp, OTLP over HTTP with JSON) into the intp program. Requires libcurl.',
 )
 
 option(

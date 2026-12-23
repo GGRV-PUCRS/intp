@@ -69,7 +69,7 @@ body:
     attributes:
       label: Known workaround (if any)
       description: |
-        e.g. "build with `--without-ebpf`", "running with `CAP_PERFMON` instead of root",
+        e.g. "build with `-Dwith_ebpf=disabled`", "running with `CAP_PERFMON` instead of root",
         "downgrade the kernel-libbpf-version to X".
 
   - type: input

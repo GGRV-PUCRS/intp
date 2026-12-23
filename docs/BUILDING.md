@@ -49,22 +49,19 @@ The rest of this document is about *how to get those dependencies*.
 
 ### Required when `with_prometheus` is enabled
 
-- `libmicrohttpd` (or your chosen HTTP server library) — for the
-  `/metrics` endpoint when running in serve mode.
+- `libmicrohttpd` — for the `/metrics` endpoint of `intp --serve`.
 
 ### Required when `with_otel` is enabled
 
-- `protobuf-compiler` and `libprotobuf-dev` — for OTLP message
-  encoding.
-- `grpc` and `libgrpc++-dev` — only when using OTLP/gRPC; OTLP/HTTP
-  works without grpc.
+- `libcurl` with development headers (`libcurl4-openssl-dev` or
+  equivalent) — it posts OTLP over HTTP. The install commands below leave
+  it out, because the option is off by default.
 
-### Required when `with_tests` is enabled
+### For development
 
-- `criterion` (preferred) **or** the in-tree minimal harness —
-  unit-test framework.
-- `python3` ≥ 3.10 — fixture loader and orchestration scripts.
-- `cppcheck`, `shellcheck`, `clang-format` ≥ 14 — for the lint pass.
+The test suite needs nothing else. The install commands below also bring
+`cppcheck`, `shellcheck` and `clang-format` (≥ 14) for the lint pass, and
+`python3` (≥ 3.10) for the release gates in `bench/gates/`.
 
 ---
 
@@ -79,17 +76,16 @@ sudo apt install -y \
     libbpf-dev bpftool \
     libelf-dev zlib1g-dev \
     libmicrohttpd-dev \
-    protobuf-compiler libprotobuf-dev \
-    libgrpc++-dev \
-    python3 python3-pytest \
+    python3 \
     cppcheck shellcheck clang-format
 ```
 
 On Ubuntu 22.04 and 24.04, install `linux-tools-generic` instead of
 `bpftool`.
 
-Debian 11 (bullseye) and Ubuntu 22.04 have a `libbpf-dev` older than
-0.8, so the default build there leaves the eBPF backends out.
+Ubuntu 22.04 has a `libbpf-dev` older than 0.8, so the default build
+there leaves the eBPF backends out. Debian 11 (bullseye) also needs a
+newer Meson than its own 0.56.
 
 ### Fedora / RHEL / CentOS Stream
 
@@ -100,9 +96,7 @@ sudo dnf install -y \
     libbpf-devel bpftool \
     elfutils-libelf-devel zlib-devel \
     libmicrohttpd-devel \
-    protobuf-compiler protobuf-devel \
-    grpc-devel grpc-cpp \
-    python3 python3-pytest \
+    python3 \
     cppcheck ShellCheck clang-tools-extra
 ```
 
@@ -115,8 +109,7 @@ sudo pacman -S --needed \
     libbpf bpf \
     libelf zlib \
     libmicrohttpd \
-    protobuf grpc \
-    python python-pytest \
+    python \
     cppcheck shellcheck clang
 ```
 
@@ -129,8 +122,7 @@ sudo apk add \
     libbpf-dev bpftool \
     elfutils-dev zlib-dev \
     libmicrohttpd-dev \
-    protobuf-dev grpc-dev \
-    python3 py3-pytest \
+    python3 \
     cppcheck shellcheck clang-extra-tools
 ```
 
@@ -146,8 +138,7 @@ nix-shell -p meson ninja pkg-config \
              libbpf bpftools \
              elfutils zlib \
              libmicrohttpd \
-             protobuf grpc \
-             python3 python3Packages.pytest \
+             python3 \
              cppcheck shellcheck clang-tools
 ```
 
@@ -169,10 +160,10 @@ meson configure build -Dwith_ebpf=disabled
 | `with_ebpf`       | `auto`       | `enabled` / `disabled` / `auto` — eBPF backends.   |
 | `vmlinux_h`       | `auto`       | `auto` / `host` / a path — kernel types for eBPF.  |
 | `with_bpftrace`   | `false`      | Build the bpftrace plugin (a stub; not packaged).  |
-| `with_gpu_nvml`   | `false`      | NVIDIA GPU plugin (requires NVML SDK).             |
-| `with_gpu_rocm`   | `false`      | AMD GPU plugin (requires ROCm).                    |
-| `with_gpu_zes`    | `false`      | Intel GPU plugin (requires Level Zero).            |
-| `with_otel`       | `false`      | OpenTelemetry OTLP output sink.                    |
+| `with_gpu_nvml`   | `false`      | Reserved for an NVIDIA GPU plugin; builds nothing yet. |
+| `with_gpu_rocm`   | `false`      | Reserved for an AMD GPU plugin; builds nothing yet. |
+| `with_gpu_zes`    | `false`      | Reserved for an Intel GPU plugin; builds nothing yet. |
+| `with_otel`       | `false`      | OpenTelemetry output (`--format otlp`).            |
 | `with_prometheus` | `true`       | Prometheus exposition output sink.                 |
 | `with_tests`      | `true`       | Build the test suite.                              |
 | `with_examples`   | `false`      | Build `examples/` programs.                        |
@@ -212,9 +203,10 @@ only. A `host` or path that is not usable stops the setup, even with
 
 ## Cross-compiling
 
-Meson handles cross-compilation via *cross files*. On Debian and Ubuntu
-it writes one for a cross toolchain (here `crossbuild-essential-arm64`,
-`dpkg-dev` and the `:arm64` development packages):
+Meson handles cross-compilation via *cross files*. On Debian and Ubuntu,
+Meson 0.62 or newer writes one for a cross toolchain. For arm64, first
+install `crossbuild-essential-arm64`, `dpkg-dev`, `pkgconf:arm64` and the
+`:arm64` development packages:
 
 ```bash
 meson env2mfile --cross --debarch arm64 -o arm64.ini
@@ -261,7 +253,8 @@ Default layout under `--prefix=/usr/local`:
 ```
 
 `meson install` does not install the `docs/` tree. The Debian
-`intp-doc` package does, under `/usr/share/doc/intp/` (gzipped when
+`intp-doc` package installs the user and design documents, without this
+guide and PACKAGING.md, under `/usr/share/doc/intp/` (gzipped when
 large, as Debian policy asks).
 
 For distro packagers, the Debian rules file uses `--prefix=/usr` with
@@ -273,11 +266,11 @@ For distro packagers, the Debian rules file uses `--prefix=/usr` with
 ## Common build problems
 
 **"libbpf X.Y found, need ≥ 0.8"** — your distro's `libbpf-dev` is too
-old. This is the common case on Ubuntu 22.04 (libbpf 0.5), Debian 11,
-and RHEL 8. With the default `-Dwith_ebpf=auto`, meson disables eBPF
-quietly and prints an `intp: --` message at configure time; the
-build still succeeds via the pure-C path. With `-Dwith_ebpf=enabled`,
-meson fails loudly. Three ways forward, in order of recommendation:
+old. This is the common case on Ubuntu 22.04 (libbpf 0.5). With the
+default `-Dwith_ebpf=auto`, meson disables eBPF quietly and prints an
+`intp: --` message at configure time; the build still succeeds via the
+pure-C path. With `-Dwith_ebpf=enabled`, meson fails loudly. Three ways
+forward, in order of recommendation:
 
 1. **Build with `-Dwith_ebpf=disabled`** (production on older LTS).
    The pure-C backend covers all seven metrics with slightly lower

@@ -160,7 +160,7 @@ it. This is one reason variant selection in Stage 1 matters.
 > 24.04 and 26.04 containers (amd64), 0.10.1 passes the three
 > autopkgtest smoke commands, samples a process with the metrics an
 > unprivileged container can read, and purges without leftovers.
-> Workflow: [PACKAGING.md](PACKAGING.md).
+> Workflow: [PACKAGING.md](https://github.com/GGRV-PUCRS/intp/blob/main/docs/PACKAGING.md).
 
 **Gate:** Stage 3 produces a `.deb` that installs cleanly on Ubuntu
 LTS releases (22.04, 24.04 and 26.04).

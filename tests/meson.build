@@ -8,7 +8,7 @@
 #   - integration  CLI-level smoke tests that exercise the actual
 #                  intp binary against canned fixtures.
 #
-# A fourth suite (`live`) lives under tests/integration/live/ and
+# A fourth suite (`live`) lives under tests/regression/ and
 # requires root + a real kernel; it is opt-in via
 # `meson test --suite live` and is not run by default.
 

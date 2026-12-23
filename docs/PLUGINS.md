@@ -20,8 +20,9 @@ strong justification (see [GOVERNANCE.md](../GOVERNANCE.md) and
 | `metric_provider` | You are adding *new* metrics — GPU, DB, vector, app, custom.                  |
 | `output_sink`     | You are adding an output format we don't ship in tree.                        |
 
-Most contributors write `metric_provider` plugins. The other two are
-rarer.
+Only `metric_provider` plugins load today. The other two kinds are part of
+the interface, but the loader still skips them, with a message under
+`-v`.
 
 ---
 
@@ -48,8 +49,8 @@ The descriptor includes:
   only).
 - **Capabilities required**: file paths, sysfs nodes, kernel features
   (`CAP_PERFMON`, `CAP_BPF`), minimum kernel version, vendor
-  constraints. The loader cross-references these against the running
-  system before letting the plugin register.
+  constraints. See [Capability declarations](#capability-declarations)
+  for the ones the loader checks.
 - **Vtable**: function pointers the registry calls.
 
 The full struct lives in
@@ -69,14 +70,18 @@ In order:
 5. `$XDG_DATA_HOME/intp/plugins/` (defaulting to
    `~/.local/share/intp/plugins/`).
 
-Only files named `intp-plugin-<name>.so` are loaded. Disable a plugin
-without uninstalling it: `--disable-plugin=<name>`. Enable only specific
-plugins: `--enable-plugin=<name>,<name>`. `intp -v` says why a plugin
-was not loaded.
+Only files named `intp-plugin-<name>.so` are loaded. The directory and
+the file must belong to root, or to you for 1, 2 and 5, and must not be
+writable by everyone; in 3 and 4 they must not be writable by a group
+either. A setuid `intp` skips 1, 2 and 5.
 
-Distro packagers ship each plugin as its own `.deb` / `.rpm` /
-`PKGBUILD` (e.g. `intp-plugin-gpu-nvml`, `intp-plugin-db-postgres`),
-so installing them is `apt install intp-plugin-<name>`.
+If two directories have a plugin with the same name, the first one found
+is used. Disable a plugin without uninstalling it:
+`--disable-plugin=<name>`. Enable only specific plugins:
+`--enable-plugin=<name>,<name>`. `intp -v` says why a plugin was not
+loaded.
+
+A distribution package of a plugin is best named `intp-plugin-<name>`.
 
 ---
 
@@ -91,9 +96,9 @@ so installing them is `apt install intp-plugin-<name>`.
   of supported ABI versions in their descriptor; the loader picks the
   highest compatible one.
 
-`tests/plugin-abi/` runs `abidiff` against the previous tagged release
-on every PR, and a breaking change blocks the merge unless the PR also
-bumps the major version and adds an ADR.
+CI runs `abidiff` against the latest release tag on pull requests that
+change the public headers or the library. Before 1.0 it only reports;
+from 1.0 on, a breaking change also needs a new major version and an ADR.
 
 ---
 
@@ -177,6 +182,7 @@ gcc -shared -fPIC -o intp-plugin-hello-world.so hello_world.c \
 
 ## Skeleton for a backend plugin
 
+Not loaded yet (see [The three plugin kinds](#the-three-plugin-kinds)).
 A backend declares which core metric it backs (`backs = "blk"`) plus a
 priority hint and a probe function. The registry inserts it into the
 metric's backend list at the priority position, and the runtime
@@ -206,9 +212,9 @@ have for `probe()` to succeed.
 
 ## Skeleton for an output_sink plugin
 
-Output sinks consume the merged sample stream. The vtable is one
-function: `emit(stream, sample)`. The sink is selected by
-`--format <name>`.
+Not loaded yet (see [The three plugin kinds](#the-three-plugin-kinds)).
+Output sinks consume the merged sample stream through `open`, `emit` and
+`close`, and are to be selected by `--format <name>`.
 
 ```c
 INTP_PLUGIN_DEFINE(
@@ -228,12 +234,13 @@ INTP_PLUGIN_DEFINE(
 
 ## Capability declarations
 
-Be specific. The loader cross-checks declared capabilities against
-the running host *before* `init()` is called, and skips your plugin
-quietly if the host can't meet them. This is how `intp` runs on a
-laptop without GPU drivers without crashing the GPU plugin.
+Be specific. Before it calls `init()`, the loader checks `needs_btf` and
+`needs_paths` and skips the plugin if the host lacks them. It does not
+check `min_kernel`, `needs_capabilities` and `vendor_filter` yet: declare
+them, but also test them in `init()` and return non-zero when the plugin
+cannot work.
 
-Examples of well-formed declarations:
+An example of a well-formed declaration:
 
 ```c
 .requires = {
@@ -304,8 +311,8 @@ collects, and the v2.1 stable-ABI readers, with `schedlat` and `psp`
 read per thread (ADR-0013). `--engine` and `--force-backend` apply to
 these chains as to the core ones; see
 [METRICS.md](METRICS.md#backend-selection-per-metric). The fence stays in 0.10.0 and lifts per metric once
-the validation verdicts are final (ADR-0012). Two findings from the
-across-intp campaigns bound how to read them:
+the validation verdicts are final (ADR-0012). These findings bound how
+to read them:
 
 - **`psi_mem` is not a bandwidth signal.** PSI memory pressure tracks
   capacity stalls; it does not register memory-bandwidth saturation.
@@ -315,6 +322,12 @@ across-intp campaigns bound how to read them:
   `membw_est` integrates. A reading with `membw_est` > 0 while `mbw` and
   `llcmr` are near zero is uncorroborated and must not back an absolute
   bandwidth claim. The seven canonical metrics are unaffected.
+- **`membw_est` counts demand reads only.** Hardware prefetches and
+  writes, which move most of the data of a streaming load, are not in the
+  event. On a 2x Xeon Silver 4514Y host it read 5.4 GB/s for stress-ng
+  `--stream` while the memory controllers moved 53 GB/s, and 6.1 GB/s for
+  a sequential reader that moved 41 GB/s. Compare it between runs of one
+  workload, not between workloads; use `mbw` where RDT is available.
 
 Magnitudes of the portable set inside a guest rank workloads but do not
 transfer to host readings.
@@ -322,11 +335,5 @@ transfer to host readings.
 ## Community plugins
 
 | Plugin name | Author | Repository | License | Status |
-- **`membw_est` counts demand reads only.** Hardware prefetches and
-  writes, which move most of the data of a streaming load, are not in the
-  event. On a 2x Xeon Silver 4514Y host it read 5.4 GB/s for stress-ng
-  `--stream` while the memory controllers moved 53 GB/s, and 6.1 GB/s for
-  a sequential reader that moved 41 GB/s. Compare it between runs of one
-  workload, not between workloads; use `mbw` where RDT is available.
 |-------------|--------|------------|---------|--------|
 | _(none yet)_ |        |            |         |        |

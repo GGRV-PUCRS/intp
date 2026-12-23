@@ -110,7 +110,7 @@ following the layout established in v3 of the comparison repository.
   else from a checked-in vmlinux BTF dump. Up to 0.10.2 the running
   kernel's BTF came first, which made the object depend on the build
   host; `-Dvmlinux_h=host` still selects it
-  ([BUILDING.md](../BUILDING.md#kernel-types-vmlinuxh)).
+  ([BUILDING.md](https://github.com/GGRV-PUCRS/intp/blob/main/docs/BUILDING.md#kernel-types-vmlinuxh)).
 - The eBPF probes per metric live alongside their pure-C
   counterparts so the failure modes are co-located in the source.
 - Verifier failures should be reported with enough context to be

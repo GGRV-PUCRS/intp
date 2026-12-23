@@ -35,8 +35,8 @@ behind individual decisions lives in the ADRs under
                 ┌─────────────────────┐   ┌─────────────────┐
                 │ kernel & hardware   │   │ TSV / JSONL /   │
                 │ (procfs, sysfs,     │   │ Prometheus /    │
-                │  perf, resctrl,     │   │ OTLP / Unix /   │
-                │  netlink, eBPF)     │   │ gRPC streams    │
+                │  perf, resctrl,     │   │ OTLP            │
+                │  netlink, eBPF)     │   │                 │
                 └─────────────────────┘   └─────────────────┘
 ```
 
@@ -74,8 +74,10 @@ The three kinds share one ABI struct (`struct intp_plugin_descriptor`)
 with a `kind` discriminator and three small vtables, one per kind.
 This keeps the loader simple and the contract small.
 
-See [docs/design/0004-plugin-abi.md](design/0004-plugin-abi.md) (lands
-with Step 5) for the full vtable definitions.
+The loader accepts `metric_provider` plugins only; the other two kinds
+are defined but not loaded yet. See
+[docs/design/0004-plugin-abi.md](design/0004-plugin-abi.md) for the full
+vtable definitions.
 
 ---
 
@@ -120,24 +122,20 @@ See [docs/design/0001-backend-registry.md](design/0001-backend-registry.md).
 
 ## Capability model
 
-Every backend / plugin declares its required capabilities in the
-descriptor: file paths it reads, sysfs nodes it probes,
-`perf_event_open(2)` types it needs, kernel features (`CAP_PERFMON`,
-`CAP_BPF`, `CAP_DAC_READ_SEARCH`), minimum kernel version, vendor
-constraints (Intel-RDT-only, AMD-uncore-only).
+Each in-tree backend has a probe function that tests what it needs on the
+running host: a file it reads, a `perf_event_open(2)` type, BTF, resctrl.
+The facts about the hardware (vendor, sockets, RDT, uncore PMUs, memory
+channels) come from `src/core/detect.c`; `intp --list-backends` prints
+them.
 
-The loader cross-references those declarations against:
+If a probe fails, the backend is skipped and the next candidate in the
+metric's backend list is tried. `intp --print-schema` lists, for each
+metric, which backend was selected and why the others were rejected.
 
-- The running process's actual capabilities (`getcap` / `prctl`).
-- The kernel's reported features (`/proc/kallsyms`,
-  `/sys/kernel/btf/`, `/sys/fs/resctrl/info/`).
-- The detected hardware (vendor, model, microarchitecture; see
-  `tools/intp-detect.sh`).
-
-Missing capability ⇒ the backend is skipped (not loaded) and the next
-candidate in the metric's backend list is tried. The CLI exposes the
-result via `intp --print-schema`, which lists, for each metric, which
-backend was selected and why competing candidates were rejected.
+A plugin declares its needs in its descriptor. The loader checks
+`needs_btf` and `needs_paths` before it runs any function of the plugin.
+`min_kernel`, `needs_capabilities` and `vendor_filter` are declared but
+not checked yet.
 
 This is how the same `intp` binary runs on a kernel without BTF and on
 Debian 13 (kernel 6.12 with BTF) and gets different but sensible results
@@ -147,10 +145,9 @@ on each.
 
 ## Output schema & versioning
 
-The output is **self-describing**. Every text format carries a
-`# schema:` header (TSV: leading comment line; JSONL: one JSON object
-per line including a `schema_version` field; Prometheus: comments at
-the top of `/metrics`; OTLP: in resource attributes).
+The output is **self-describing**: every JSONL object has a
+`schema_version` field, and Prometheus carries the version in the
+`intp_build_info` gauge.
 
 `intp --print-schema` dumps the active schema as JSON Schema. Code
 generators in downstream consumers (IADA, custom schedulers, exporter
@@ -172,19 +169,14 @@ See [docs/design/0002-output-schema-and-versioning.md](design/0002-output-schema
 
 ## Streaming subscriber API
 
-For consumers that need *live* data without polling files (Kubernetes
-scheduler plugin, IADA in online mode, SLURM SPANK plugin), `libintp`
-exposes a `subscribe()` API plus two transport implementations:
+A program that needs *live* samples links with `libintp` and calls
+`intp_subscribe()`, which passes each one to a callback.
 
-- **Unix-domain socket** (`/run/intp/sample.sock`) — local, low-overhead.
-  Default authentication: SO_PEERCRED + a plugin-declared allowlist.
-- **gRPC** (`intp serve --grpc :9100`) — for cross-host scheduler
-  integration. Authentication via mTLS or static bearer token. Schema
-  served over reflection + a generated `intp.proto`.
-
-Both transports speak the same `intp_sample` proto/struct; the only
-difference is who can connect. See
-[docs/design/0005-streaming-subscriber-api.md](design/0005-streaming-subscriber-api.md).
+Two transports for other processes are planned but not written: a
+Unix-domain socket and gRPC. They are deferred past 1.0, and
+[docs/design/0005-streaming-subscriber-api.md](design/0005-streaming-subscriber-api.md)
+records their intended shape. Until then, such a consumer reads JSONL
+from a pipe or scrapes the Prometheus endpoint.
 
 ---
 
@@ -197,9 +189,6 @@ others at runtime (which compiled backend wins on this host).
 |----------------------------------------|------------------------------------------------|
 | `-Dwith_ebpf=auto/enabled/disabled`    | BTF availability, `CAP_BPF`, kernel ≥ 5.8     |
 | `-Dwith_bpftrace=true`                 | `bpftrace` binary on `PATH`                   |
-| `-Dwith_gpu_nvml=true`                 | NVIDIA driver loaded, NVML library present    |
-| `-Dwith_gpu_rocm=true`                 | ROCm runtime present                          |
-| `-Dwith_gpu_zes=true`                  | Level Zero runtime present                    |
 | `-Dwith_otel=true`                     | (none — pure formatter)                       |
 | `-Dwith_prometheus=true`               | (none — pure formatter)                       |
 
@@ -219,21 +208,20 @@ tool. The full discussion is in [SECURITY.md](../SECURITY.md).
 
 What we *do* harden:
 
-- Input parsing of `/proc` and `/sys` text (no fixed-buffer
-  assumptions).
-- Bounds checking on all eBPF ring-buffer reads.
-- Refusing to load plugins whose `INTP_PLUGIN_ABI_VERSION` does not
-  match.
-- Refusing to load plugins whose declared capabilities exceed the
-  running process's actual capabilities.
-- Failing closed when a backend's capability probe is ambiguous,
-  rather than guessing.
+- Parsing of `/proc` and `/sys` text, with bounded reads.
+- Where plugins may come from: a plugin directory and its files must
+  belong to root, or to the user for the directories the user names, and
+  must not be writable by everyone. A setuid `intp` ignores the user's
+  directories.
+- Plugins built for a newer plugin ABI are refused.
+- The metrics server listens on loopback unless `--serve` names another
+  address.
 
 ---
 
 ## Where things go in the source tree
 
-A condensed map (the full layout is in the project plan):
+A condensed map:
 
 | Directory                 | Holds                                                            |
 |---------------------------|------------------------------------------------------------------|
@@ -242,14 +230,13 @@ A condensed map (the full layout is in the project plan):
 | `src/backends/<kind>/`    | In-tree backends for the 7 core metrics.                         |
 | `src/plugins/<name>/`     | In-tree reference plugins, each builds as its own `.so`.        |
 | `src/output/`             | In-tree output sinks (TSV, JSONL, Prometheus, OTLP).            |
-| `src/ipc/`                | Streaming transports (Unix socket, gRPC).                       |
 | `src/lib/`                | `libintp.c` — public API entry points.                          |
 | `src/cli/`                | `main.c` — argument parsing, output sink wiring.                |
 | `tests/`                  | Unit, integration, plugin-ABI, regression tests.                |
-| `bench/`                  | Workload-pair benchmarks ported from `across-intp`.         |
-| `integrations/`           | Adapters (Prometheus exporter, k8s plugin, IADA glue, …).        |
-| `bindings/`               | Python / Go / Rust bindings over `libintp`.                     |
-| `packaging/`              | Distro packaging (Debian, RPM, Arch, …).                        |
+| `bench/`                  | Release gates over a small campaign, ported from `across-intp`. |
+| `examples/`               | A buildable example plugin.                                     |
+| `integrations/`           | Adapters for other systems; none yet.                           |
+| `packaging/`              | Debian packaging and an example `systemd` unit.                 |
 
 ---
 

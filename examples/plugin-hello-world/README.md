@@ -60,8 +60,7 @@ field whose value increases by one per sample.
 What it deliberately does *not* cover (because they are documented
 elsewhere or are out of scope for the smallest example):
 
-- Reading from `/proc` or `/sys` (parsing helpers will land in
-  `src/core/procutil.c` in Stage 2 of the roadmap).
+- Reading from `/proc` or `/sys`.
 - Declaring real capability requirements (`needs_capabilities`,
   `min_kernel`) — see [docs/PLUGINS.md](../../docs/PLUGINS.md) for
   the full list.

@@ -58,7 +58,7 @@ from whom?"*:
 | **blk**   | Block device busy percentage                       | block layer |
 | **mbw**   | Memory bandwidth (LLC ↔ DRAM)                      | uncore IMC PMU |
 | **llcmr** | LLC miss ratio                                     | perf_event |
-| **llcocc**| LLC occupancy in bytes                             | Intel RDT / resctrl |
+| **llcocc**| LLC occupancy, as a share of the cache             | Intel RDT / resctrl |
 | **cpu**   | CPU utilization (user + sys)                       | scheduler / cgroup |
 
 Each metric is a window; the set is the *fingerprint* of interference.

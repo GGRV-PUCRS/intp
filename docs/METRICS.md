@@ -300,9 +300,8 @@ guest workload must load the LLC.
 | ARM Neoverse     | PMU `LLC_*` events; vendor uncore varies                       | `LL_CACHE_MISS_RD` / similar | MPAM (where supported)                   |
 | Other / older    | metric reported as unavailable; not silently zeroed            | reported as unavailable      | reported as unavailable                  |
 
-`tools/intp-detect.sh` (ported from `across-intp/shared/intp-detect.sh`)
-is the single source of truth for hardware capability probing. It
-emits a shell-sourceable file that the build and runtime read.
+`src/core/detect.c` probes the hardware when intp starts, and
+`intp --list-backends` prints what it found.
 
 The full hardware compatibility matrix is in
 [`across-intp/docs/HARDWARE-COMPATIBILITY.md`](https://github.com/GGRV-PUCRS/across-intp/blob/main/docs/HARDWARE-COMPATIBILITY.md).
@@ -336,6 +335,7 @@ The full hardware compatibility matrix is in
   subtree every interval, so threads created after start are counted.
 - **Cadence:** low-rate event counts and miss-derived signals under CPU
   oversubscription lose fidelity at multi-second intervals; keep the
+  interval at or below 1 s when those metrics matter.
 - **Attach order and `llcocc`:** for a PID or cgroup target, the L3
   charges a line to the monitoring group that brought it in, and a later
   hit does not move the charge (kernel documentation of resctrl, "Notes
@@ -357,7 +357,6 @@ The full hardware compatibility matrix is in
   kernel makes them take turns. `llcmr` hardly moves, because both of its
   counts lose the same share, but `membw_est` reads low: by 20 % with one
   more pair of events.
-  interval at or below 1 s when those metrics matter.
 
 The per-PID resctrl plumbing is the trickiest part because resctrl
 groups are mutually exclusive — a PID can be in exactly one
@@ -470,8 +469,8 @@ harmonise post-kernel-6.8 behaviour:
   queue-depth signal). `intp`'s eBPF backend reproduces the
   v3-style queue-depth integration.
 - Hardware constants (NIC speed, DRAM bandwidth, LLC size) are
-  **autodetected** in `intp` via `tools/intp-detect.sh`; v0's
-  hardcoded constants are documented but not used.
+  **autodetected** in `intp` (`src/core/detect.c`); v0's hardcoded
+  constants are documented but not used.
 
 `tests/regression/` ports the cross-variant equivalence harness from
 `across-intp/shared/validate-cross-variant.sh` so we can keep the

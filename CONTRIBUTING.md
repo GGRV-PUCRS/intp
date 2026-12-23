@@ -105,9 +105,10 @@ Three tiers, all run by `meson test`:
   ABI-touching PR runs `abidiff` against the previous tag.
 
 Live-kernel tests (eBPF load, real `perf_event_open`, real `resctrl`)
-live in `tests/integration/live/` and are gated behind
+live in `tests/regression/` and are gated behind
 `meson test --suite live` because they need root and a recent kernel.
-CI runs them only on the eBPF-enabled job rows.
+CI does not run them; the release gate does
+(`tests/regression/run-remote-gate.sh`).
 
 A pull request that changes only documentation, images or repository
 metadata (`*.md`, `docs/` except the man page, `LICENSE`,
@@ -157,9 +158,8 @@ open a public issue for kernel-adjacent vulnerabilities.
 ## Plugin authors
 
 Writing an out-of-tree plugin? Read [docs/PLUGINS.md](docs/PLUGINS.md)
-first. The plugin ABI is versioned and (post-1.0) stable. The
-`tools/intp-plugin-skel/` scaffolder generates a buildable starter
-project.
+first. The plugin ABI is versioned and (post-1.0) stable.
+`examples/plugin-hello-world/` is a buildable starting point.
 
 We welcome plugins under any OSI-approved license. Plugins do **not**
 need to live in this repository — that's the point of the ABI. If you

@@ -54,8 +54,8 @@ one? -->
 - [ ] `meson test -C build` passes locally.
 - [ ] `clang-format --dry-run -Werror` clean on touched C files.
 - [ ] `shellcheck` clean on touched shell files.
-- [ ] For metric/backend changes: ran `bench/orchestrate.sh smoke`
-  on kernel ___ / CPU ___; output diff vs. previous snapshot below.
+- [ ] For metric/backend changes: ran `tests/regression/run-remote-gate.sh`
+  on kernel ___ / CPU ___; output below.
 - [ ] For plugin-ABI changes: `tests/plugin-abi/` pass and `abidiff`
   reports no breakage (or breakage is intentional and explained).
 - [ ] For packaging changes: `debuild -us -uc` clean; `lintian` no errors.

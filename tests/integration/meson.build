@@ -51,11 +51,8 @@ if get_option('with_examples')
         )
 endif
 
-# Live tests (require root + real kernel) live under live/ and are
-# opted into with `meson test --suite live`. They are intentionally
-# *not* added to the default suite. Until live/ has cases this is
-# a placeholder.
-# subdir('live')
+# The live tests (root + real kernel) are in tests/regression/ and are
+# registered in tests/meson.build, outside the default suite.
 
 # Graceful degradation: on a host WITHOUT resctrl, the RDT-backed
 # metrics must be (a) absent from the JSONL stream — never zero — and

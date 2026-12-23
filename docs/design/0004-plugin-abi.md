@@ -81,11 +81,13 @@ Every plugin declares, in its descriptor:
 - `needs_paths`: NULL-terminated array of filesystem paths the
   plugin will read.
 
-The loader checks every declaration before calling `init()`. Plugins
+The loader checks the declarations before calling `init()`. Plugins
 that declare correctly fail closed on incompatible hosts without
 running risky code; the loader skips them quietly and moves on. This
 is what lets a single distro package install on hosts with and
-without GPU drivers, with and without resctrl, etc.
+without GPU drivers, with and without resctrl, etc. (See
+[Implementation notes](#implementation-notes) for the checks that
+exist today.)
 
 ### Stability policy
 
@@ -102,9 +104,10 @@ without GPU drivers, with and without resctrl, etc.
   newest ABI in the intersection of plugin's range and libintp's
   range.
 
-`tests/plugin-abi/` runs `abidiff` against the previous tagged
-release on every PR. A failure blocks merge unless the PR also
-bumps `INTP_PLUGIN_ABI_VERSION` and adds an ADR.
+CI runs `abidiff` against the latest release tag on pull requests that
+change the public headers or the library. Before 1.0 it only reports.
+From 1.0 on, a break must also bump `INTP_PLUGIN_ABI_VERSION` and add
+an ADR.
 
 ## Consequences
 
@@ -154,11 +157,15 @@ bumps `INTP_PLUGIN_ABI_VERSION` and adds an ADR.
 - Plugin `.so`s build with `-fvisibility=hidden` plus an explicit
   `__attribute__((visibility("default")))` on the descriptor symbol
   (provided by `INTP_PLUGIN_VISIBLE`).
-- The loader scans `/usr/lib/intp/plugins/`,
-  `/usr/local/lib/intp/plugins/`, and `$XDG_DATA_HOME/intp/plugins/`
-  in that order; later entries override earlier ones with the same
-  plugin name. CLI flags (`--plugin-dir`, `--enable-plugin`,
-  `--disable-plugin`) override the discovery rules.
+- As of 0.11.0 the loader registers `metric_provider` plugins only and
+  skips the other two kinds. Of the requirements it checks `needs_btf`
+  and `needs_paths`; `min_kernel`, `needs_capabilities` and
+  `vendor_filter` are not checked yet.
+- The loader scans the `--plugin-dir` directories, `$INTP_PLUGIN_DIR`,
+  `/usr/local/lib/intp/plugins/`, `/usr/lib/intp/plugins/` and
+  `$XDG_DATA_HOME/intp/plugins/`, in that order. The first plugin found
+  with a given name is used. `--enable-plugin` and `--disable-plugin`
+  choose among the plugins found.
 - A plugin descriptor whose `kind` is unknown is rejected with a
   warning — this is the forward-compatibility hook for future
   kinds (we may eventually add `transform` plugins for sample
