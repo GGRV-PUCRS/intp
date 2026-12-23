@@ -47,6 +47,8 @@ static struct {
 	const char *threads; /* of the cgroup after that */
 	const char *ended;   /* another thread that can join none */
 	const char *busy;    /* a control group that gets no other group yet */
+	const char *reads;   /* when this file is opened, ... */
+	const char *removed; /* ... another program has removed this group */
 } fake;
 
 static bool is_group(const char *path)
@@ -210,6 +212,10 @@ FILE *fopen(const char *path, const char *mode)
 	if (fake.threads && *mode == 'r' && strstr(path, CGROUP_THREADS))
 		put_threads();
 
+	if (fake.reads && *mode == 'r' && strstr(path, fake.reads)) {
+		fake.reads = NULL;
+		INTP_EXPECT(rmdir(in_root(fake.removed)) == 0);
+	}
 	if (strcmp(path, "/proc/cpuinfo") == 0)
 		path = in_root(path); /* detect.c does not know of the root */
 
@@ -704,6 +710,38 @@ static void test_host(void)
 	take_resctrl();
 }
 
+/* The whole host, while another program removes monitoring groups: what one had
+ * counted can be in its own file, and no longer in that of its control group. */
+static void test_host_group_removed(void)
+{
+	const struct intp_core_backend *b = backend("mbw", "resctrl_mbm");
+
+	put_resctrl(1);
+	remove_tree(in_root("/sys/fs/resctrl/mon_data/mon_L3_01"));
+	target.cgroup_path = NULL;
+	intp_core_target_set(&target);
+	put_host_l3("mon_groups/a", 0, MBM, "100");
+	put_host_l3("mon_groups/.b", 0, MBM, "0");
+	put_host_l3(".", 0, MBM, "1000");
+	fake.reads = "/mon_groups/a/mon_data/mon_L3_00/" MBM;
+	fake.removed = "/sys/fs/resctrl/mon_groups/a";
+	INTP_EXPECT_EQ(b->init(), 0);
+	EXPECT_SAMPLE(b, 1, REBASED);
+	put_host_l3("mon_groups/.b", 0, MBM, "30");
+	put_host_l3(".", 0, MBM, "1050");
+	EXPECT_SAMPLE(b, 1, 5);
+	fake.reads = "/./mon_data/mon_L3_00/" MBM;
+	fake.removed = "/sys/fs/resctrl/mon_groups/.b";
+	put_host_l3(".", 0, MBM, "1070"); /* 50 more, less the 30 of b */
+	EXPECT_SAMPLE(b, 1, REBASED);
+	put_host_l3(".", 0, MBM, "1120");
+	EXPECT_SAMPLE(b, 1, REBASED);
+	put_host_l3(".", 0, MBM, "1170");
+	EXPECT_SAMPLE(b, 1, 5);
+	b->cleanup();
+	take_resctrl();
+}
+
 /* The count of a control group has those of its monitoring groups in it. The
  * kernel leaves out one that has none, without a sign. */
 static void test_host_parts(void)
@@ -752,6 +790,14 @@ static void test_host_parts(void)
 	b->cleanup();
 	put_host_l3("mon_groups/other", 0, MBM, "Unassigned");
 	expect_init_fails(ENOSPC);
+
+	/* One that goes after its file was opened is told from another error by
+	 * what the kernel says to the reading. */
+	take("/sys/fs/resctrl/mon_groups/other/mon_data/mon_L3_00/" MBM);
+	INTP_EXPECT(mkdir(in_root("/sys/fs/resctrl/mon_groups/other/mon_data/"
+				  "mon_L3_00/" MBM),
+			  0755) == 0);
+	expect_init_fails(EISDIR);
 
 	/* A CPU that counts something, but in no L3 cache. */
 	INTP_EXPECT(rmdir(in_root("/sys/fs/resctrl/mon_groups/other")) == 0);
@@ -1425,6 +1471,7 @@ int main(void)
 	test_llcocc_group();
 	test_newborn();
 	test_host();
+	test_host_group_removed();
 	test_host_parts();
 	test_host_part_without_counter();
 	test_control_groups();

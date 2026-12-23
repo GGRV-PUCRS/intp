@@ -324,10 +324,12 @@ static int read_counter(const char *path, struct resctrl_counter *c)
 		return -1;
 	if (fstat(fileno(f), &sb) == 0) {
 		c->id = sb.st_ino;
+		errno = 0;
 		if (fscanf(f, "%llu", &c->v) == 1)
 			rc = 1;
 		else if (fscanf(f, "%15s", word) != 1)
-			errno = ENODATA;
+			/* The group can have gone after the fopen(). */
+			errno = ferror(f) && errno ? errno : ENODATA;
 		else if (strcmp(word, "Unavailable") == 0)
 			rc = 0;
 		else /* or "Error" */
@@ -367,7 +369,9 @@ struct reading {
 	const char *file;
 	struct resctrl_event now;
 	bool began; /* one has begun to count since it was last asked */
-	bool parts; /* the control group has monitoring groups */
+	bool torn;  /* a group came, went or moved while they were read */
+	/* The sum of the IDs of its monitoring groups, or 0 without any. */
+	unsigned long long parts;
 };
 
 /* The counters of one group. Some CPUs (AMD) keep no count for a cache where
@@ -434,28 +438,60 @@ static bool is_counted(const char *ctrl, const char *event)
 	return detect_cpu_vendor() != VENDOR_AMD;
 }
 
+/* The sum of the IDs of the monitoring groups that a control group has now. A
+ * new one never gets the ID of a former one. */
+static unsigned long long group_ids(const char *ctrl)
+{
+	char groups[RESCTRL_PATH_MAX];
+	unsigned long long sum = 0;
+	struct dirent *e;
+
+	in_group(groups, ctrl, NULL, "mon_groups");
+
+	DIR *d = procutil_opendir(groups);
+
+	while (d && (e = readdir(d)) != NULL)
+		if (strcmp(e->d_name, ".") != 0 && strcmp(e->d_name, "..") != 0)
+			sum += e->d_ino;
+	if (d)
+		closedir(d);
+	return sum;
+}
+
 /* The count of a control group has those of its monitoring groups in it, but
  * the kernel leaves out what has no count, and says nothing of it. So these
  * are in the list too: when one goes away, comes back or starts over, so does
- * a part of the other count. */
+ * a part of the other count. Others can remove a group while intp reads them:
+ * then it can be in the list, and not in the other count. */
 static int read_host_group(const char *ctrl, const char *name, void *arg)
 {
 	struct reading *r = arg;
 	int first = r->now.n;
+	bool occupancy = strcmp(r->file, "llc_occupancy") == 0;
 
 	/* An occupancy is not compared with the last one, so its parts do not
 	 * matter. And each file takes time on a CPU that intp measures. */
-	if (name && strcmp(r->file, "llc_occupancy") == 0)
+	if (name && occupancy)
 		return 0;
-	if (read_counters(ctrl, name, r) != 0)
+	if (name && !r->parts)
+		r->parts = group_ids(ctrl);
+
+	bool gone = read_counters(ctrl, name, r) != 0;
+
+	if (gone && ((errno != ENOENT && errno != ENODEV) ||
+		     (!name && strcmp(ctrl, ".") == 0)))
 		return -1;
+	r->torn |= gone && !occupancy;
 	for (int i = first; name && i < r->now.n; i++)
 		r->now.v[i].part = true;
-	if (!name && r->parts && !is_counted(ctrl, r->file)) {
+	if (name || occupancy)
+		return 0;
+	if (!gone && r->parts && !is_counted(ctrl, r->file)) {
 		errno = ENOSPC;
 		return -1;
 	}
-	r->parts = name != NULL;
+	r->torn |= r->parts != group_ids(ctrl);
+	r->parts = 0;
 	return 0;
 }
 
@@ -501,10 +537,15 @@ int resctrl_read_event(const char *file, struct resctrl_event *ev,
 
 	/* What they counted is all of this time, and of no other, only when
 	 * none of them has come, gone, or got or lost its count. */
-	if (r.began || same < ev->n || same < r.now.n || r.now.counting == 0)
+	if (r.began || same != ev->n || same != r.now.n || r.now.counting == 0)
 		rc = INTP_CORE_REBASED;
 	free(ev->v);
 	*ev = r.now;
+	if (r.torn) {
+		/* The next one is not compared with this one. */
+		resctrl_event_free(ev);
+		rc = INTP_CORE_REBASED;
+	}
 	return rc;
 }
 
