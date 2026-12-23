@@ -189,7 +189,8 @@ the development machine does not exercise (typically `arm64` and
 ## Stage 5 — Debian sponsorship
 
 > **Status: in progress, ahead of the gate below.** `packaging/debian/`
-> targets Debian unstable; the ITP is not filed yet.
+> targets Debian unstable. The ITP is
+> [Debian bug 1158791](https://bugs.debian.org/1158791), filed on 2026-12-22.
 
 **Gate:** Stage 4 has been live long enough to surface real-world
 packaging issues, and the package has been used by at least a small

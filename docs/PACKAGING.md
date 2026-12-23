@@ -140,6 +140,22 @@ Common warnings we currently override:
 Anything else gets an `intp.lintian-overrides` entry only if the
 maintainer is confident it is wrong, with a comment explaining why.
 
+### Debian upload
+
+The first upload closes the ITP,
+[Debian bug 1158791](https://bugs.debian.org/1158791). After the remote
+gate passes and the tag is on `main`:
+
+```bash
+# source package for unstable, version as committed in debian/changelog
+packaging/make-source-package.sh --series none --signed
+lintian -EvIL +pedantic ../intp_0.11.0-1_source.changes
+dput mentors ../intp_0.11.0-1_source.changes
+```
+
+[mentors.debian.net](https://mentors.debian.net) holds the package for
+review; a Debian Developer uploads it to the archive.
+
 ### Personal PPA workflow
 
 **Frozen at 0.10.2.** Later versions go to Debian. An urgent fix for the

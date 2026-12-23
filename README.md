@@ -145,8 +145,10 @@ has well-defined stops. The full breakdown lives in
 4. **Personal PPA on Launchpad** — done: `ppa:norohim/intp` has the
    profiler since 0.10.0, for 22.04, 24.04 and 26.04, and stays at
    0.10.2.
-5. **Debian sponsorship** — *you are here*: *Intent To Package* (ITP),
-   `mentors.debian.net` review, sponsored upload by a Debian Developer.
+5. **Debian sponsorship** — *you are here*: the *Intent To Package*
+   (ITP) is [Debian bug 1158791](https://bugs.debian.org/1158791); next are
+   the `mentors.debian.net` review and a sponsored upload by a Debian
+   Developer.
 6. **Ubuntu universe** — automatic sync from Debian.
 7. **Adjacent distributions** — Fedora (COPR → official), Arch (AUR →
    official), Alpine, Nix.
