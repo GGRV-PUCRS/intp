@@ -735,6 +735,20 @@ static void test_host(void)
 	INTP_EXPECT_EQ(occ->init(), 0);
 	EXPECT_SAMPLE(occ, 1, 50);
 
+	/* The kernel gives the counter of a pseudo-locked one to another. */
+	put_control_group("locked", "");
+	put_host_l3("locked", 0, MBM, "2020");
+	INTP_EXPECT(chmod(in_root("/sys/fs/resctrl/locked/mon_groups"), 0) ==
+		    0);
+	put_host_l3("web", 0, MBM, "2050");
+	EXPECT_SAMPLE(b, 1, 3);
+	put_host_l3("web", 0, MBM, "2070");
+	put_host_l3("locked", 0, MBM, "2070");
+	EXPECT_SAMPLE(b, 1, 2);
+	INTP_EXPECT(chmod(in_root("/sys/fs/resctrl/locked/mon_groups"), 0700) ==
+		    0);
+	remove_tree(in_root("/sys/fs/resctrl/locked"));
+
 	/* One that goes away takes along what it had counted, and the others
 	 * counted more than that. The same for a monitoring group, which is
 	 * in the count of its control group. */

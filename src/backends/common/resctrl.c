@@ -127,6 +127,19 @@ static int ctrl_add(struct ctrl_list *l, const char *name, int lock)
 	return 0;
 }
 
+/* Whether a directory can have monitoring groups. The kernel takes all
+ * permissions from those of a pseudo-locked control group, where no thread is,
+ * and gives its counters to another group. */
+static bool is_control_group(const char *name)
+{
+	char groups[RESCTRL_PATH_MAX], buf[RESCTRL_PATH_MAX];
+	struct stat s;
+
+	in_group(groups, name, NULL, "mon_groups");
+	return stat(procutil_path(groups, buf, sizeof(buf)), &s) == 0 &&
+	       S_ISDIR(s.st_mode) && (s.st_mode & 0777);
+}
+
 /* Every control group: the directories that have monitoring groups. The
  * default one is the last. */
 static int control_groups(struct ctrl_list *l)
@@ -138,12 +151,8 @@ static int control_groups(struct ctrl_list *l)
 	if (!d)
 		return -1;
 	while (rc == 0 && (e = readdir(d)) != NULL) {
-		char groups[RESCTRL_PATH_MAX];
-
-		if (strcmp(e->d_name, ".") == 0 || strcmp(e->d_name, "..") == 0)
-			continue;
-		in_group(groups, e->d_name, NULL, "mon_groups");
-		if (dir_exists(groups))
+		if (strcmp(e->d_name, ".") != 0 &&
+		    strcmp(e->d_name, "..") != 0 && is_control_group(e->d_name))
 			rc = ctrl_add(l, e->d_name, -1);
 	}
 	closedir(d);
