@@ -276,8 +276,10 @@ measure instead of emitting zeros:
 | `netp`, `nets`, `blk` | available, measuring the guest's virtual devices |
 
 The experimental portable set (`--experimental --portable-metrics`,
-[PLUGINS.md](PLUGINS.md)) exists for this case: its signals stay
-observable inside a guest.
+[PLUGINS.md](PLUGINS.md)) exists for this case: seven of its eight
+signals need no PMU and stay observable inside a guest (`idle_preempt`
+needs eBPF, `schedthr` a cgroup target). `membw_est` counts cache misses,
+so it needs a virtual PMU and is unavailable without one.
 
 Cache stressors run inside a guest size their buffers from the virtual
 topology, not the host's. QEMU's `-cpu host` advertises a 16 MiB L3

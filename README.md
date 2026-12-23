@@ -72,8 +72,10 @@ CPU and memory reference loads.
 
 **Seven canonical metrics, plus an experimental portable set.** Behind
 `--experimental --portable-metrics`, intp also publishes eight
-`system.portable.*` signals — six that stay observable inside a KVM
-guest and two scheduling-regime rates — pending final validation
+`system.portable.*` signals, most of them about operating system
+mechanisms. Seven need no hardware counters, so they stay observable
+inside a KVM guest; `membw_est` needs a virtual PMU there. They are
+pending final validation
 verdicts ([PLUGINS.md](docs/PLUGINS.md)).
 The technical deep-dive lives in
 [METRICS-DEEP-DIVE](https://github.com/GGRV-PUCRS/across-intp/blob/main/docs/METRICS-DEEP-DIVE.md).
@@ -90,7 +92,7 @@ Traditional tools (`top`, `sar`, `iostat`, `perf`) show *what each
 thing consumes*. `intp` shows **how that consumption translates into
 observable interference** — the signal that interference-aware
 schedulers (such as
-[IADA](https://www.sciencedirect.com/science/article/abs/pii/S0164121222001670))
+[IADA](https://doi.org/10.1016/j.jss.2022.111491))
 need in order to decide.
 
 `intp` is not a replacement for `htop`. It is the missing sensor
@@ -140,10 +142,10 @@ has well-defined stops. The full breakdown lives in
 3. **Debian packaging** — done: lintian-clean packages, manpage,
    install/remove-tested. `v0.9.0` passed the RDT-testbed validation
    gate but was never published.
-4. **Personal PPA on Launchpad** — *you are here*: `ppa:norohim/intp`
-   carried a placeholder (0.2.0~placeholder, no metrics); 0.10.0 is
-   the first release with the profiler, for 22.04, 24.04 and 26.04.
-5. **Debian sponsorship** — *Intent To Package* (ITP),
+4. **Personal PPA on Launchpad** — done: `ppa:norohim/intp` has the
+   profiler since 0.10.0, for 22.04, 24.04 and 26.04, and stays at
+   0.10.2.
+5. **Debian sponsorship** — *you are here*: *Intent To Package* (ITP),
    `mentors.debian.net` review, sponsored upload by a Debian Developer.
 6. **Ubuntu universe** — automatic sync from Debian.
 7. **Adjacent distributions** — Fedora (COPR → official), Arch (AUR →
@@ -168,6 +170,9 @@ sudo apt install intp
   holds betas, release candidates and untested builds. A host that
   installed 0.10.0-beta1 or 0.10.0-beta2 from staging upgrades to
   0.10.0 normally.
+- The PPA stays at 0.10.2. Later versions are meant for Debian, from
+  which Ubuntu takes its packages. intp is not in Debian yet, so build
+  later versions from source.
 - **Ubuntu 22.04:** the eBPF backends are not built (the archive's
   libbpf is too old); the pure-C engine serves all seven metrics with
   the same output schema.
@@ -176,7 +181,7 @@ sudo apt install intp
 - Upgrading from the 0.2.0 placeholder takes `sudo apt install intp`
   or `sudo apt full-upgrade`, which replace its `libintp1` package with
   `libintp0`. A plain `apt upgrade` removes no package and keeps `intp`
-  at the placeholder. From 0.10.2 on, `libintp1` is an
+  at the placeholder. In 0.10.2, `libintp1` is an
   empty transitional package, so `apt upgrade` completes the upgrade
   too; `apt-get upgrade`, which installs no new package, still keeps
   `intp` back.
@@ -257,6 +262,11 @@ Original work:
 > SBAC-PAD 2022, Bordeaux, France, pp. 231–240. IEEE.
 > doi:[10.1109/SBAC-PAD55451.2022.00034](https://doi.org/10.1109/SBAC-PAD55451.2022.00034) ·
 > [PDF](https://repositorio.pucrs.br/dspace/bitstream/10923/24018/2/IntP_Quantifying_crossapplication_interference_via_systemlevel_instrumentation.pdf)
+
+## Credits
+
+The SVG logo and graphics are by Davi Kniest da Silva
+([@Davi-K-Silva](https://github.com/Davi-K-Silva)).
 
 ## License
 

@@ -11,10 +11,37 @@ in any minor release and will be flagged in the relevant section below.
 
 ## [Unreleased]
 
+### Added
+
+- `-Dvmlinux_h` selects the kernel types the BPF objects compile
+  against: `auto`, `host` or a path. `meson setup` prints the choice.
+- `debian/copyright` covers the code of conduct, with the text of its
+  license (CC-BY-4.0); `debian/upstream/metadata` cites the SBAC-PAD
+  papers.
+
 ### Changed
 
+- The build takes `vmlinux.h` from the distribution (Debian, Ubuntu,
+  Fedora, Arch, Alpine), else from the checked-in copy, and no longer
+  from the running kernel, so the BPF object does not depend on the
+  build host. An architecture without a header builds the pure-C engine
+  under `with_ebpf=auto` instead of failing.
+- `packaging/debian/` targets Debian unstable: `linux-bpf-dev` for the
+  kernel types, eBPF on amd64, arm64, ppc64el, riscv64 and s390x, and
+  the pure-C engine elsewhere. The PPA stays at 0.10.2.
+- The package description lists the fifteen metrics. README, METRICS and
+  PLUGINS say that `membw_est` needs a virtual PMU inside a guest.
+- `LICENSE` names 2026, the year of the first intp code. README credits
+  the author of the logo, and the source tarballs leave the images out.
 - README and `CITATION.cff` give the version DOI of 0.10.2,
   10.5281/zenodo.25247177. The DOI of 0.10.1 stays listed.
+
+### Removed
+
+- `intp-plugin-bpftrace` from the Debian packages: the plugin is still a
+  stub. `-Dwith_bpftrace=true` builds it.
+- The transitional package `libintp1`, needed only by the PPA. A host
+  with the PPA packages moves to a later version with `apt full-upgrade`.
 
 ## [0.10.2] — 2026-12-15
 

@@ -15,16 +15,12 @@
 #     them before installing build dependencies;
 #   - a clean build root holding only build-essential and the declared
 #     build dependencies.
-# What it cannot mimic: the builder's missing /sys/kernel/btf/vmlinux.
-# Containers see the host's BTF; mask it from outside (see below) or the
-# checked-in vmlinux.h fallback is not exercised. The script warns.
 #
 # It installs packages, so it refuses to run outside a throwaway
 # container. Run it as root inside a container of the target series,
 # from the repo root:
 #
-#   podman run --rm -v /dev/null:/sys/kernel/btf/vmlinux:ro \
-#       -v "$PWD":/src:ro ubuntu:24.04 \
+#   podman run --rm -v "$PWD":/src:ro ubuntu:24.04 \
 #       bash -c 'cd /src && packaging/check-series-build.sh noble'
 #
 # Usage: packaging/check-series-build.sh SERIES
@@ -56,11 +52,6 @@ fi
 if [ "${VERSION_CODENAME:-}" != "$SERIES" ]; then
 	echo "ERROR: container is ${VERSION_CODENAME:-unknown}, not $SERIES" >&2
 	exit 1
-fi
-
-if [ -r /sys/kernel/btf/vmlinux ] && [ -s /sys/kernel/btf/vmlinux ]; then
-	echo "WARNING: host BTF is visible; the build uses it instead of the" \
-		"checked-in vmlinux.h that Launchpad builders fall back to"
 fi
 
 step() { echo; echo "==> $*"; }

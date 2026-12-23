@@ -1,0 +1,3 @@
+# Project images are for the repository pages only: keep them out of the
+# release and Debian source tarballs (git archive, meson dist).
+docs/images export-ignore

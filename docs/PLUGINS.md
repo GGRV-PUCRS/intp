@@ -274,11 +274,12 @@ below. Requirements:
 
 `src/plugins/portable-metrics/` is the one metric provider shipped in
 tree (ADR-0009). It publishes `system.portable.*` behind
-`--experimental --portable-metrics` (ADR-0008): six signals that stay
-observable inside a KVM guest (`schedlat`, `psi_mem`, `membw_est`,
-`psi_io`, `schedthr`, `steal`) and two scheduling-regime rates (`psp`,
-`idle_preempt`; the latter needs eBPF and reads unavailable without
-it). Each metric has its own fallback chain mixing the two across-intp
+`--experimental --portable-metrics` (ADR-0008): `schedlat`, `psi_mem`,
+`membw_est`, `psi_io`, `schedthr`, `steal` and two scheduling-regime
+rates, `psp` and `idle_preempt`. All but `membw_est` need no PMU, so they
+stay observable inside a KVM guest; `membw_est` needs a virtual PMU
+there. `idle_preempt` needs eBPF and reads unavailable without it. Each
+metric has its own fallback chain mixing the two across-intp
 lineages: eBPF backends that read the v3.3 counters the shared loader
 collects, and the v2.1 stable-ABI readers, with `schedlat` and `psp`
 read per thread (ADR-0013). `--engine` and `--force-backend` apply to

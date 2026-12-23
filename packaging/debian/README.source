@@ -15,6 +15,13 @@ exercised by debian/rules:
                             libbpf-dev (>= 0.8) and clang at build
                             time. Runtime falls back gracefully on
                             kernels < 5.8 or hosts without BTF.
+                            Only on the EBPF_ARCHES of debian/rules,
+                            where linux-bpf-dev holds the kernel
+                            types; `disabled` elsewhere.
+
+  -Dvmlinux_h=PATH          The kernel types of linux-bpf-dev. The
+                            running kernel of the build host is not
+                            read.
 
   -Dwith_prometheus=true    Build the Prometheus exposition output.
                             Pulls in libmicrohttpd-dev for serve
@@ -32,13 +39,12 @@ exercised by debian/rules:
 Packaging shape
 ---------------
 
-The base build produces five binary packages:
+The base build produces four binary packages:
 
   intp                     The CLI binary.
   libintp0                 The shared library.
   libintp-dev              Public headers + intp.pc.
   intp-doc                 Architecture-independent doc tree.
-  intp-plugin-bpftrace     The bpftrace research plugin.
 
 Plugins live under /usr/lib/<triplet>/intp/plugins/ and are loaded
 at runtime by libintp's plugin loader. Out-of-tree plugins (third

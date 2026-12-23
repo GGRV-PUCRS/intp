@@ -1,17 +1,15 @@
 /* SPDX-License-Identifier: MIT */
 /*
- * bpftrace_plugin.c — packaging-validation stub for intp-plugin-bpftrace.
+ * bpftrace_plugin.c — stub of the bpftrace plugin.
  *
- * Stage 1.5 scaffold: this file exists to make the
- * intp-plugin-bpftrace Debian package buildable end-to-end. The
+ * Built only with -Dwith_bpftrace=true and not packaged. The
  * real implementation — loading user-supplied .bt scripts via
  * bpftrace(8), parsing their JSON output, and republishing the
  * results as plugin-defined metrics — lands in Stage 2/post-1.0.
  *
  * Until then, the plugin declares itself but its sample() callback
  * returns -ENOSYS. The loader's capability check should keep it from
- * being selected; the descriptor is exercised by the abidiff and
- * lintian CI gates.
+ * being selected.
  */
 
 #include <intp/plugin.h>

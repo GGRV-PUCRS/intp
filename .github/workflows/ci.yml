@@ -231,14 +231,15 @@ jobs:
             install: |
               apt-get update && apt-get install -y --no-install-recommends \
                   meson ninja-build pkg-config gcc clang \
-                  libbpf-dev bpftool libelf-dev zlib1g-dev \
+                  libbpf-dev linux-bpf-dev bpftool libelf-dev zlib1g-dev \
                   libmicrohttpd-dev python3 ca-certificates
             ebpf: enabled
           - image: fedora:latest
             install: |
               dnf -y install \
                   meson ninja-build pkgconf-pkg-config gcc clang \
-                  libbpf-devel bpftool elfutils-libelf-devel zlib-devel \
+                  libbpf-devel kernel-devel bpftool \
+                  elfutils-libelf-devel zlib-devel \
                   libmicrohttpd-devel python3
             ebpf: enabled
           - image: alpine:latest
@@ -268,6 +269,7 @@ jobs:
         run: |
           meson setup build \
               -Dwith_ebpf=${{ matrix.ebpf }} \
+              -Dwith_bpftrace=true \
               -Dwith_tests=true \
               -Dwith_examples=true
 

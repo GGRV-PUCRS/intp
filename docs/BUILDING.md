@@ -34,16 +34,18 @@ The rest of this document is about *how to get those dependencies*.
 
 - `clang` ≥ 12 — to compile eBPF programs (must be `clang`, not
   `gcc`; the eBPF backend is not supported by gcc).
-- `bpftool` — to generate libbpf skeletons and dump `vmlinux.h`.
+- `bpftool` — to generate libbpf skeletons.
   Usually shipped with `linux-tools-<kernel>` (Debian/Ubuntu) or
   `bpftool` (Fedora/Arch).
 - `libbpf` ≥ 0.8 with development headers (`libbpf-dev` or
   equivalent).
 - `libelf` (build dependency of `libbpf`).
 - `zlib` (build dependency of `libbpf`).
-- A kernel ≥ 5.8 with BTF on the build host **or** a vmlinux BTF
-  blob accessible at build time. (Runtime kernel can be different;
-  CO-RE handles relocation.)
+- A `vmlinux.h` for the target architecture; see
+  [Kernel types](#kernel-types-vmlinuxh). The runtime kernel can be
+  different (≥ 5.8 with BTF); CO-RE handles relocation. On x86_64 and
+  aarch64 the checked-in copy is enough, so the install commands below
+  leave the package out.
 
 ### Required when `--with-prometheus` is enabled
 
@@ -163,7 +165,8 @@ meson configure build -Dwith_ebpf=disabled
 | Option            | Default      | What it does                                       |
 |-------------------|--------------|----------------------------------------------------|
 | `with_ebpf`       | `auto`       | `enabled` / `disabled` / `auto` — eBPF backends.   |
-| `with_bpftrace`   | `false`      | Build the bpftrace research plugin.                |
+| `vmlinux_h`       | `auto`       | `auto` / `host` / a path — kernel types for eBPF.  |
+| `with_bpftrace`   | `false`      | Build the bpftrace plugin (a stub; not packaged).  |
 | `with_gpu_nvml`   | `false`      | NVIDIA GPU plugin (requires NVML SDK).             |
 | `with_gpu_rocm`   | `false`      | AMD GPU plugin (requires ROCm).                    |
 | `with_gpu_zes`    | `false`      | Intel GPU plugin (requires Level Zero).            |
@@ -176,6 +179,32 @@ meson configure build -Dwith_ebpf=disabled
 
 A typical CI invocation: `meson setup build -Dwith_ebpf=enabled
 -Dwith_tests=true -Dwerror=true`.
+
+### Kernel types (`vmlinux.h`)
+
+The BPF objects compile against a header with the kernel's types.
+`-Dvmlinux_h=auto` takes the first usable one of:
+
+1. the distribution's, if its package is installed:
+
+   | Distribution   | Package             | Header                                                 |
+   |----------------|---------------------|--------------------------------------------------------|
+   | Debian 13+, Ubuntu 24.04+ | `linux-bpf-dev` | `/usr/include/<multiarch>/linux/bpf/vmlinux.h`  |
+   | Fedora         | `kernel-devel`      | `/usr/src/kernels/<version>/vmlinux.h`                 |
+   | Arch           | `linux-headers`     | `/usr/lib/modules/<version>/build/vmlinux.h`           |
+   | Alpine         | `linux-lts-dev`     | `/usr/src/linux-headers-<version>/vmlinux.h`           |
+
+2. the copy in `src/backends/ebpf/vmlinux/` (x86_64 and aarch64), for
+   the others.
+
+The kernel that the build host runs does not matter, so two builders
+with the same packages compile the same BPF program. `-Dvmlinux_h=host`
+dumps the running kernel's BTF instead, and a path names any other
+header; a relative one starts at the source root. `meson setup` prints
+the choice as "eBPF kernel types". If `auto` finds no usable header,
+`with_ebpf=enabled` stops and `with_ebpf=auto` builds the pure-C engine
+only. A `host` or path that is not usable stops the setup, even with
+`with_ebpf=auto`.
 
 ---
 
@@ -190,10 +219,9 @@ meson setup build-arm64 \
 meson compile -C build-arm64
 ```
 
-eBPF cross-builds need a cross-built `vmlinux.h` for the target
-kernel. The CI matrix exercises `arm64` and `riscv64` against
-generic Debian kernels; cross-building for a specific kernel is a
-manual step.
+eBPF cross-builds need a `vmlinux.h` of the target architecture:
+`linux-bpf-dev` of that architecture, a checked-in copy, or a path in
+`-Dvmlinux_h`.
 
 ---
 
@@ -288,11 +316,11 @@ and bundling would force every distro packager to disable the
 fallback. The `PKG_CONFIG_PATH` override above gives the same
 end-user benefit without that downside.
 
-**"BTF not available on this host"** — the build host's running
-kernel does not expose `/sys/kernel/btf/vmlinux`. The build can still
-succeed if you point `bpftool btf dump file` at a vmlinux ELF you
-have access to (`-Dvmlinux_btf=path/to/vmlinux`), or just disable
-eBPF with `--without-ebpf`.
+**"no usable vmlinux.h for this architecture"** — install the package
+from [Kernel types](#kernel-types-vmlinuxh), dump the types of a vmlinux
+ELF (`bpftool btf dump file path/to/vmlinux format c > vmlinux.h`) and
+pass `-Dvmlinux_h=/path/to/vmlinux.h`, or disable eBPF with
+`-Dwith_ebpf=disabled`.
 
 **"clang-format complains about everything"** — make sure you have
 clang-format ≥ 14. Older versions ignore some of the kernel-style

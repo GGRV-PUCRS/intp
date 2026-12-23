@@ -9,4 +9,6 @@
 #               make-source-package.sh refuses a dirty tree)
 #   build/      meson out-of-tree build directory (binaries, .ninja_deps,
 #               compiler probe artefacts — none of it source)
-extend-diff-ignore = "^(\.[^/]+|build)/"
+#   docs/images/  repository page images, left out of the orig tarball by
+#               .gitattributes
+extend-diff-ignore = "^(\.[^/]+|build|docs/images)/"

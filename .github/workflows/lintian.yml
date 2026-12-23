@@ -5,8 +5,10 @@ on:
     branches: [main, 'feat/**']
     paths:
       - 'packaging/debian/**'
-      - 'meson.build'
+      - '**/meson.build'
       - 'meson_options.txt'
+      - 'scripts/**'
+      - 'src/backends/ebpf/**'
       - '.github/workflows/lintian.yml'
   push:
     branches: [main]
@@ -16,20 +18,25 @@ permissions:
 
 jobs:
   build-deb:
-    name: debuild + lintian on debian:trixie
-    runs-on: ubuntu-24.04
+    name: debuild + lintian on ${{ matrix.image }} • ${{ matrix.arch }}
+    runs-on: ${{ matrix.arch == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        # sid is what an upload to Debian unstable builds against.
+        include:
+          - { image: 'debian:trixie', arch: amd64 }
+          - { image: 'debian:sid', arch: amd64 }
+          - { image: 'debian:sid', arch: arm64 }
     container:
-      image: debian:trixie
+      image: ${{ matrix.image }}
     steps:
       - name: Install Debian build tooling
         run: |
           apt-get update
           apt-get install -y --no-install-recommends \
               build-essential debhelper devscripts dh-make fakeroot \
-              lintian git ca-certificates \
-              meson ninja-build pkg-config clang bpftool \
-              libbpf-dev libelf-dev zlib1g-dev libmicrohttpd-dev \
-              python3
+              lintian git ca-certificates
 
       - uses: actions/checkout@v7
 
@@ -48,14 +55,12 @@ jobs:
           cp -r packaging/debian debian
           # debuild needs orig tarball-ish layout; we let dpkg-source
           # operate on the local tree directly.
-          dpkg-checkbuilddeps debian/control || true
+          apt-get build-dep -y --no-install-recommends ./
 
-      - name: Build the package
+      - name: Build the package and run its test suite
         if: steps.precheck.outputs.skipped != 'true'
-        env:
-          DEB_BUILD_OPTIONS: 'nocheck'
         run: |
-          dpkg-buildpackage -us -uc -b -d
+          dpkg-buildpackage -us -uc -b
           ls -l ../*.deb || true
           # upload-artifact refuses paths outside the workspace
           mkdir -p debs && cp ../*.deb debs/ 2>/dev/null || true
@@ -74,9 +79,19 @@ jobs:
           done
           exit "$status"
 
+      - name: Install the packages and run the autopkgtest commands
+        if: steps.precheck.outputs.skipped != 'true'
+        run: |
+          apt-get install -y --no-install-recommends ../*.deb
+          sed -n 's/^Test-Command: //p' debian/tests/control |
+            while IFS= read -r cmd; do
+              echo "\$ $cmd"
+              sh -c "$cmd" >/dev/null
+            done
+
       - name: Upload lintian artefacts on failure
         if: failure() && steps.precheck.outputs.skipped != 'true'
         uses: actions/upload-artifact@v7
         with:
-          name: debs
+          name: debs-${{ strategy.job-index }}
           path: debs/*.deb

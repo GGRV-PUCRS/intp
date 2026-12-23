@@ -148,19 +148,19 @@ it. This is one reason variant selection in Stage 1 matters.
 
 ## Stage 4 — Personal PPA on Launchpad
 
-> **Status: in progress; the package is live.** Since 2026-12-14
-> `ppa:norohim/intp` serves 0.10.1 for jammy, noble and resolute on
-> amd64 and arm64. 0.10.0 and 0.10.1 were built in
+> **Status: complete; frozen at 0.10.2.** `ppa:norohim/intp` keeps
+> serving 0.10.2 for jammy, noble and resolute on amd64 and arm64, and
+> the packaging now targets Debian (Stage 5). 0.10.0 and 0.10.1 were
+> built in
 > `ppa:norohim/intp-staging` first and copied to the main PPA once the
 > six builds of each had passed there; 0.10.0-beta1 and 0.10.0-beta2
-> stayed in staging, without the RDT-testbed gate. Until then the main
+> stayed in staging, without the RDT-testbed gate. Before that the main
 > PPA carried placeholders (0.1.0~placeholder2, 0.2.0~placeholder,
 > noble only, no metrics). Installed from the main PPA in clean 22.04,
 > 24.04 and 26.04 containers (amd64), 0.10.1 passes the three
 > autopkgtest smoke commands, samples a process with the metrics an
-> unprivileged container can read, and purges without leftovers. What
-> remains is what the gate of Stage 5 asks for: time in use and
-> external users. Workflow: [PACKAGING.md](PACKAGING.md).
+> unprivileged container can read, and purges without leftovers.
+> Workflow: [PACKAGING.md](PACKAGING.md).
 
 **Gate:** Stage 3 produces a `.deb` that installs cleanly on Ubuntu
 LTS releases (22.04, 24.04 and 26.04).
@@ -187,6 +187,9 @@ the development machine does not exercise (typically `arm64` and
 ---
 
 ## Stage 5 — Debian sponsorship
+
+> **Status: in progress, ahead of the gate below.** `packaging/debian/`
+> targets Debian unstable; the ITP is not filed yet.
 
 **Gate:** Stage 4 has been live long enough to surface real-world
 packaging issues, and the package has been used by at least a small

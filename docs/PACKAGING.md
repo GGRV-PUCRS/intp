@@ -50,10 +50,9 @@ allows):
 | Artefact                | Contents                                                        |
 |-------------------------|-----------------------------------------------------------------|
 | `intp`                  | The CLI binary and manpage. Depends on `libintp0`.              |
-| `libintp0`              | The shared library `libintp.so.1`. Runtime-linkable.            |
+| `libintp0`              | The shared library `libintp.so.0`. Runtime-linkable.            |
 | `libintp-dev`           | Public headers, `intp.pc`, static lib (if built).               |
 | `intp-doc`              | The `docs/` tree as installed `share/doc/intp/`.                |
-| `intp-plugin-bpftrace`  | The bpftrace research plugin.                                   |
 | `intp-plugin-gpu-nvml`  | NVIDIA GPU plugin (often a *contrib* / *non-free* repo).        |
 | `intp-plugin-gpu-rocm`  | AMD GPU plugin.                                                 |
 | `intp-plugin-gpu-zes`   | Intel GPU plugin.                                               |
@@ -89,8 +88,13 @@ packaging/debian/
 └── tests/                 # autopkgtest entries
 ```
 
-`debian/rules` uses `dh $@ --buildsystem=meson --parallel`. No
-patches needed for the upstream tarball — it builds straight.
+`debian/rules` uses `dh $@ --buildsystem=meson`. No patches needed for
+the upstream tarball — it builds straight.
+
+`packaging/debian/` targets Debian unstable. The `lintian` workflow
+builds it on trixie (amd64) and sid (amd64 and arm64), with the test
+suite, and runs the autopkgtest commands on the installed packages. The
+bpftrace plugin is still a stub, so it is not packaged.
 
 ### Build dependencies
 
@@ -102,13 +106,21 @@ meson,
 ninja-build,
 pkg-config,
 clang,
+bpftool | linux-tools-generic,
 libbpf-dev (>= 0.8),
-linux-tools-generic | bpftool,
+linux-bpf-dev [amd64 arm64 ppc64el riscv64 s390x],
 libelf-dev,
 zlib1g-dev,
 libmicrohttpd-dev,
 python3,
 ```
+
+`linux-bpf-dev` has the kernel types the BPF objects compile against
+([BUILDING.md](BUILDING.md#kernel-types-vmlinuxh)). On the architectures
+not listed (`EBPF_ARCHES` in `debian/rules`) its header holds only an
+`#error` or the package does not exist, and intp ships the pure-C engine
+only. The BPF objects were compiled once for all five and loaded on
+amd64 only.
 
 Optional builds (`gpu-nvml`, `otel`, etc.) get their own
 `Build-Depends:` lines under separate `Build-Profiles:` so they don't
@@ -129,6 +141,11 @@ Anything else gets an `intp.lintian-overrides` entry only if the
 maintainer is confident it is wrong, with a comment explaining why.
 
 ### Personal PPA workflow
+
+**Frozen at 0.10.2.** Later versions go to Debian. An urgent fix for the
+PPA is cut from the tag `v0.10.2`, whose `debian/` still has the
+transitional `libintp1`, and follows this document as of that tag. The
+rest of this section keeps the workflow in step with the current tree.
 
 Human-gated: pushes, tags and uploads are performed by the maintainer,
 never by automation. Two PPAs are in play:
@@ -173,17 +190,14 @@ packages, so it only runs as root in a throwaway container of the
 target series:
 
 ```bash
-podman run --rm -v /dev/null:/sys/kernel/btf/vmlinux:ro \
-    -v "$PWD":/src:ro ubuntu:24.04 \
+podman run --rm -v "$PWD":/src:ro ubuntu:24.04 \
     bash -c 'cd /src && packaging/check-series-build.sh noble'
 ```
 
-The `/dev/null` mount hides the host BTF, as on a builder. The
-`ppa-rehearsal` workflow runs the same script for all six series x
-architecture pairs on packaging changes, on `main` and on `v*` tags.
-A green rehearsal does not replace staging (the archive snapshot and
-builder differ), but it catches series-specific dependency failures
-without burning a version.
+The `ppa-rehearsal` workflow, started by hand, runs the same script for
+all six series x architecture pairs. A green rehearsal does not replace
+staging (the archive snapshot and builder differ), but it catches
+series-specific dependency failures without burning a version.
 
 Once all six builds (3 series x 2 architectures) succeed in staging and
 pass the smoke test, copy the binaries to `ppa:norohim/intp` with
@@ -205,14 +219,14 @@ versions.
 
 **libintp1 → libintp0.** The 0.2.0 placeholder published the binary
 package `libintp1` on noble, with the same library paths as
-`libintp0`. `libintp0` (the right name for SONAME 0) carries
-`Breaks`/`Replaces: libintp1 (<< 0.10.0~)`, so `apt install intp` and
-`apt full-upgrade` swap them. `apt upgrade` removes no package, so it
-keeps `intp` back at the placeholder (seen with 0.10.1 from the main
-PPA on noble). Test that path in staging: install the placeholder, add
+`libintp0`. `libintp0` (the right name for SONAME 0) carried
+`Breaks`/`Replaces: libintp1 (<< 0.10.0~)` up to 0.10.2, so `apt install
+intp` and `apt full-upgrade` swap them. `apt upgrade` removes no package,
+so it keeps `intp` back at the placeholder (seen with 0.10.1 from the
+main PPA on noble). Test that path in staging: install the placeholder, add
 staging, `apt full-upgrade`.
 
-From the release after 0.10.1 on, the source also builds `libintp1` as
+In 0.10.2, the last PPA release, the source also builds `libintp1` as
 an empty transitional package (`Section: oldlibs`) that depends on
 `libintp0`. With it, `apt upgrade` upgrades the placeholder's `libintp1`
 in place and installs `libintp0`, with no removal; `apt autoremove`
@@ -259,15 +273,14 @@ the current workflow: `gh workflow run release.yml -f tag=v0.10.0-beta1`.
 
 Notes for the Launchpad build environment:
 
-- builders have no `/sys/kernel/btf/vmlinux`; the checked-in
-  `src/backends/ebpf/vmlinux/<arch>/vmlinux.h` fallbacks (selected by
-  `scripts/gen-vmlinux.sh`) are what keep `-Dwith_ebpf=enabled`
-  building there — test the masked-BTF path before uploading.
+- noble has `linux-bpf-dev` only in its updates and security pockets,
+  which PPA builds use by default.
 - `jammy` (22.04) cannot build eBPF from its archive (libbpf 0.5 <
   0.8, no standalone `bpftool`, and Launchpad resolves only the first
   alternative of a Build-Depends entry). `make-source-package.sh`
   applies a jammy variant to its temporary `debian/` copy: no clang,
-  bpftool or libbpf-dev, and `-Dwith_ebpf=disabled`. The binary stays
+  bpftool, libbpf-dev or linux-bpf-dev, and an empty `EBPF_ARCHES`, so
+  `-Dwith_ebpf=disabled`. The binary stays
   schema-compatible per ADR-0003.
 - `noble` (24.04) has no real `bpftool` package: the name is virtual,
   provided by `linux-tools-common` and `linux-lowlatency-tools-common`,
@@ -296,7 +309,7 @@ URL:            https://github.com/GGRV-PUCRS/intp
 Source0:        %{url}/archive/v%{version}/intp-%{version}.tar.gz
 
 BuildRequires:  meson ninja-build clang
-BuildRequires:  libbpf-devel bpftool
+BuildRequires:  libbpf-devel bpftool kernel-devel
 BuildRequires:  elfutils-libelf-devel zlib-devel
 BuildRequires:  libmicrohttpd-devel
 ...
@@ -339,7 +352,7 @@ arch=('x86_64' 'aarch64')
 url='https://github.com/GGRV-PUCRS/intp'
 license=('MIT')
 depends=('libbpf' 'libelf' 'zlib' 'libmicrohttpd')
-makedepends=('meson' 'ninja' 'clang' 'bpf')
+makedepends=('meson' 'ninja' 'clang' 'bpf' 'linux-headers')
 source=("$url/archive/v$pkgver/$pkgname-$pkgver.tar.gz")
 sha256sums=('SKIP')
 
