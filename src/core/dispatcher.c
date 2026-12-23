@@ -52,6 +52,30 @@ static void advance_deadline(struct timespec *deadline, uint32_t interval_ms)
 			((late + interval / 2) / interval + 1) * interval);
 }
 
+/* A metric that was opened again, or a reading that was held up, has its
+ * baseline at the end of this sample, whose readings started at `began`.
+ * Leave at least half an interval until the next one: over next to no time a
+ * metric reads 0 or its maximum. Readings that always take long are no reason
+ * to: those of the next sample come as late. */
+static void leave_time(struct intp_ctx *ctx, double began)
+{
+	struct timespec now, *deadline = &ctx->next_deadline;
+	double before = intp_core_reopened() ? 0.0 : ctx->readings_sec;
+
+	ctx->readings_sec = intp_core_now() - began;
+	clock_gettime(CLOCK_MONOTONIC, &now);
+
+	int64_t interval = (int64_t)ctx->opts.interval_ms * 1000000;
+	int64_t left = (int64_t)(deadline->tv_sec - now.tv_sec) * 1000000000 +
+		       (deadline->tv_nsec - now.tv_nsec);
+
+	if (left <= 0 || left + (int64_t)(before * 1e9) < interval / 2) {
+		int64_t skipped = (interval / 2 - left) / interval + 1;
+
+		timespec_add_ns(deadline, skipped * interval);
+	}
+}
+
 int intp_core_buf_append(struct intp_sample_buffer *buf, const char *name,
 			 enum intp_unit unit, enum intp_value_kind kind,
 			 double d, int64_t i64, uint64_t u64)
@@ -112,18 +136,21 @@ int intp_core_buf_append(struct intp_sample_buffer *buf, const char *name,
 static void start_first_interval(struct intp_ctx *ctx)
 {
 	struct intp_core_sample s;
+	double began = intp_core_now();
 
-	clock_gettime(CLOCK_MONOTONIC, &ctx->next_deadline);
-	timespec_add_ns(&ctx->next_deadline,
-			(int64_t)ctx->opts.interval_ms * 1000000);
-	ctx->deadline_armed = true;
 	intp_core_next_tick();
-
 	for (size_t m = 0; m < INTP_CORE_METRICS_COUNT; m++)
 		intp_core_read_metric(&ctx->sel[m], &s);
 	if (ctx->portable_enabled)
 		for (size_t i = 0; i < intp_portable_count(); i++)
 			intp_portable_read(i, &s);
+
+	/* The readings can take a while themselves. */
+	ctx->readings_sec = intp_core_now() - began;
+	clock_gettime(CLOCK_MONOTONIC, &ctx->next_deadline);
+	timespec_add_ns(&ctx->next_deadline,
+			(int64_t)ctx->opts.interval_ms * 1000000);
+	ctx->deadline_armed = true;
 }
 
 /**
@@ -149,6 +176,8 @@ int intp_core_sample(struct intp_ctx *ctx, struct intp_sample *out)
 		return -rc;
 	advance_deadline(&ctx->next_deadline, ctx->opts.interval_ms);
 	intp_core_next_tick();
+
+	double began = intp_core_now();
 
 	ctx->buf.len = 0;
 	for (size_t m = 0; m < INTP_CORE_METRICS_COUNT; m++) {
@@ -203,6 +232,7 @@ int intp_core_sample(struct intp_ctx *ctx, struct intp_sample *out)
 	/* Plugin metric-providers append last, under their own namespaces
 	 * (never system.interference.*; enforced at load). */
 	intp_plugin_sample_providers(ctx, &ctx->buf);
+	leave_time(ctx, began);
 
 	clock_gettime(CLOCK_REALTIME, &ctx->sample.ts);
 	ctx->sample.host = ctx->host;

@@ -183,6 +183,9 @@ int intp_core_read_backend(const struct intp_core_ops *b,
 unsigned int intp_core_tick(void);
 void intp_core_next_tick(void);
 
+/* Whether a metric was opened again at this tick. */
+bool intp_core_reopened(void);
+
 /* ------------------------------------------------------------------------ */
 /* Backend descriptor and linker-section registration (ADR-0001)             */
 /* ------------------------------------------------------------------------ */
@@ -310,6 +313,7 @@ struct intp_ctx {
 
 	struct timespec next_deadline; /* CLOCK_MONOTONIC */
 	bool deadline_armed;
+	double readings_sec; /* that those of the last sample took */
 
 	/* The portable-metrics provider is active for this ctx (requires
 	 * opts.experimental AND extras->portable_metrics; ADR-0008/0009). */

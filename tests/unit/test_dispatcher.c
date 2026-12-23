@@ -61,6 +61,16 @@ INTP_BACKEND_REGISTER(fake_fifty);
 static double accrual_prev;
 static int accrual_fail;   /* so many readings from now on */
 static int accrual_rebase; /* at the next one */
+static int accrual_slow;   /* the next one takes so many ms */
+static int accrual_steady; /* and every other one so many */
+static double accrual_end; /* of the last one */
+
+static void pass_ms(int ms)
+{
+	struct timespec t = {.tv_nsec = ms * 1000000L};
+
+	nanosleep(&t, NULL);
+}
 
 static int accrual_init(void)
 {
@@ -83,6 +93,9 @@ static int accrual_read(struct intp_core_sample *out, double interval_sec)
 		accrual_rebase = 0;
 		return INTP_CORE_REBASED;
 	}
+	pass_ms(accrual_slow ? accrual_slow : accrual_steady);
+	accrual_slow = 0;
+	accrual_end = intp_core_now();
 	out->value = 10.0 * sec / interval_sec;
 	out->status = INTP_CORE_OK;
 	out->backend_id = "fake_accrual";
@@ -119,6 +132,13 @@ static double accrual_sample(struct intp_ctx *ctx)
 		intp_sample_find(&s, INTP_METRIC_LLCOCC);
 
 	return v && v->kind != INTP_VALUE_NONE ? v->d : 0;
+}
+
+/* When the next sample is due. */
+static double due(const struct intp_ctx *ctx)
+{
+	return (double)ctx->next_deadline.tv_sec +
+	       (double)ctx->next_deadline.tv_nsec / 1e9;
 }
 
 static int reads_ten_percent(struct intp_ctx *ctx)
@@ -197,7 +217,8 @@ int main(void)
 	INTP_EXPECT(acc->d > 0.09 && acc->d < 0.5);
 
 	/* All seven core metrics appear, in the frozen order. */
-	INTP_EXPECT_EQ((int)s.values_len, INTP_CORE_METRICS_COUNT);
+	/* A plugin that is installed here adds its own. */
+	INTP_EXPECT(s.values_len >= INTP_CORE_METRICS_COUNT);
 	for (size_t i = 0; i < INTP_CORE_METRICS_COUNT; i++)
 		INTP_EXPECT_STREQ(s.values[i].name, intp_core_metric_names[i]);
 
@@ -257,6 +278,41 @@ int main(void)
 	INTP_EXPECT(reads_ten_percent(ctx));
 	INTP_EXPECT(reads_ten_percent(ctx));
 	INTP_EXPECT(intp_core_now() - from >= 0.05);
+
+	/* Nor does it follow at once when a reading takes that long: the
+	 * metrics read after it would cover next to no time. */
+	accrual_slow = 150;
+	INTP_EXPECT(reads_ten_percent(ctx));
+	from = intp_core_now();
+	INTP_EXPECT(reads_ten_percent(ctx));
+	INTP_EXPECT(intp_core_now() - from >= 0.05);
+
+	/* Or most of it. A busy machine can hold up the sample before that
+	 * one as well, and then this says nothing. */
+	for (int i = 0; i < 3; i++) {
+		double at = due(ctx);
+
+		(void)accrual_sample(ctx);
+
+		int in_time = intp_core_now() - at < 0.02;
+
+		accrual_slow = 80;
+		(void)accrual_sample(ctx);
+		INTP_EXPECT(!in_time || due(ctx) - accrual_end >= 0.05);
+	}
+
+	/* Where every sample takes more than half of it, none is left out:
+	 * one that ends in time is followed by the next one. */
+	accrual_steady = 60;
+	(void)accrual_sample(ctx);
+	for (int i = 0; i < 3; i++) {
+		double at = due(ctx);
+
+		(void)accrual_sample(ctx);
+		INTP_EXPECT(intp_core_now() - at >= 0.1 ||
+			    due(ctx) - at < 0.15);
+	}
+	accrual_steady = 0;
 
 	intp_close(ctx);
 

@@ -95,6 +95,16 @@ restarted() {
             return n ? sum / n : -1
         }
         END {
+            # The sample after the gap covers half an interval at least: over
+            # next to no time it read 0 or every CPU busy.
+            for (i = 7; i <= NR && !(gap && value >= 0); i++) {
+                value = mean("cpu", i, i)
+                if (value < 0) gap = 1
+            }
+            before = mean("cpu", 2, 6)
+            printf "%s: cpu %.4g in the first sample after the gap\n", name, value
+            if (!gap || value < 0.2 * before || value > 5 * before) bad = 1
+
             split("cpu llcmr membw_est", metric, " ")
             for (k = 1; k in metric; k++) {
                 before = mean(metric[k], 2, 6)

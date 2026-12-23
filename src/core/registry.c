@@ -162,6 +162,13 @@ void intp_core_next_tick(void)
 	g_tick++;
 }
 
+static unsigned int g_reopened;
+
+bool intp_core_reopened(void)
+{
+	return g_reopened == g_tick;
+}
+
 /* Which cgroup the target is now: the inode number of its directory, which
  * the kernel does not use twice, or 0 when it is not there. */
 static ino_t target_cgroup(void)
@@ -193,6 +200,7 @@ int intp_core_read_backend(const struct intp_core_ops *b,
 			b->cleanup();
 		reopened = !b->init || b->init() == 0;
 		base->cgroup = reopened ? cgroup : NOT_OPEN;
+		g_reopened = g_tick;
 		if (!reopened) {
 			if (b->cleanup)
 				b->cleanup();
