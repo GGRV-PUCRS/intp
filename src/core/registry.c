@@ -13,6 +13,8 @@
  * silently zeroed.
  */
 
+#include <sys/stat.h>
+
 #include <dirent.h>
 #include <errno.h>
 #include <limits.h>
@@ -132,6 +134,10 @@ double intp_core_now(void)
 	return (double)ts.tv_sec + (double)ts.tv_nsec / 1e9;
 }
 
+/* The cgroup of a backend that could not be opened again: none is it, so
+ * the next sample tries once more. */
+#define NOT_OPEN ((ino_t) - 1)
+
 static unsigned int g_tick;
 
 unsigned int intp_core_tick(void)
@@ -144,15 +150,52 @@ void intp_core_next_tick(void)
 	g_tick++;
 }
 
-int intp_core_timed_read(intp_core_read_fn read, double *base_at,
-			 struct intp_core_sample *out)
+/* Which cgroup the target is now: the inode number of its directory, which
+ * the kernel does not use twice, or 0 when it is not there. */
+static ino_t target_cgroup(void)
 {
-	double now = intp_core_now();
-	int rc = read(out, now - *base_at);
+	const struct intp_core_target *t = intp_core_target_get();
+	struct stat sb;
 
-	if (rc >= 0)
-		*base_at = now;
-	return rc;
+	return t && t->cgroup_path && stat(t->cgroup_path, &sb) == 0 ? sb.st_ino
+								     : 0;
+}
+
+void intp_core_start_base(struct intp_core_base *base, bool of_cgroup)
+{
+	base->at = intp_core_now();
+	base->cgroup = of_cgroup ? target_cgroup() : 0;
+}
+
+int intp_core_read_backend(const struct intp_core_ops *b,
+			   struct intp_core_base *base,
+			   struct intp_core_sample *out)
+{
+	ino_t cgroup = base->cgroup ? target_cgroup() : 0;
+	bool reopened = false;
+
+	if (cgroup != base->cgroup) {
+		if (!cgroup)
+			return -1;
+		if (b->cleanup)
+			b->cleanup();
+		reopened = !b->init || b->init() == 0;
+		base->cgroup = reopened ? cgroup : NOT_OPEN;
+		if (!reopened) {
+			if (b->cleanup)
+				b->cleanup();
+			return -1;
+		}
+	}
+
+	/* Right after init() the value is not used. The reading gives all the
+	 * counters the same baseline: to open them can take a while. */
+	double now = intp_core_now();
+	int rc = b->read(out, now - base->at);
+
+	if (rc >= 0 || reopened)
+		base->at = now;
+	return rc == 0 && reopened ? INTP_CORE_REBASED : rc;
 }
 
 static bool backend_disabled(const struct intp_ctx *ctx,
@@ -404,9 +447,14 @@ int intp_core_init_backends(struct intp_ctx *ctx)
 		}
 
 		sel->active = bound;
-		sel->base_at = intp_core_now();
-		if (bound)
+		if (bound) {
+			/* No scope of its own: that of the target. */
+			intp_core_start_base(&sel->base,
+					     !bound->scope ||
+						     strcmp(bound->scope,
+							    "cgroup") == 0);
 			ctx->n_active++;
+		}
 	}
 	return 0;
 }
@@ -461,10 +509,15 @@ void intp_core_read_metric(struct intp_core_selection *sel,
 	out->backend_id = "none";
 	out->note = NULL;
 
-	if (sel && sel->active && sel->active->read &&
-	    intp_core_timed_read(sel->active->read, &sel->base_at, out) != 0) {
-		out->status = INTP_CORE_UNAVAILABLE;
-		out->backend_id = sel->active->id;
+	if (sel && sel->active && sel->active->read) {
+		const struct intp_core_ops ops = {sel->active->init,
+						  sel->active->read,
+						  sel->active->cleanup};
+
+		if (intp_core_read_backend(&ops, &sel->base, out) != 0) {
+			out->status = INTP_CORE_UNAVAILABLE;
+			out->backend_id = sel->active->id;
+		}
 	}
 
 	int i = metric_index(sel ? sel->metric : NULL);

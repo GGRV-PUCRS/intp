@@ -131,8 +131,8 @@ struct intp_core_sample {
 const char *intp_core_status_str(enum intp_core_status s);
 
 /* What read() returns when it took a new baseline and has no value for this
- * sample. The counter may have started over, as that of a cgroup that was
- * removed and created again: what it counted before that is lost. */
+ * sample, because the counter started over and what it had counted since
+ * the last one is lost. */
 #define INTP_CORE_REBASED 1
 
 typedef int (*intp_core_read_fn)(struct intp_core_sample *out,
@@ -141,17 +141,41 @@ typedef int (*intp_core_read_fn)(struct intp_core_sample *out,
 /* CLOCK_MONOTONIC, in seconds. */
 double intp_core_now(void);
 
+/* When a backend last took its baseline, and of which cgroup. */
+struct intp_core_base {
+	double at;    /* intp_core_now() */
+	ino_t cgroup; /* 0 for one that does not measure the target's */
+};
+
+/* What a core backend and a system.portable.* one have in common. */
+struct intp_core_ops {
+	int (*init)(void);
+	intp_core_read_fn read;
+	void (*cleanup)(void);
+};
+
+/* Note that a backend has just taken its first baseline. of_cgroup: it
+ * measures the cgroup of the target, when the target is one. */
+void intp_core_start_base(struct intp_core_base *base, bool of_cgroup);
+
+/* Call a backend's read() with the time since its baseline, and move that
+ * when it takes a new one. A sample can cover more than one interval: the
+ * reading before it failed, or intp was held up. Returns what read()
+ * returned.
+ *
+ * A cgroup can be removed and created again, as at the restart of a service
+ * or of a container. While it is gone there is nothing to read. Then its
+ * counters start from zero, and what was opened for the one before, such as
+ * perf events and BPF programs, counts nothing more: the backend is opened
+ * again, and has no value for that sample. */
+int intp_core_read_backend(const struct intp_core_ops *b,
+			   struct intp_core_base *base,
+			   struct intp_core_sample *out);
+
 /* The number of the sample being taken. What several backends share, such
  * as the counters in the BPF maps, is read once for each. */
 unsigned int intp_core_tick(void);
 void intp_core_next_tick(void);
-
-/* Call a backend's read() with the time since *base_at, when it last took
- * its baseline, and move that when it takes a new one. A sample can cover
- * more than one interval: the reading before it failed, or intp was held
- * up. Returns what read() returned. */
-int intp_core_timed_read(intp_core_read_fn read, double *base_at,
-			 struct intp_core_sample *out);
 
 /* ------------------------------------------------------------------------ */
 /* Backend descriptor and linker-section registration (ADR-0001)             */
@@ -250,7 +274,7 @@ struct intp_core_selection {
 	const struct intp_core_backend *candidates[INTP_CORE_MAX_BACKENDS];
 	int n_candidates;
 	const struct intp_core_backend *active; /* NULL = unavailable */
-	double base_at; /* when it last took its baseline */
+	struct intp_core_base base;
 	struct intp_core_rejection rejected[INTP_CORE_MAX_BACKENDS];
 	int n_rejected;
 	bool disabled; /* by operator */

@@ -88,6 +88,8 @@ struct portable_backend {
 	const char *backend_id;
 	const char *description;
 	unsigned int lineage; /* enum intp_core_lineage; 0 = stable */
+	bool of_cgroup;	      /* is opened again when the target is a cgroup
+			       * that was created again */
 	int (*probe)(void);
 	int (*init)(void);
 	intp_core_read_fn read; /* the contract of the core backends */
@@ -100,7 +102,7 @@ struct portable_metric {
 	int n_backends;
 	struct portable_backend *active; /* selected at probe time */
 	struct portable_backend *forced; /* --force-backend, or NULL */
-	double base_at; /* when the active one last took its baseline */
+	struct intp_core_base base;
 };
 
 /* ------------------------------------------------------------------ shared
@@ -604,6 +606,7 @@ static void ebpf_membw_cleanup(void)
 		.backend_id = bid,                             \
 		.description = desc,                           \
 		.lineage = INTP_LINEAGE_EBPF,                  \
+		.of_cgroup = true,                             \
 		.probe = pebpf_probe,                          \
 		.init = initf,                                 \
 		.read = readf,                                 \
@@ -773,6 +776,7 @@ static int schedlat_sys_read(struct intp_core_sample *out, double iv)
 static struct portable_backend schedlat_cg = {
 	.backend_id = "psi_cpu_cgroup",
 	.description = "PSI cpu.pressure 'some' over the target cgroup",
+	.of_cgroup = true,
 	.probe = schedlat_cg_probe,
 	.init = schedlat_cg_init,
 	.read = schedlat_cg_read,
@@ -781,6 +785,7 @@ static struct portable_backend schedlat_cg = {
 static struct portable_backend schedlat_pid = {
 	.backend_id = "schedstat_pid",
 	.description = "per-thread /proc/<tid>/schedstat run-queue wait",
+	.of_cgroup = true,
 	.probe = schedlat_pid_probe,
 	.init = schedlat_pid_init,
 	.read = schedlat_pid_read,
@@ -855,6 +860,7 @@ static struct portable_backend psi_mem_cg = {
 	.backend_id = "psi_mem_cgroup",
 	.lineage = INTP_LINEAGE_STABLE | INTP_LINEAGE_EBPF,
 	.description = "PSI memory.pressure 'some' over the target cgroup",
+	.of_cgroup = true,
 	.probe = psi_mem_cg_probe,
 	.init = psi_mem_cg_init,
 	.read = psi_mem_cg_read,
@@ -920,6 +926,7 @@ static struct portable_backend psi_io_cg = {
 	.backend_id = "psi_io_cgroup",
 	.lineage = INTP_LINEAGE_STABLE | INTP_LINEAGE_EBPF,
 	.description = "PSI io.pressure 'some' over the target cgroup",
+	.of_cgroup = true,
 	.probe = psi_io_cg_probe,
 	.init = psi_io_cg_init,
 	.read = psi_io_cg_read,
@@ -1003,6 +1010,7 @@ static struct portable_backend schedthr_b = {
 	.backend_id = "cpu.stat",
 	.lineage = INTP_LINEAGE_STABLE | INTP_LINEAGE_EBPF,
 	.description = "CFS throttled_usec over the target cgroup",
+	.of_cgroup = true,
 	.probe = schedthr_probe,
 	.init = schedthr_init,
 	.read = schedthr_read,
@@ -1299,6 +1307,7 @@ static struct portable_backend membw_est_cg = {
 	.backend_id = "membw_cgroup",
 	.description = "per-cgroup LLC misses * 64B / interval (cgroup-mode "
 		       "perf)",
+	.of_cgroup = true,
 	.probe = mb_cg_probe,
 	.init = mb_cg_init,
 	.read = mb_read,
@@ -1307,6 +1316,7 @@ static struct portable_backend membw_est_cg = {
 static struct portable_backend membw_est_hw = {
 	.backend_id = "perf_hwcache",
 	.description = "LLC misses * 64B / interval (per-PID / system perf)",
+	.of_cgroup = true, /* the threads of one */
 	.probe = mb_hw_probe,
 	.init = mb_hw_init,
 	.read = mb_read,
@@ -1372,6 +1382,7 @@ static struct portable_backend psp_pid = {
 	.backend_id = "nonvol_ctxt_pid",
 	.description = "per-thread /proc/<tid>/status "
 		       "nonvoluntary_ctxt_switches over target, ev/s",
+	.of_cgroup = true,
 	.probe = psp_probe,
 	.init = psp_init,
 	.read = psp_read,
@@ -1615,7 +1626,7 @@ int intp_portable_select_and_init(void)
 			if (!m->active || portable_init_metric(m) != 0)
 				continue;
 		}
-		m->base_at = intp_core_now();
+		intp_core_start_base(&m->base, m->active->of_cgroup);
 		any++;
 	}
 	return any > 0 ? 0 : -ENODEV;
@@ -1639,7 +1650,11 @@ void intp_portable_read(size_t i, struct intp_core_sample *out)
 
 	if (!m->active || !m->active->read)
 		return;
-	if (intp_core_timed_read(m->active->read, &m->base_at, out) != 0) {
+
+	const struct intp_core_ops ops = {m->active->init, m->active->read,
+					  m->active->cleanup};
+
+	if (intp_core_read_backend(&ops, &m->base, out) != 0) {
 		out->status = INTP_CORE_UNAVAILABLE;
 		out->backend_id = m->active->backend_id;
 	}

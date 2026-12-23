@@ -50,6 +50,13 @@ test('live/held-up',
      timeout: 120,
 )
 
+test('live/cgroup-restart',
+     find_program('regression/test-cgroup-restart.sh'),
+     args: [meson.project_build_root() / 'src/cli/intp'],
+     suite: 'live',
+     timeout: 120,
+)
+
 test('live/ebpf-no-ctxsw-amplification',
      find_program('regression/test-no-ctxsw-amplification.sh'),
      args: [meson.project_build_root() / 'src/cli/intp'],

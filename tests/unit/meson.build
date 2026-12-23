@@ -107,6 +107,21 @@ test('backends/procutil-parsers',
      suite: 'unit',
 )
 
+# The backends that read cpu.stat, io.stat and *.pressure, on a directory
+# with files in their format.
+test_unit_cgroup_counters = executable(
+        'test-unit-cgroup-counters',
+        'test_cgroup_counters.c',
+        include_directories: [test_common_inc],
+        dependencies: intp_internal_dep,
+        install: false,
+)
+
+test('backends/cgroup-counters',
+     test_unit_cgroup_counters,
+     suite: 'unit',
+)
+
 test_unit_netp_ifaces = executable(
         'test-unit-netp-ifaces',
         'test_netp_ifaces.c',

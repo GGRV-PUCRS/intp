@@ -492,49 +492,47 @@ static int prime_baseline(void)
 
 int intp_ebpf_acquire(void)
 {
-	if (st.refcnt > 0) {
+	const struct intp_core_target *t = intp_core_target_get();
+	bool of_cgroup = t && t->cgroup_path;
+	struct stat sb = {0};
+
+	/* v3.3 counted for the whole system here. */
+	if (of_cgroup && stat(t->cgroup_path, &sb) != 0)
+		return -1;
+	if (st.skel && st.cfg.target_cgid == sb.st_ino) {
 		st.refcnt++;
 		return 0;
 	}
 	if (st.failed)
 		return -1; /* cached first failure: fail fast */
 
+	/* With a skeleton, the cgroup of the target is another one with the
+	 * same path. The core opens every shim again, and the first of them
+	 * loads the programs for it while the others hold their references. */
+	teardown();
 	libbpf_set_print(libbpf_print_cb);
-
-	const struct intp_core_target *t = intp_core_target_get();
-
 	st.vm_mode = (t && t->tap_iface && t->tap_iface[0]) ? 1 : 0;
 
 	/* ------- resolve cgroup identity (v3.3 DESIGN §3) ------- */
-	memset(&st.cfg, 0, sizeof(st.cfg));
-	st.have_cgroup = 0;
-	if (t && t->cgroup_path) {
+	if (of_cgroup) {
 		if (resolve_cgroup_identity(t->cgroup_path, &st.cfg.target_cgid,
-					    &st.cfg.target_level) != 0) {
-			fprintf(stderr,
-				"warning: cannot stat cgroup '%s' (%s) -- "
-				"falling back to "
-				"system-wide\n",
-				t->cgroup_path, strerror(errno));
-		} else {
-			st.have_cgroup = 1;
-			/* --exact selects leaf-only matching; default
-			 * is the ancestor gate (v3.3 default). */
-			st.cfg.exact_flag = t->exact ? 1 : 0;
-			/* Per-cgroup blk trusts the request owner
-			 * (bio->bi_blkg) only when the target has its
-			 * own io css; otherwise the blkcg is an
-			 * ancestor and the submitter decides
-			 * (ADR-0015; v3.3 since across-intp v0.2.3).
-			 * Read once, like the cpu-norm basis;
-			 * --print-schema reports it as blk
-			 * "attribution". */
-			st.cfg.target_has_io =
-				procutil_cgroup_has_controller(t->cgroup_path,
-							       "io") == 1
-					? 1
-					: 0;
-		}
+					    &st.cfg.target_level) != 0)
+			return -1;
+		st.have_cgroup = 1;
+		/* --exact selects leaf-only matching; default is the
+		 * ancestor gate (v3.3 default). */
+		st.cfg.exact_flag = t->exact ? 1 : 0;
+		/* Per-cgroup blk trusts the request owner (bio->bi_blkg)
+		 * only when the target has its own io css; otherwise the
+		 * blkcg is an ancestor and the submitter decides (ADR-0015;
+		 * v3.3 since across-intp v0.2.3). Read once, like the
+		 * cpu-norm basis; --print-schema reports it as blk
+		 * "attribution". */
+		st.cfg.target_has_io =
+			procutil_cgroup_has_controller(t->cgroup_path, "io") ==
+					1
+				? 1
+				: 0;
 	}
 	st.cfg.system_wide = st.have_cgroup ? 0 : 1;
 
@@ -610,7 +608,7 @@ int intp_ebpf_acquire(void)
 	if (prime_baseline() != 0)
 		goto fail;
 
-	st.refcnt = 1;
+	st.refcnt++;
 	return 0;
 
 fail:
