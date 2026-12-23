@@ -424,6 +424,11 @@ static int blk_cgroup_probe(void)
 
 	char path[PROCUTIL_CGROUP_FILE_LEN];
 
+	/* The root has no type. Its io.stat is made of the counters of the
+	 * disks, for which there is a backend. */
+	snprintf(path, sizeof(path), "%s/cgroup.type", t->cgroup_path);
+	if (procutil_access(path, F_OK) != 0)
+		return -1;
 	snprintf(path, sizeof(path), "%s/io.stat", t->cgroup_path);
 	return (procutil_access(path, R_OK) == 0) ? 0 : -1;
 }
@@ -488,7 +493,8 @@ static const struct intp_core_backend b_cgroup = {
 	.description = "native per-cgroup I/O throughput via cgroup v2 io.stat",
 	.model = "cgroup_io_throughput",
 	.scope = "cgroup",
-	.requires = "requires a cgroup target with readable io.stat",
+	.requires = "requires a cgroup target with readable io.stat, other "
+		    "than the root",
 	.priority = INTP_PRIORITY_MEDIUM,
 	.probe = blk_cgroup_probe,
 	.init = blk_cgroup_init,

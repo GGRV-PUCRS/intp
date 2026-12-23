@@ -26,8 +26,8 @@
 #include "intp_test.h"
 
 static const char *const files[] = {
-	"cpu.stat",	   "io.stat",	  "cpu.pressure",
-	"memory.pressure", "io.pressure", "cgroup.procs",
+	"cpu.stat",    "io.stat",      "cpu.pressure", "memory.pressure",
+	"io.pressure", "cgroup.procs", "cgroup.type",
 };
 
 #define N_FILES (sizeof(files) / sizeof(files[0]))
@@ -71,6 +71,8 @@ static void write_files(const char *dir)
 				count / 2, count - count / 2);
 		else if (i == 5)
 			fprintf(f, "%d\n", (int)getpid());
+		else if (i == 6)
+			fputs("domain\n", f);
 		else
 			fprintf(f,
 				"some avg10=0.00 avg60=0.00 avg300=0.00 "

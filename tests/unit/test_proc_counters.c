@@ -756,8 +756,13 @@ static void test_blk_cgroup(void)
 	target.disk_bw_max_bps_override = 1000;
 	intp_core_target_set(&target);
 
-	/* No I/O so far. The first bytes for a disk come in a new line. */
+	/* The root has no type, and in its io.stat the counters of the disks. */
 	put(io_stat, "%s", "");
+	INTP_EXPECT(b->probe() != 0);
+	put("/sys/fs/cgroup/x/cgroup.type", "domain\n");
+	INTP_EXPECT_EQ(b->probe(), 0);
+
+	/* No I/O so far. The first bytes for a disk come in a new line. */
 	INTP_EXPECT_EQ(b->init(), 0);
 	EXPECT_SAMPLE(b, 1, 0);
 	put(io_stat, "8:0 rbytes=60 wbytes=40 rios=2 wios=1 dbytes=0 dios=0\n");
