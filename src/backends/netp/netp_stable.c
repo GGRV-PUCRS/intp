@@ -4,17 +4,20 @@
  *
  * Ported from across-intp:
  *   variants/v2.1-c-abi-cgroup/src/netp.c @ 2e87b30fc762
- * Formulas and backend order preserved verbatim; registration moved
- * from the per-metric accessor singleton to the ADR-0001 linker
- * section.
+ * Formulas preserved verbatim; registration moved from the per-metric
+ * accessor singleton to the ADR-0001 linker section.
  *
  *   tap		/proc/net/dev of the host tap (VM netp via
  *			--target-vm)
  *   cgroup		per-container netns /proc/<pid>/net/dev (host NIC
  *			normalized)
+ *   procfs		/proc/net/dev (preferred)
  *   sysfs		/sys/class/net/<iface>/statistics/{rx,tx}_bytes
- *			(preferred)
- *   procfs		/proc/net/dev (same data, less efficient parsing)
+ *			(same data)
+ *
+ * The origin preferred sysfs. nsenter -n leaves the old network namespace in
+ * /sys, where another interface may have the same name; /proc/net/dev is
+ * always that of the reader.
  *
  * Default is multi-interface aggregation: sum tx_bytes+rx_bytes across
  * all non-loopback interfaces. Matches v3's eBPF semantics (which
@@ -222,7 +225,7 @@ static double host_link_share(struct netp_ifaces *prev, struct netp_ifaces *cur,
 	return n > 0 ? v : -1;
 }
 
-/* ---- sysfs backend (multi-iface aware) ---------------------------------- */
+/* ---- sysfs fallback (multi-iface aware) --------------------------------- */
 
 static struct {
 	int valid;
@@ -259,6 +262,10 @@ static int sysfs_iface(const char *name, struct netp_ifaces *l)
 			return -1;
 		}
 	}
+	/* Not that of another network namespace (nsenter -n). */
+	errno = ENODEV;
+	if (if_nametoindex(name) != v[0])
+		return -1;
 	return netp_ifaces_add(l, 0, (unsigned int)v[0], name, v[1] + v[2]);
 }
 
@@ -361,7 +368,7 @@ static void sysfs_cleanup(void)
 	sf.valid = 0;
 }
 
-/* ---- procfs fallback (multi-iface aware) -------------------------------- */
+/* ---- procfs backend (multi-iface aware) --------------------------------- */
 
 static struct {
 	int valid;
@@ -705,8 +712,7 @@ static const struct intp_core_backend netp_sysfs_backend = {
 	.model = "link_share_bytes",
 	.scope = "system",
 	.requires = "requires readable /sys/class/net, and no VM target",
-	.priority = INTP_PRIORITY_LOW,
-	.chain_order = 1,
+	.priority = INTP_PRIORITY_LOWEST,
 	.probe = sysfs_probe,
 	.init = sysfs_init,
 	.read = sysfs_read,
@@ -720,7 +726,8 @@ static const struct intp_core_backend netp_procfs_backend = {
 	.model = "link_share_bytes",
 	.scope = "system",
 	.requires = "requires readable /proc/net/dev, and no VM target",
-	.priority = INTP_PRIORITY_LOWEST,
+	.priority = INTP_PRIORITY_LOW,
+	.chain_order = 1,
 	.probe = procfs_probe,
 	.init = procfs_init,
 	.read = procfs_read,

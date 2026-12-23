@@ -8,6 +8,7 @@
 
 #include <errno.h>
 #include <math.h>
+#include <net/if.h>
 #include <stdio.h>
 #include <string.h>
 #include <unistd.h>
@@ -250,7 +251,40 @@ static void test_nets_packets(void)
 	b->cleanup();
 }
 
-/* ---- netp of a VM ------------------------------------------------------- */
+/* ---- netp --------------------------------------------------------------- */
+
+static void put_lo(unsigned int index)
+{
+	put("/sys/class/net/lo/ifindex", "%u\n", index);
+	put("/sys/class/net/lo/statistics/rx_bytes", "5\n");
+	put("/sys/class/net/lo/statistics/tx_bytes", "5\n");
+}
+
+/* After nsenter -n, /sys is that of another network namespace: procfs comes
+ * first, and sysfs leaves out what is not in our own. */
+static void test_netp_host(void)
+{
+	const struct intp_core_backend *b = backend("netp", "sysfs");
+	const struct intp_core_selection *netp = &ctx.sel[0];
+	int first = 0;
+
+	while (strcmp(netp->candidates[first]->id, "procfs") != 0 &&
+	       netp->candidates[first] != b)
+		first++;
+	INTP_EXPECT_STREQ(netp->candidates[first]->id, "procfs");
+
+	target.iface = "lo";
+	intp_core_target_set(&target);
+	put_lo(if_nametoindex("lo"));
+	INTP_EXPECT_EQ(b->init(), 0);
+	put_lo(if_nametoindex("lo") + 1);
+	EXPECT_SAMPLE(b, 1, UNREAD);
+	b->cleanup();
+	INTP_EXPECT_EQ(b->init(), -1);
+	b->cleanup();
+	target.iface = NULL;
+	intp_core_target_set(&target);
+}
 
 /* The interface intp-tap has one count in our network namespace, and another
  * one in the /sys of the namespace that intp was started from. */
@@ -1096,6 +1130,7 @@ int main(void)
 	test_cpu_pid();
 	test_nets_softirq();
 	test_nets_packets();
+	test_netp_host();
 	test_netp_tap();
 	test_blk_disks();
 	test_blk_one("diskstats");
