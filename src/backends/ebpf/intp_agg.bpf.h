@@ -5,7 +5,8 @@
  * Frozen; identical to the origin apart from this header, comments that
  * cite ADR-0015 or ADR-0017 where the origin cites its D25 or D27, the
  * llc_refs, llc_misses and target_level fields, which are gone (ADR-0021,
- * ADR-0015), and blk_above_ns_sum, which is new (ADR-0015 as built).
+ * ADR-0015), blk_above_ns_sum, which is new (ADR-0015 as built), and the
+ * bytes of 'lo', which take the place of the number of softirqs.
  * struct intp_config carries target_has_io, taken from the former
  * padding, for the per-cgroup blk owner attribution: an intp divergence
  * through v0.2.2 (ADR-0015), adopted by across-intp v0.2.3 (ADR-0017).
@@ -96,17 +97,21 @@ struct intp_config {
  * Field semantics:
  *   netp_tx_bytes / netp_rx_bytes : CANONICAL per-cgroup network bytes
  *      transmitted / received summed over the interval, from the
- *      cgroup_skb egress/ingress programs (C1). netp = (tx+rx)/interval /
- *      nic_max * 100. In agg_per_cgroup these are the cgroup's bytes; in
- *      agg_global they are the host-wide bytes_total (the cost-model
- *      denominator). For a VM target (args.tap_iface set) the loader
- *      sources canonical netp from the host tap iface instead.
+ *      cgroup_skb egress/ingress programs (C1), without those that went over
+ *      'lo'. netp = (tx+rx)/interval / nic_max * 100. In agg_per_cgroup these
+ *      are the cgroup's bytes; in agg_global they are the host-wide
+ *      bytes_total (the cost-model denominator). For a VM target
+ *      (args.tap_iface set) the loader sources canonical netp from the host
+ *      tap iface instead.
  *   netp_dev_tx_bytes / netp_dev_rx_bytes : DIAGNOSTIC device-level
  *      (host-wide, 'lo' excluded) bytes from net_dev_xmit /
  *      netif_receive_skb, used only in agg_global. Surfaced as the trailing
  *      netp_dev column for v3.2 cross-check (C1); never per-cgroup.
- *   nets_tx_lat_ns_sum / nets_tx_lat_n : softirq vec=2 NET_TX time and
- *      its count. nets_rx_lat_ns_sum / nets_rx_lat_n : same for vec=3.
+ *   netp_cg_lo_bytes / netp_lo_bytes : what the cgroup and what all devices
+ *      sent and received over 'lo'. No link carries it, but the softirqs
+ *      handle it: only nets uses them.
+ *   nets_tx_lat_ns_sum : softirq vec=2 NET_TX time. nets_rx_lat_ns_sum :
+ *      same for vec=3.
  *      System-wide ONLY (softirq is not cgroup-keyable, C2): accumulated
  *      into agg_global. nets_sys = sum / interval_ns; the per-cgroup nets
  *      is the loader's byte-share split nets_sys * bytes(cg) / bytes_total.
@@ -128,9 +133,9 @@ struct intp_counters {
     __u64 netp_dev_tx_bytes;   /* diagnostic, agg_global only (C1) */
     __u64 netp_dev_rx_bytes;   /* diagnostic, agg_global only (C1) */
     __u64 nets_tx_lat_ns_sum;
-    __u64 nets_tx_lat_n;
+    __u64 netp_cg_lo_bytes;    /* agg_global only */
     __u64 nets_rx_lat_ns_sum;
-    __u64 nets_rx_lat_n;
+    __u64 netp_lo_bytes;       /* agg_global only */
     __u64 blk_svctm_ns_sum;
     __u64 blk_ops;
     __u64 blk_bytes;

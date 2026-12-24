@@ -7,7 +7,8 @@
  * or D27, the two perf_event programs of llcmr, which are gone (ADR-0021),
  * how far cg_ptr_in_target() climbs, and in blk the count of the requests of
  * loop and multipath devices, the target that a request was stamped for, and
- * the gate of its submitter (ADR-0015 as built).
+ * the gate of its submitter (ADR-0015 as built), and the bytes of 'lo', which
+ * are counted apart, in the place of the number of softirqs.
  * Per-cgroup blk charges a request to its owner cgroup (bio->bi_blkg,
  * read at block_rq_issue) when the target has its own io css, and
  * otherwise to its submitter (stamped at block_rq_insert), keyed by
@@ -256,6 +257,10 @@ static __always_inline int cg_ptr_matches_target(struct intp_config *cfg,
  * netif_receive_skb tracepoints into agg_global only.
  * ===================================================================== */
 
+/* The index of 'lo' in every network namespace. No link carries its packets,
+ * and cgroup_skb sees them at both ends. */
+#define LOOPBACK_IFINDEX 1
+
 /* __sk_buff has the packet length in ->len directly (stable UAPI field). */
 SEC("cgroup_skb/egress")
 int cg_skb_egress(struct __sk_buff *skb)
@@ -269,7 +274,10 @@ int cg_skb_egress(struct __sk_buff *skb)
      * agg_global). For a single-target attach this equals the cgroup bytes,
      * but the loader uses agg_global.netp_* as bytes_total regardless. */
     struct intp_counters *g = agg_global_slot();
-    if (g) __sync_fetch_and_add(&g->netp_tx_bytes, len);
+    if (g && skb->ifindex == LOOPBACK_IFINDEX)
+        __sync_fetch_and_add(&g->netp_cg_lo_bytes, len);
+    else if (g)
+        __sync_fetch_and_add(&g->netp_tx_bytes, len);
 
     /* The slot of the target cgroup is not updated here, on purpose. cgroup_skb
      * is attached only to the target cgroup (single-target gate, see header), so
@@ -288,14 +296,19 @@ int cg_skb_ingress(struct __sk_buff *skb)
     __u32 len = skb->len;
 
     struct intp_counters *g = agg_global_slot();
-    if (g) __sync_fetch_and_add(&g->netp_rx_bytes, len);
+    if (g && skb->ifindex == LOOPBACK_IFINDEX)
+        __sync_fetch_and_add(&g->netp_cg_lo_bytes, len);
+    else if (g)
+        __sync_fetch_and_add(&g->netp_rx_bytes, len);
 
     /* No update of the slot of the target cgroup, as in cg_skb_egress. */
     return 1;
 }
 
 /* Device-level diagnostic (netp_dev). lo excluded to avoid the single-host
- * xmit+recv 2x double-count, exactly as V3.2's device-level netp. */
+ * xmit+recv 2x double-count, exactly as V3.2's device-level netp. It has a
+ * counter of its own, for nets: the softirqs handle its packets too, and
+ * cgroup_skb counts them at both ends. */
 static __always_inline int tp_dev_is_lo(void *ctx, unsigned int data_loc)
 {
     unsigned int offset = data_loc & 0xFFFFu;
@@ -307,26 +320,28 @@ static __always_inline int tp_dev_is_lo(void *ctx, unsigned int data_loc)
 SEC("tracepoint/net/net_dev_xmit")
 int tp_net_dev_xmit(struct trace_event_raw_net_dev_xmit *ctx)
 {
-    if (tp_dev_is_lo(ctx, ctx->__data_loc_name)) return 0;
-
     struct intp_counters *g = agg_global_slot();
     if (!g) return 0;
 
     __u32 len = BPF_CORE_READ(ctx, len);
-    __sync_fetch_and_add(&g->netp_dev_tx_bytes, len);
+    if (tp_dev_is_lo(ctx, ctx->__data_loc_name))
+        __sync_fetch_and_add(&g->netp_lo_bytes, len);
+    else
+        __sync_fetch_and_add(&g->netp_dev_tx_bytes, len);
     return 0;
 }
 
 SEC("tracepoint/net/netif_receive_skb")
 int tp_netif_receive_skb(struct trace_event_raw_net_dev_template *ctx)
 {
-    if (tp_dev_is_lo(ctx, ctx->__data_loc_name)) return 0;
-
     struct intp_counters *g = agg_global_slot();
     if (!g) return 0;
 
     __u32 len = BPF_CORE_READ(ctx, len);
-    __sync_fetch_and_add(&g->netp_dev_rx_bytes, len);
+    if (tp_dev_is_lo(ctx, ctx->__data_loc_name))
+        __sync_fetch_and_add(&g->netp_lo_bytes, len);
+    else
+        __sync_fetch_and_add(&g->netp_dev_rx_bytes, len);
     return 0;
 }
 
@@ -780,13 +795,10 @@ int tp_softirq_exit(struct trace_event_raw_softirq *ctx)
     /* System-wide ONLY (C2). agg_global, never per-cgroup. */
     struct intp_counters *g = agg_global_slot();
     if (!g) return 0;
-    if (vec == 2) {
+    if (vec == 2)
         __sync_fetch_and_add(&g->nets_tx_lat_ns_sum, delta);
-        __sync_fetch_and_add(&g->nets_tx_lat_n, 1);
-    } else {
+    else
         __sync_fetch_and_add(&g->nets_rx_lat_ns_sum, delta);
-        __sync_fetch_and_add(&g->nets_rx_lat_n, 1);
-    }
     return 0;
 }
 

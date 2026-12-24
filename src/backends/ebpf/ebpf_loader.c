@@ -68,9 +68,9 @@ static void accumulate_percpu(struct intp_counters *out,
 		out->netp_dev_tx_bytes += per_cpu[i].netp_dev_tx_bytes;
 		out->netp_dev_rx_bytes += per_cpu[i].netp_dev_rx_bytes;
 		out->nets_tx_lat_ns_sum += per_cpu[i].nets_tx_lat_ns_sum;
-		out->nets_tx_lat_n += per_cpu[i].nets_tx_lat_n;
+		out->netp_cg_lo_bytes += per_cpu[i].netp_cg_lo_bytes;
 		out->nets_rx_lat_ns_sum += per_cpu[i].nets_rx_lat_ns_sum;
-		out->nets_rx_lat_n += per_cpu[i].nets_rx_lat_n;
+		out->netp_lo_bytes += per_cpu[i].netp_lo_bytes;
 		out->blk_svctm_ns_sum += per_cpu[i].blk_svctm_ns_sum;
 		out->blk_ops += per_cpu[i].blk_ops;
 		out->blk_bytes += per_cpu[i].blk_bytes;
@@ -97,9 +97,9 @@ static void counters_diff(const struct intp_counters *cur,
 	SUB(netp_dev_tx_bytes);
 	SUB(netp_dev_rx_bytes);
 	SUB(nets_tx_lat_ns_sum);
-	SUB(nets_tx_lat_n);
+	SUB(netp_cg_lo_bytes);
 	SUB(nets_rx_lat_ns_sum);
-	SUB(nets_rx_lat_n);
+	SUB(netp_lo_bytes);
 	SUB(blk_svctm_ns_sum);
 	SUB(blk_ops);
 	SUB(blk_bytes);

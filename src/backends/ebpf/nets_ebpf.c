@@ -4,7 +4,8 @@
  *
  * Ported from across-intp:
  *   variants/v3.3-ebpf-core-cgroup/src/intp_agg.c @ 2e87b30fc762
- * compute_sample()'s nets slice, verbatim:
+ * compute_sample()'s nets slice, verbatim but for the bytes of 'lo' and for
+ * where the share of a cgroup is cut to 100 %:
  *
  *   system-wide : nets_sys = (NET_TX + NET_RX softirq ns) / interval_ns
  *	as a clamped percent (the v3.2/v2.1-parity value).
@@ -13,8 +14,8 @@
  *	    nets_sys * bytes(cg) / bytes_total
  *	mixing byte LEVELS on purpose: bytes(cg) is the target's SOCKET
  *	bytes (cgroup_skb, agg_global.netp_*), bytes_total the host-wide
- *	DEVICE bytes (net_dev_xmit/netif_receive_skb). Falls back to 0
- *	when no device bytes were observed host-wide this interval.
+ *	DEVICE bytes (net_dev_xmit/netif_receive_skb), here with those of
+ *	'lo', whose packets the softirqs handle too.
  *	Surfaced as status PROXY, note "byteshare_proxy"; parity checks
  *	must exempt it (across-intp C2).
  */
@@ -92,17 +93,18 @@ static int nets_ebpf_read(struct intp_core_sample *out, double interval_sec)
 		return 0;
 	}
 
-	double bytes_cg = (double)(d_g.netp_tx_bytes + d_g.netp_rx_bytes);
+	double bytes_cg = (double)(d_g.netp_tx_bytes + d_g.netp_rx_bytes +
+				   d_g.netp_cg_lo_bytes);
 	double bytes_total =
-		(double)(d_g.netp_dev_tx_bytes + d_g.netp_dev_rx_bytes);
-	double share = (bytes_total > 0.0) ? (bytes_cg / bytes_total) : 0.0;
+		(double)(d_g.netp_dev_tx_bytes + d_g.netp_dev_rx_bytes +
+			 d_g.netp_lo_bytes);
+	double share = bytes_cg < bytes_total ? bytes_cg / bytes_total
+		       : bytes_cg > 0	      ? 1
+					      : 0;
 
-	if (share < 0.0)
-		share = 0.0;
-	if (share > 1.0)
-		share = 1.0;
-
-	out->value = nets_sys_pct * share;
+	/* Of all the time, also where the CPUs together spend more than 100 %
+	 * on it. */
+	out->value = intp_ebpf_safe_pct(net_lat_total * share, interval_ns);
 	out->status = INTP_CORE_PROXY;
 	out->note = "byteshare_proxy";
 	return 0;

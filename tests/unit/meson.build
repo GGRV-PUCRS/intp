@@ -229,6 +229,20 @@ test('core/ebpf-defer-rules',
      suite: 'unit',
 )
 
+# The share of a cgroup in nets, with the counters of the BPF programs made up.
+test_unit_nets_share = executable(
+        'test-unit-nets-share',
+        'test_nets_share.c',
+        files(meson.project_source_root() / 'src/backends/ebpf/nets_ebpf.c'),
+        include_directories: [test_common_inc, intp_include],
+        install: false,
+)
+
+test('backends/nets-share',
+     test_unit_nets_share,
+     suite: 'unit',
+)
+
 # Compiles the CLI's serve-URI parser directly (it is pure / standalone).
 test_unit_serve_uri = executable(
         'test-unit-serve-uri',
