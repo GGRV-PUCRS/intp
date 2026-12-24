@@ -377,6 +377,7 @@ test('cli/refuses-bad-targets-and-values',
         refuse 1 --comm no-such-comm
         refuse 1 -c /sys/fs/cgroup/no-such-cgroup
         refuse 1 --experimental --target-vm no-such-tap
+        refuse 1 --experimental --target-vm lo -p 999999999
         refuse 1 --iface no-such-iface
         refuse 1 --disk no-such-disk
         refuse 1 --disk /dev/null
@@ -385,6 +386,10 @@ test('cli/refuses-bad-targets-and-values',
         refuse 2 --nic-speed-bps 10G
         refuse 2 --mem-bw-max-bps -1
         refuse 2 --tap-iface lo
+        refuse 2 -c /sys/fs/cgroup -p $$
+        refuse 2 -p $$ -c /sys/fs/cgroup
+        refuse 2 --pids $$ --target-container /sys/fs/cgroup
+        refuse 2 --experimental --target-vm lo -c /sys/fs/cgroup --comm sh
         refuse 2 -d nan
         refuse 2 unexpected
         [ -n "$($BIN --pids $$,$$ --iface lo --nic-speed-bps 1000 -i 20ms -d 20ms 2>/dev/null)" ]

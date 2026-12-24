@@ -717,6 +717,7 @@ int main(int argc, char *argv[])
 	const char *cgroup_arg = NULL;		       /* --cgroup */
 	const char *tap_arg = NULL;		       /* --tap-iface */
 	const char *vm_arg = NULL;		       /* --target-vm */
+	pid_t pid_arg = 0;			       /* --pid */
 	bool want_portable = false; /* --portable-metrics given */
 	int opt;
 
@@ -750,7 +751,7 @@ int main(int argc, char *argv[])
 				return 2;
 			}
 			opts.target.kind = INTP_TARGET_PID;
-			opts.target.pid = (pid_t)pid;
+			opts.target.pid = pid_arg = (pid_t)pid;
 			break;
 		}
 		case 'c':
@@ -953,6 +954,11 @@ int main(int argc, char *argv[])
 		fprintf(stderr, "intp: --tap-iface needs --target-vm\n");
 		return 2;
 	}
+	if (cgroup_arg && (pid_arg || extras.n_pids > 0)) {
+		fprintf(stderr, "intp: the target is a cgroup or processes, "
+				"not both\n");
+		return 2;
+	}
 
 	/* --target-vm wins over any -c/-p kind set during parsing: the
 	 * union carries the qemu-scope cgroup path (or NULL) while the
@@ -961,6 +967,12 @@ int main(int argc, char *argv[])
 		opts.target.kind = INTP_TARGET_VM;
 		opts.target.cgroup_path = cgroup_arg;
 		opts.target.tap_iface = tap_arg ? tap_arg : vm_arg;
+		/* The union has no place left for the process of --pid. */
+		if (pid_arg && extras.n_pids == 0) {
+			pid_list[0] = pid_arg;
+			extras.pids = pid_list;
+			extras.n_pids = 1;
+		}
 	}
 
 	/* Experimental fences (ADR-0008): refuse BEFORE opening, with
