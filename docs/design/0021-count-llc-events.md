@@ -150,6 +150,39 @@ backends inside a VM only.
   by 10 % (8 to 12 %). They lowered the operations by 4 to 5 %, about as
   much as the counters raise them.
 
+  `llcocc` was measured later, with intp 0.12.0, stress-ng 0.17.06 and Linux
+  7.3.8. The load ran differently than in the sets above, for a reason that
+  was not found: alone on the same 16 CPUs it did 16,800 to 17,100 operations
+  per second, and `llcmr` read 11 to 16 % with intp by default. So do not
+  compare the next table with the one above.
+
+  The table gives what the load held of the L3 of the two sockets together,
+  so one full socket is 50 %. It is the occupancy that resctrl counted for the
+  monitoring group of the load, read twice per second. intp makes that group;
+  without intp, the test made one. Each case has its lowest and highest run,
+  with the number of runs in brackets.
+
+  | Case | 16 CPUs | 32 CPUs, group first | 32 CPUs, load first | 32 CPUs, group after group |
+  | --- | --- | --- | --- | --- |
+  | the load alone | 41 to 43 % (7) | 43 % (2) | 41 to 42 % (3) | 41 to 42 % (5) |
+  | intp by default | 41 to 43 % (7) | 39 to 40 % (2) | 34 to 39 % (3) | 35 to 37 % (5) |
+  | intp by default without `llcmr` | 41 to 43 % (4) | – | 41 to 42 % (3) | 40 % (2) |
+  | `--engine=stable`, portable metrics | 40 to 44 % (3) | – | – | – |
+
+  In the first three columns a run is a load of 22 s, and its value is the
+  mean from 9 s on. The group was there before the load, or it was made 4 s
+  after the load had started; on 16 CPUs both orders gave the same. In the
+  last column the load kept running while one group followed the other, for
+  14 s each, and the value is the mean of the last 5 s.
+
+  On all 32 CPUs of the socket, the load held 4, 5 and 6 points less with intp
+  by default than alone, by the means of the three columns. Without `llcmr` it
+  was at most 2 points less, so its counters are the likely cause. A group
+  that was made while the load ran took 1 to 8 s to come within 2 points of
+  its later occupancy (METRICS, "Attach order and `llcocc`"). `llcocc` comes
+  from the same count, and its mean was within 1.3 points of the table's
+  in every run of 22 s with intp.
+
   In the runs with a separate `perf stat`, `membw_est` was within 1 % of
   what that one counted, also with processes as the target. So intp reads
   correctly what the CPUs did.
