@@ -749,36 +749,29 @@ int procutil_read_proc_stat(pid_t pid, unsigned long *utime,
 	return 0;
 }
 
-int procutil_read_stat_total(unsigned long *total_jiffies,
-			     unsigned long *idle_jiffies)
+int procutil_read_stat_idle(unsigned long long *idle)
 {
-	if (!total_jiffies)
-		return -1;
-
 	FILE *f = procutil_open("/proc/stat");
 
 	if (!f)
 		return -1;
 
-	char line[512];
+	/* "cpu  user nice system idle iowait irq softirq steal ..." */
+	unsigned long long id, io = 0;
+	int n = fscanf(f, "cpu %*u %*u %*u %llu %llu", &id, &io);
 
-	if (!fgets(line, sizeof(line), f)) {
-		fclose(f);
-		return -1;
-	}
 	fclose(f);
-
-	/* "cpu  user nice sys idle iowait irq softirq steal guest gnice". The
-	 * time of the guests is in user and nice too. */
-	unsigned long u, ni, sy, id, io = 0, ir = 0, sf = 0, st = 0;
-
-	if (sscanf(line, "cpu  %lu %lu %lu %lu %lu %lu %lu %lu", &u, &ni, &sy,
-		   &id, &io, &ir, &sf, &st) < 4)
+	if (n < 1)
 		return -1;
-	*total_jiffies = u + ni + sy + id + io + ir + sf + st;
-	if (idle_jiffies)
-		*idle_jiffies = id + io;
+	*idle = id + io;
 	return 0;
+}
+
+double procutil_ticks(double sec)
+{
+	long hz = sysconf(_SC_CLK_TCK);
+
+	return sec * (double)hz;
 }
 
 int procutil_read_proc_io(pid_t pid, unsigned long long *read_bytes,
@@ -1025,4 +1018,15 @@ int procutil_cgroup_has_controller(const char *cgroup_path, const char *name)
 	if (procutil_read_file(path, buf, sizeof(buf)) < 0)
 		return -1;
 	return procutil_controller_listed(buf, name);
+}
+
+int procutil_cgroup_is_root(const char *cgroup_path)
+{
+	char path[PROCUTIL_CGROUP_FILE_LEN];
+
+	snprintf(path, sizeof(path), "%s/cgroup.controllers", cgroup_path);
+	if (procutil_access(path, F_OK) != 0)
+		return 0;
+	snprintf(path, sizeof(path), "%s/cgroup.type", cgroup_path);
+	return procutil_access(path, F_OK) != 0;
 }

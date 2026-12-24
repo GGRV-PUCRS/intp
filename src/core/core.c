@@ -533,12 +533,14 @@ static const char *blk_attribution(const struct intp_ctx *ctx,
 }
 
 /* The metrics that a backend of the whole host serves although intp has a
- * target. */
+ * target. The root cgroup has all processes. */
 static void print_host_metrics(FILE *f, const struct intp_ctx *ctx)
 {
+	const char *cgroup = ctx->target.cgroup_path;
 	bool any = false;
 
-	if (ctx->opts.target.kind == INTP_TARGET_SYSTEM)
+	if (ctx->opts.target.kind == INTP_TARGET_SYSTEM ||
+	    (cgroup && procutil_cgroup_is_root(cgroup)))
 		return;
 	for (size_t m = 0; m < INTP_CORE_METRICS_COUNT; m++) {
 		const struct intp_core_backend *b = ctx->sel[m].active;

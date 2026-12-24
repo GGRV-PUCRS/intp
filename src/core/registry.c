@@ -159,6 +159,16 @@ int intp_core_cpus(double *cpus, bool of_cgroup)
 	return *cpus == before ? 0 : INTP_CORE_REBASED;
 }
 
+double intp_core_share(double used, double all, double most, double *left)
+{
+	double sum = used + *left;
+	double fits = sum < 0.0 ? 0.0 : sum < all ? sum : all;
+	double rest = sum - fits;
+
+	*left = rest > most ? most : rest < -most ? -most : rest;
+	return all > 0.0 ? fits / all * 100.0 : 0.0;
+}
+
 static unsigned int g_tick;
 
 unsigned int intp_core_tick(void)

@@ -158,6 +158,16 @@ int intp_core_count(unsigned long long *prev, unsigned long long now,
  * knows. */
 int intp_core_cpus(double *cpus, bool of_cgroup);
 
+/* The longest clock tick of a kernel, that of CONFIG_HZ_100, in seconds. */
+#define INTP_CORE_CLOCK_TICK 0.01
+
+/* The CPU time `used` as a percentage of `all` that there is in the sample.
+ * The kernel brings the time of what runs up to date only at its clock tick,
+ * so a short sample can get more than all, and in what is left of all after
+ * the idle time it can get less than none. *left keeps that, up to `most`,
+ * for the next one. */
+double intp_core_share(double used, double all, double most, double *left);
+
 /* CLOCK_MONOTONIC, in seconds. */
 double intp_core_now(void);
 

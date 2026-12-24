@@ -4,16 +4,17 @@
  *
  * Ported from across-intp:
  *   variants/v3.3-ebpf-core-cgroup/src/intp_agg.c @ 2e87b30fc762
- * compute_sample()'s canonical cpu slice, verbatim:
+ * compute_sample()'s canonical cpu slice:
  *
- *   cpu = cpu_on_ns_sum / (interval_ns * CPUs) * 100, clamped
+ *   cpu = cpu_on_ns_sum / (interval_ns * CPUs) * 100
  *
  * cpu_on_ns_sum is the runtime the kernel accounts in update_curr(),
  * summed from sched_stat_runtime and gated on the task's cgroup
  * identity (ancestor gate; ADR-0017). Per-cgroup the
  * sum comes from the target's agg_per_cgroup slot, system-wide from
  * agg_global (where the gate passes everything). v3.3 counted the CPUs at
- * the start only.
+ * the start only, and dropped what is above 100 % instead of keeping it for
+ * the next sample.
  */
 
 #include <errno.h>
@@ -26,13 +27,14 @@ static struct {
 	int valid;
 	int cgroup_mode;
 	double basis; /* CPUs in the divisor, see intp_core_cpus() */
+	double left;  /* see intp_core_share() */
 } cs;
 
 static struct intp_core_backend cpu_ebpf_backend;
 
 /* AUTO engine: keep a per-PID target's scope, and otherwise prefer
- * cgroup cpu.stat or /proc/stat, which read the same kernel accounting
- * without a BPF program. Through the v3.3 port of across-intp v0.2.3
+ * cgroup cpu.stat, the same time without a BPF program, or the idle time
+ * in /proc/stat. Through the v3.3 port of across-intp v0.2.3
  * the eBPF reading credited on-CPU time only when a task was switched
  * out, so a CPU-bound task that was rarely switched out was
  * under-counted (inside KVM guests, JSA section 6.1.2, and on bare
@@ -45,8 +47,8 @@ static const char *cpu_ebpf_defer(void)
 	if (intp_ebpf_pid_target())
 		return "per-PID target: eBPF attributes per cgroup or "
 		       "system-wide only, so the per-PID backend is kept";
-	return "cpu.stat or procfs read the same kernel accounting "
-	       "without a BPF program, so they are preferred";
+	return "the kernel measures it without a BPF program (cpu.stat, or "
+	       "the idle time in /proc/stat), so that is preferred";
 }
 
 static int cpu_ebpf_probe(void)
@@ -72,6 +74,7 @@ static int cpu_ebpf_init(void)
 	if (intp_ebpf_acquire() != 0)
 		return -1;
 	cs.valid = 1;
+	cs.left = 0;
 	cs.cgroup_mode = intp_ebpf_have_cgroup();
 	if (take_basis() < 0) {
 		errno = EOPNOTSUPP; /* the limits are in cgroup v1 */
@@ -94,15 +97,16 @@ static int cpu_ebpf_read(struct intp_core_sample *out, double interval_sec)
 
 	int rc = take_basis();
 
-	if (rc != 0)
+	if (rc != 0) {
+		cs.left = 0;
 		return rc;
+	}
 
 	const struct intp_counters *d = cs.cgroup_mode ? &d_cg : &d_g;
-	double interval_ns = sec * 1e9;
-	double cpu_ns_available = interval_ns * cs.basis;
+	double cpus_ns = cs.basis * 1e9;
 
-	out->value =
-		intp_ebpf_safe_pct((double)d->cpu_on_ns_sum, cpu_ns_available);
+	out->value = intp_core_share((double)d->cpu_on_ns_sum, cpus_ns * sec,
+				     cpus_ns * INTP_CORE_CLOCK_TICK, &cs.left);
 	out->status = INTP_CORE_OK;
 	out->backend_id = "ebpf_sched";
 	out->note = NULL;

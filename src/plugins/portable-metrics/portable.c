@@ -156,37 +156,19 @@ static int cpu_stat_throttled_us(const char *path, unsigned long long *out)
 	return rc;
 }
 
-/* /proc/stat aggregate cpu line: *steal = field 8 (jiffies), *total = sum. */
-static int proc_stat_steal(unsigned long long *steal, unsigned long long *total)
+/* Field 8 of the first line of /proc/stat, in ticks, of all CPUs. */
+static int proc_stat_steal(unsigned long long *steal)
 {
 	FILE *f = procutil_open("/proc/stat");
 
 	if (!f)
 		return -1;
-	char line[512];
-	int rc = -1;
 
-	if (fgets(line, sizeof(line), f) && strncmp(line, "cpu ", 4) == 0) {
-		/* The two after these, the time of guests, are in user and
-		 * nice too. */
-		unsigned long long v[8];
-		int n = sscanf(line + 4,
-			       "%llu %llu %llu %llu %llu %llu %llu %llu", &v[0],
-			       &v[1], &v[2], &v[3], &v[4], &v[5], &v[6], &v[7]);
+	/* "cpu  user nice system idle iowait irq softirq steal ..." */
+	int n = fscanf(f, "cpu %*u %*u %*u %*u %*u %*u %*u %llu", steal);
 
-		if (n == 8) {
-			unsigned long long t = 0;
-
-			for (int i = 0; i < n; i++)
-				t += v[i];
-			*steal = v[7]; /* user nice system idle iowait irq
-					* softirq STEAL */
-			*total = t;
-			rc = 0;
-		}
-	}
 	fclose(f);
-	return rc;
+	return n == 1 ? 0 : -1;
 }
 
 /* ------------------------------------------------------------------ per-TID
@@ -1154,41 +1136,40 @@ static struct portable_metric schedthr_m = {
 
 static struct {
 	int valid;
-	unsigned long long prev_steal;
-	unsigned long long prev_total;
+	unsigned long long prev;
+	double cpus;
 } steal_st;
 
 static int steal_probe(void)
 {
-	unsigned long long s, t;
+	unsigned long long now;
 
-	return proc_stat_steal(&s, &t) == 0 ? 0 : -1;
+	return proc_stat_steal(&now);
 }
 static int steal_init(void)
 {
-	if (proc_stat_steal(&steal_st.prev_steal, &steal_st.prev_total) != 0)
+	if (proc_stat_steal(&steal_st.prev) != 0)
 		return -1;
+	(void)intp_core_cpus(&steal_st.cpus, false);
 	steal_st.valid = 1;
 	return 0;
 }
 static int steal_read(struct intp_core_sample *out, double iv)
 {
-	(void)iv;
-	if (!steal_st.valid)
-		return -1;
-	unsigned long long cs = 0, ct = 0, ds = 0, dt = 0;
+	unsigned long long now, stolen = 0;
 
-	/* While the clock of /proc/stat stands still there is no time to
-	 * divide by. */
-	if (proc_stat_steal(&cs, &ct) != 0 || ct == steal_st.prev_total)
+	if (!steal_st.valid || iv <= 0 || proc_stat_steal(&now) != 0)
 		return -1;
 
-	int back = intp_core_count(&steal_st.prev_steal, cs, &ds);
+	int back = intp_core_count(&steal_st.prev, now, &stolen);
 
-	if (intp_core_count(&steal_st.prev_total, ct, &dt) != 0 || back)
+	if (intp_core_cpus(&steal_st.cpus, false) != 0 || back)
 		return INTP_CORE_REBASED;
 
-	out->value = clamp_pct((double)ds / (double)dt * 100.0);
+	/* Of the time that has passed, which the sum of the fields is not
+	 * (cpu_procfs.c). */
+	out->value = clamp_pct((double)stolen /
+			       (procutil_ticks(iv) * steal_st.cpus) * 100.0);
 	out->status = INTP_CORE_OK;
 	out->backend_id = "proc_stat";
 	out->note = NULL;

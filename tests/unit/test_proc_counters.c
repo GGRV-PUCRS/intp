@@ -22,13 +22,52 @@
 #include "fake_files.h"
 #include "intp_test.h"
 
+/* The clocks of the processes of the test. All of them stand at 0 but one,
+ * which has the second of these two. */
+#define FAKE_CLOCK 1000000
+static struct {
+	pid_t pid;
+	long ns;   /* what its clock shows, ... */
+	long step; /* ... and how far it goes on whenever it is read */
+	pid_t ended;
+} process;
+
+/* When this is not 0, it is the time of CLOCK_MONOTONIC, in seconds. */
+static int fake_now;
+
+int clock_getcpuclockid(pid_t pid, clockid_t *clock)
+{
+	*clock = FAKE_CLOCK + (pid == process.pid);
+	return pid == process.ended ? ESRCH : 0;
+}
+
+int clock_gettime(clockid_t clock, struct timespec *now)
+{
+	now->tv_sec = 0;
+	now->tv_nsec = 0;
+	if (clock == CLOCK_MONOTONIC && fake_now)
+		now->tv_sec = fake_now;
+	else if (clock < FAKE_CLOCK)
+		return (int)syscall(SYS_clock_gettime, clock, now);
+	if (clock > FAKE_CLOCK) {
+		now->tv_nsec = process.ns;
+		process.ns += process.step;
+	}
+	return 0;
+}
+
+static void put_cpus(const char *online)
+{
+	put("/sys/devices/system/cpu/online", "%s\n", online);
+}
+
 /* ---- cpu ---------------------------------------------------------------- */
 
 /* user nice system idle iowait irq softirq steal guest guest_nice */
-static void put_stat(int user, int idle)
+static void put_stat(int idle, int iowait)
 {
-	put("/proc/stat", "cpu  %d 0 0 %d 0 0 0 0 0 0\ncpu0 0 0 0 0\n", user,
-	    idle);
+	put("/proc/stat", "cpu  7 7 7 %d %d 7 7 7 0 0\ncpu0 0 0 0 0\n", idle,
+	    iowait);
 }
 
 static void put_pid(int pid, int utime, int stime)
@@ -40,33 +79,200 @@ static void put_pid(int pid, int utime, int stime)
 	    stime);
 }
 
+/* What was not idle of the time that has passed: the kernel measures the idle
+ * time, and the other fields do not add up to the rest. */
 static void test_cpu_system(void)
 {
 	const struct intp_core_backend *b = backend("cpu", "procfs_system");
 
-	put_stat(1000, 5000);
+	put_cpus("0-3"); /* they have 400 ticks in a second */
+	put_stat(5000, 0);
 	INTP_EXPECT_EQ(b->init(), 0);
-	put_stat(1100, 5300);
+	put_stat(5300, 0);
 	EXPECT_SAMPLE(b, 1, 25);
+	put_stat(5400, 100);
+	EXPECT_SAMPLE(b, 1, 50);
+	EXPECT_SAMPLE(b, 1, 100);
 
-	/* The clock did not tick, or the file cannot be read: the next value
-	 * covers that time too. */
-	EXPECT_SAMPLE(b, 1, UNREAD);
+	/* The file cannot be read: the next value covers that time too. */
 	take("/proc/stat");
 	EXPECT_SAMPLE(b, 1, UNREAD);
-	put_stat(1200, 5400);
-	EXPECT_SAMPLE(b, 1, 50);
+	put_stat(5800, 300);
+	EXPECT_SAMPLE(b, 2, 25);
 
 	/* It started over. */
-	put_stat(10, 10);
+	put_stat(10, 0);
 	EXPECT_SAMPLE(b, 1, REBASED);
-	put_stat(40, 20);
+	put_stat(110, 0);
 	EXPECT_SAMPLE(b, 1, 75);
 
-	/* The time of guests is in user and nice too. */
-	put("/proc/stat", "cpu  70 30 0 60 0 0 0 0 30 30\n");
-	EXPECT_SAMPLE(b, 1, 60);
+	/* Two CPUs went away, at an unknown time. */
+	put_cpus("0-1");
+	put_stat(210, 0);
+	EXPECT_SAMPLE(b, 1, REBASED);
+	put_stat(310, 0);
+	EXPECT_SAMPLE(b, 1, 50);
+
+	/* A steady load shows in every sample, also a small one: 1 of 20
+	 * ticks. */
+	for (int i = 1; i <= 4; i++) {
+		put_stat(310 + 19 * i, 0);
+		EXPECT_SAMPLE(b, 0.1, 5);
+	}
+
+	/* Both fields are cut to whole ticks, of which there are two in 10 ms.
+	 * What an idle host lacks shows once, and not again when it comes and
+	 * goes. */
+	put_stat(387, 0);
+	EXPECT_SAMPLE(b, 0.01, 50);
+	put_stat(390, 0);
+	EXPECT_SAMPLE(b, 0.01, 0);
+	put_stat(391, 0);
+	EXPECT_SAMPLE(b, 0.01, 0);
+	put_stat(391, 3);
+	EXPECT_SAMPLE(b, 0.01, 0);
+	put_stat(391, 4);
+	EXPECT_SAMPLE(b, 0.01, 0);
+	put_stat(391, 6);
+	EXPECT_SAMPLE(b, 0.01, 0);
+
+	/* One tick back, when time goes over from idle to iowait. */
+	put_stat(389, 7);
+	EXPECT_SAMPLE(b, 0.01, 100);
+	put_stat(389, 9);
+	EXPECT_SAMPLE(b, 0.01, 50);
+
+	/* What was idle for longer than the time that has passed does not make
+	 * the next samples 0 too: two ticks and one of each CPU at most, of
+	 * 200. */
+	put_stat(1313, 9);
+	EXPECT_SAMPLE(b, 0.01, 0);
+	EXPECT_SAMPLE(b, 1, 98);
+
+	/* The clock tick can bring the time of both up to date at once. */
+	put_stat(1315, 9);
+	EXPECT_SAMPLE(b, 0.01, 0);
+	put_stat(1319, 9);
+	EXPECT_SAMPLE(b, 0.01, 0);
+	EXPECT_SAMPLE(b, 0.01, 0);
+	put_stat(1323, 9);
+	EXPECT_SAMPLE(b, 0.01, 0);
+	EXPECT_SAMPLE(b, 0.01, 0);
+
+	/* Nor does the idle time add up to a load when it goes back. */
+	put_stat(1423, 9);
+	EXPECT_SAMPLE(b, 0.5, 0);
+	for (int idle = 1421; idle > 1411; idle -= 2) {
+		put_stat(idle, 9);
+		EXPECT_SAMPLE(b, 0.01, 100);
+	}
+	put_stat(1613, 9);
+	EXPECT_SAMPLE(b, 1, 2);
+	put_stat(1323, 9);
+	EXPECT_SAMPLE(b, 1, REBASED);
+
+	/* One of them went away and is back. The kernel makes this directory
+	 * of it anew, and it was not idle meanwhile. */
+	char old[256];
+
+	put("/sys/devices/system/cpu/cpu1/topology/core_id", "1\n");
+	EXPECT_SAMPLE(b, 1, REBASED);
+	put_stat(1423, 9);
+	EXPECT_SAMPLE(b, 1, 50);
+	snprintf(old, sizeof(old), "%s",
+		 in_root("/sys/devices/system/cpu/cpu1/topology"));
+	INTP_EXPECT_EQ(rename(old, in_root("/sys/devices/system/cpu/old")), 0);
+	put("/sys/devices/system/cpu/cpu1/topology/core_id", "1\n");
+	put_stat(1523, 9);
+	EXPECT_SAMPLE(b, 1, REBASED);
+	put_stat(1623, 9);
+	EXPECT_SAMPLE(b, 1, 50);
 	b->cleanup();
+	remove_tree(in_root("/sys/devices/system/cpu/cpu1"));
+	remove_tree(in_root("/sys/devices/system/cpu/old"));
+	take("/sys/devices/system/cpu/online");
+}
+
+/* The kernel makes the cpu.stat of the root cgroup from the fields of
+ * /proc/stat that do not add up to the time. */
+static void test_cpu_root(void)
+{
+	const struct intp_core_backend *cgroup = backend("cpu", "cgroup");
+	const struct intp_core_backend *b = backend("cpu", "procfs_system");
+
+	put_stat(5000, 0);
+	put("/sys/fs/cgroup/cgroup.controllers", "cpu io\n");
+	put("/sys/fs/cgroup/cpu.stat", "usage_usec 0\n");
+	target.cgroup_path = "/sys/fs/cgroup";
+	intp_core_target_set(&target);
+	INTP_EXPECT(cgroup->probe() != 0);
+	INTP_EXPECT_EQ(b->probe(), 0);
+
+	/* That of a namespace, and any other. */
+	put("/sys/fs/cgroup/cgroup.type", "domain\n");
+	INTP_EXPECT_EQ(cgroup->probe(), 0);
+	INTP_EXPECT(b->probe() != 0);
+
+	/* That of cgroup v1. */
+	take("/sys/fs/cgroup/cgroup.type");
+	take("/sys/fs/cgroup/cgroup.controllers");
+	take("/sys/fs/cgroup/cpu.stat");
+	put("/sys/fs/cgroup/cpuacct.usage", "0\n");
+	INTP_EXPECT_EQ(cgroup->probe(), 0);
+	INTP_EXPECT(b->probe() != 0);
+	take("/sys/fs/cgroup/cpuacct.usage");
+	target.cgroup_path = NULL;
+	intp_core_target_set(&target);
+}
+
+/* The CPU time of a cgroup is in microseconds. */
+static void test_cpu_cgroup(void)
+{
+	static const char stat[] = "/sys/fs/cgroup/x/cpu.stat";
+	const struct intp_core_backend *b = backend("cpu", "cgroup");
+
+	put_cpus("0-1");
+	put(stat, "usage_usec 0\n");
+	target.cgroup_path = "/sys/fs/cgroup/x";
+	intp_core_target_set(&target);
+	INTP_EXPECT_EQ(b->init(), 0);
+	put(stat, "usage_usec 500000\n");
+	EXPECT_SAMPLE(b, 1, 25);
+
+	/* More than there is in a short sample is of the next one, ... */
+	put(stat, "usage_usec 526000\n");
+	EXPECT_SAMPLE(b, 0.01, 100);
+	put(stat, "usage_usec 530000\n");
+	EXPECT_SAMPLE(b, 0.01, 50);
+
+	/* ... up to a clock tick of each CPU, ... */
+	put(stat, "usage_usec 1530000\n");
+	EXPECT_SAMPLE(b, 0.01, 100);
+	EXPECT_SAMPLE(b, 0.1, 10);
+	EXPECT_SAMPLE(b, 0.1, 0);
+
+	/* ... but not after a change of the CPUs, ... */
+	put(stat, "usage_usec 2530000\n");
+	EXPECT_SAMPLE(b, 0.01, 100);
+	put_cpus("0");
+	EXPECT_SAMPLE(b, 0.1, REBASED);
+	EXPECT_SAMPLE(b, 0.1, 0);
+
+	/* ... or when it is opened again. */
+	put(stat, "usage_usec 3530000\n");
+	EXPECT_SAMPLE(b, 0.01, 100);
+	b->cleanup();
+	INTP_EXPECT_EQ(b->init(), 0);
+	EXPECT_SAMPLE(b, 0.1, 0);
+	put(stat, "usage_usec 0\n");
+	EXPECT_SAMPLE(b, 0.1, REBASED);
+	EXPECT_SAMPLE(b, 0, 0);
+	b->cleanup();
+	take(stat);
+	EXPECT_SAMPLE(b, 1, UNREAD);
+	target.cgroup_path = NULL;
+	intp_core_target_set(&target);
+	take("/sys/devices/system/cpu/online");
 }
 
 static const char *proc_dir(int pid)
@@ -85,48 +291,68 @@ static void test_cpu_pid(void)
 {
 	const struct intp_core_backend *b = backend("cpu", "procfs_pid");
 
+	put_cpus("3"); /* it has 100 ticks in a second */
 	target.n_pids = 2;
 	target.pids[0] = PID_A;
 	target.pids[1] = PID_B;
 	intp_core_target_set(&target);
-	put_stat(0, 1000);
 	put_pid(PID_A, 50, 50);
 	put_pid(PID_B, 500, 500);
 	INTP_EXPECT_EQ(b->init(), 0);
-
-	put_stat(0, 1100);
 	put_pid(PID_A, 55, 55);
 	put_pid(PID_B, 510, 510);
 	EXPECT_SAMPLE(b, 1, 30);
-
-	/* No tick. */
 	put_pid(PID_A, 60, 60);
-	EXPECT_SAMPLE(b, 1, UNREAD);
+	EXPECT_SAMPLE(b, 1, 10);
 
 	/* One of them cannot be read. The one before it is not forgotten. */
-	put_stat(0, 1200);
+	put_pid(PID_A, 65, 65);
 	block("/proc/2147480200/stat");
 	EXPECT_SAMPLE(b, 1, UNREAD);
-	put_stat(0, 1300);
 	put_pid(PID_B, 520, 520);
-	EXPECT_SAMPLE(b, 1, 15);
+	EXPECT_SAMPLE(b, 2, 15);
 
-	/* One of them ended. */
-	put_stat(0, 1400);
-	put_pid(PID_A, 65, 65);
-	take("/proc/2147480200/stat");
-	EXPECT_SAMPLE(b, 1, 10);
+	/* The kernel brings its times up to date at a tick: more than the time
+	 * that has passed is of the next samples. */
+	put_pid(PID_B, 520, 523);
+	EXPECT_SAMPLE(b, 0.01, 100);
+	EXPECT_SAMPLE(b, 0.01, 100);
+	put_pid(PID_B, 520, 524);
+	EXPECT_SAMPLE(b, 0.02, 100);
+	EXPECT_SAMPLE(b, 0.01, 0);
 
-	/* The clock started over. */
-	put_stat(0, 100);
+	/* But no more than two of its ticks, and one for each CPU. */
+	put_pid(PID_B, 520, 624);
+	EXPECT_SAMPLE(b, 0.01, 100);
+	EXPECT_SAMPLE(b, 1, 3);
+
+	/* There is another CPU, since an unknown time. */
+	put_cpus("2-3");
 	put_pid(PID_A, 75, 75);
 	EXPECT_SAMPLE(b, 1, REBASED);
-	put_stat(0, 200);
-	put_pid(PID_A, 80, 80);
+	put_pid(PID_A, 85, 85);
 	EXPECT_SAMPLE(b, 1, 10);
+	put_cpus("3");
+	EXPECT_SAMPLE(b, 1, REBASED);
+
+	/* One of them ended, and what it did last is not known. */
+	put_pid(PID_A, 90, 90);
+	take("/proc/2147480200/stat");
+	EXPECT_SAMPLE(b, 1, REBASED);
+	put_pid(PID_A, 95, 95);
+	EXPECT_SAMPLE(b, 1, 10);
+	take("/proc/2147480100/stat");
+	EXPECT_SAMPLE(b, 1, REBASED);
+	EXPECT_SAMPLE(b, 1, 0);
+	b->cleanup();
+
+	/* Or before intp started. */
+	INTP_EXPECT_EQ(b->init(), 0);
+	EXPECT_SAMPLE(b, 1, 0);
 	b->cleanup();
 
 	/* Without the count of one of them there is no baseline. */
+	put_pid(PID_A, 0, 0);
 	put_pid(PID_B, 0, 0);
 	block("/proc/2147480200/stat");
 	INTP_EXPECT(b->init() != 0);
@@ -137,12 +363,12 @@ static void test_cpu_pid(void)
 	put_pid(getpid(), 10, 10);
 	INTP_EXPECT_EQ(b->init(), 0);
 	remove_tree(in_root(proc_dir(getpid())));
-	put_stat(0, 300);
-	put_pid(PID_A, 85, 85);
+	put_pid(PID_A, 5, 5);
 	EXPECT_SAMPLE(b, 1, UNREAD);
 	b->cleanup();
 	target.n_pids = 0;
 	intp_core_target_set(&target);
+	take("/sys/devices/system/cpu/online");
 }
 
 /* What a cgroup may use is not in its directory when the limits are those of
@@ -190,61 +416,50 @@ static void put_softirqs(unsigned int net_tx, unsigned int net_rx, int timer)
 	    timer, net_tx, net_rx);
 }
 
-static void put_softirq_time(int softirq, int idle)
+static void put_softirq_time(int softirq)
 {
-	put("/proc/stat", "cpu  0 0 0 %d 0 0 %d 0 0 0\n", idle, softirq);
+	put("/proc/stat", "cpu  1 2 3 4 5 6 %d 8 0 0\n", softirq);
 }
 
 static void test_nets_softirq(void)
 {
 	const struct intp_core_backend *b = backend("nets", "procfs_softirq");
-	double cpus = 6;
 
-	put("/sys/devices/system/cpu/online", "0-3,6,8\n");
 	put_softirqs(100, 100, 1000);
-	put_softirq_time(100, 100000);
+	put_softirq_time(100);
 	INTP_EXPECT_EQ(b->init(), 0);
 
-	/* Half of the softirqs, in 1/1000 of the time of all CPUs. */
+	/* Half of the softirqs, and a tenth of the time of one CPU. */
 	put_softirqs(110, 140, 1050);
-	put_softirq_time(110, 109990);
-	EXPECT_SAMPLE(b, 1, 0.05 * cpus);
+	put_softirq_time(110);
+	EXPECT_SAMPLE(b, 1, 5);
 
-	/* No tick, then no file. */
+	/* No file: the next value covers that time too. */
 	put_softirqs(200, 200, 1050);
-	EXPECT_SAMPLE(b, 1, UNREAD);
-	put_softirq_time(120, 119980);
+	put_softirq_time(120);
 	take("/proc/softirqs");
 	EXPECT_SAMPLE(b, 1, UNREAD);
 	put_softirqs(120, 230, 1150);
-	EXPECT_SAMPLE(b, 1, 0.05 * cpus);
+	EXPECT_SAMPLE(b, 2, 2.5);
+	take("/proc/stat");
+	EXPECT_SAMPLE(b, 1, UNREAD);
 
 	/* A count that passes 32 bits. */
 	put_softirqs(4294967290u, 230, 1150);
-	put_softirq_time(120, 129980);
+	put_softirq_time(120);
 	EXPECT_SAMPLE(b, 1, 0);
 	put_softirqs(4, 230, 1160);
-	put_softirq_time(130, 139970);
+	put_softirq_time(130);
 	EXPECT_SAMPLE(b, 1, REBASED);
 	put_softirqs(14, 230, 1160);
-	put_softirq_time(140, 149960);
-	EXPECT_SAMPLE(b, 1, 0.1 * cpus);
+	put_softirq_time(140);
+	EXPECT_SAMPLE(b, 1, 10);
 
-	/* Half of the time is that of a guest. */
+	/* All CPUs together can be at it for longer than the time. */
 	put_softirqs(24, 230, 1160);
-	put("/proc/stat", "cpu  5000 0 0 154950 0 0 150 0 5000 0\n");
-	EXPECT_SAMPLE(b, 1, 0.1 * cpus);
-
-	/* Two CPUs went away, at an unknown time. */
-	put("/sys/devices/system/cpu/online", "0-3\n");
-	put_softirqs(34, 230, 1160);
-	put("/proc/stat", "cpu  5000 0 0 164940 0 0 160 0 5000 0\n");
-	EXPECT_SAMPLE(b, 1, REBASED);
-	put_softirqs(44, 230, 1160);
-	put("/proc/stat", "cpu  5000 0 0 174930 0 0 170 0 5000 0\n");
-	EXPECT_SAMPLE(b, 1, 0.1 * 4);
+	put_softirq_time(340);
+	EXPECT_SAMPLE(b, 1, 99);
 	b->cleanup();
-	take("/sys/devices/system/cpu/online");
 }
 
 /* Packets of three interfaces: a negative count leaves one out. */
@@ -966,38 +1181,50 @@ static double read_portable(size_t i)
 	return s.value;
 }
 
-static void put_steal(int steal, int idle)
+static void put_steal(int steal)
 {
-	put("/proc/stat", "cpu  0 0 0 %d 0 0 0 %d 0 0\n", idle, steal);
+	put("/proc/stat", "cpu  1 2 3 4 5 6 7 %d 0 0\n", steal);
+}
+
+static double after(int seconds, size_t i)
+{
+	fake_now += seconds;
+	return read_portable(i);
 }
 
 static void test_steal(void)
 {
 	size_t i;
 
-	put_steal(100, 1000);
+	fake_now = 1000;
+	put_cpus("0-3"); /* they have 400 ticks in a second */
+	put_steal(100);
 	INTP_EXPECT_EQ(intp_portable_select_and_init(), 0);
 	i = portable("steal", "proc_stat");
-	put_steal(110, 1090);
-	INTP_EXPECT(fabs(read_portable(i) - 10) < 0.001);
+	put_steal(140);
+	INTP_EXPECT(after(1, i) == 10);
 
-	/* No tick, no file, and both in the next value. */
-	INTP_EXPECT(isnan(read_portable(i)));
+	/* No file: the next value covers that time too. */
 	take("/proc/stat");
-	INTP_EXPECT(isnan(read_portable(i)));
-	put_steal(150, 1150);
-	INTP_EXPECT(fabs(read_portable(i) - 40) < 0.001);
+	INTP_EXPECT(isnan(after(1, i)));
+	put_steal(300);
+	INTP_EXPECT(after(1, i) == 20);
 
 	/* It went back, as after the move of a guest to another host. */
-	put_steal(50, 1350);
-	INTP_EXPECT(isnan(read_portable(i)));
-	put_steal(70, 1430);
-	INTP_EXPECT(fabs(read_portable(i) - 20) < 0.001);
+	put_steal(50);
+	INTP_EXPECT(isnan(after(1, i)));
+	put_steal(170);
+	INTP_EXPECT(after(2, i) == 15);
 
-	/* The time of guests is in user too. */
-	put("/proc/stat", "cpu  40 0 0 1470 0 0 0 90 40 0\n");
-	INTP_EXPECT(fabs(read_portable(i) - 20) < 0.001);
+	/* A guest got more CPUs, at an unknown time. */
+	put_cpus("0-7");
+	put_steal(210);
+	INTP_EXPECT(isnan(after(1, i)));
+	put_steal(250);
+	INTP_EXPECT(after(1, i) == 5);
 	intp_portable_cleanup();
+	take("/sys/devices/system/cpu/online");
+	fake_now = 0;
 }
 
 static void put_run(int tid, long long cpu_ns, long long wait_ns)
@@ -1011,35 +1238,6 @@ static void put_run(int tid, long long cpu_ns, long long wait_ns)
 static void put_wait(int tid, long long wait_ns)
 {
 	put_run(tid, 5, wait_ns);
-}
-
-/* The clocks of the processes of the test. All of them stand at 0 but one,
- * which has the second of these two. */
-#define FAKE_CLOCK 1000000
-static struct {
-	pid_t pid;
-	long ns;   /* what its clock shows, ... */
-	long step; /* ... and how far it goes on whenever it is read */
-	pid_t ended;
-} process;
-
-int clock_getcpuclockid(pid_t pid, clockid_t *clock)
-{
-	*clock = FAKE_CLOCK + (pid == process.pid);
-	return pid == process.ended ? ESRCH : 0;
-}
-
-int clock_gettime(clockid_t clock, struct timespec *now)
-{
-	if (clock < FAKE_CLOCK)
-		return (int)syscall(SYS_clock_gettime, clock, now);
-	now->tv_sec = 0;
-	now->tv_nsec = 0;
-	if (clock > FAKE_CLOCK) {
-		now->tv_nsec = process.ns;
-		process.ns += process.step;
-	}
-	return 0;
 }
 
 /* The thread 400, and others that have ended, n in all. */
@@ -1313,7 +1511,7 @@ static void test_portable_disabled(void)
 	target.pids[0] = 500;
 	intp_core_target_set(&target);
 	put_wait(500, 5000);
-	put_steal(0, 0);
+	put_steal(0);
 	put("/proc/pressure/cpu", "some avg10=0.00 total=1000\n");
 
 	choose(NULL, NULL);
@@ -1372,6 +1570,8 @@ int main(void)
 		return INTP_TEST_END();
 
 	test_cpu_system();
+	test_cpu_root();
+	test_cpu_cgroup();
 	test_cpu_pid();
 	test_cpu_capacity();
 	test_nets_softirq();

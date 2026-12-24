@@ -3,8 +3,8 @@
  * test_defer.c — the AUTO-engine defer rules of the real eBPF backends
  * (ADR-0013): for a per-PID target the eBPF cpu and netp backends step
  * aside for the per-PID stable ones, and for any other target the
- * eBPF cpu backend steps aside for cpu.stat or procfs, which account the
- * runtime still in progress (ADR-0017). --engine=ebpf ignores both rules.
+ * eBPF cpu backend steps aside for cpu.stat or the idle time in /proc/stat
+ * (ADR-0017). --engine=ebpf ignores both rules.
  *
  * The rules are evaluated before the probe, so their rejection reasons are
  * recorded whether or not eBPF can load here. The guest case marks the
@@ -97,7 +97,7 @@ int main(void)
 	/* --- bare metal, system-wide: the eBPF cpu backend defers --- */
 	INTP_EXPECT_EQ(intp_core_open_ex(NULL, &ex, &ctx), 0);
 	INTP_EXPECT(mentions(reason_for(find_sel(ctx, "cpu"), "ebpf_sched"),
-			     "cpu.stat or procfs"));
+			     "without a BPF program"));
 	INTP_EXPECT_NOT_NULL(find_sel(ctx, "cpu")->active);
 	INTP_EXPECT_STREQ(find_sel(ctx, "cpu")->active->id, "procfs_system");
 	intp_close(ctx);
@@ -114,7 +114,7 @@ int main(void)
 	caps->env = ENV_VM;
 	INTP_EXPECT_EQ(intp_core_open_ex(NULL, &ex, &ctx), 0);
 	INTP_EXPECT(mentions(reason_for(find_sel(ctx, "cpu"), "ebpf_sched"),
-			     "cpu.stat or procfs"));
+			     "without a BPF program"));
 	INTP_EXPECT_NOT_NULL(find_sel(ctx, "cpu")->active);
 	INTP_EXPECT_STREQ(find_sel(ctx, "cpu")->active->id, "procfs_system");
 	intp_close(ctx);
@@ -123,7 +123,7 @@ int main(void)
 	ex.engine = INTP_ENGINE_EBPF;
 	INTP_EXPECT_EQ(intp_core_open_ex(NULL, &ex, &ctx), 0);
 	INTP_EXPECT(!mentions(reason_for(find_sel(ctx, "cpu"), "ebpf_sched"),
-			      "cpu.stat or procfs"));
+			      "without a BPF program"));
 	intp_close(ctx);
 
 	/* --force-backend overrides the guest rule under AUTO. */

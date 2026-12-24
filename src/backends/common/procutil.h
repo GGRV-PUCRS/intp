@@ -125,10 +125,14 @@ int procutil_process_has_ended(pid_t pid);
 int procutil_read_proc_stat(pid_t pid, unsigned long *utime,
 			    unsigned long *stime);
 
-/* Read aggregate /proc/stat first line. total is user+nice+sys+idle+iowait+
- * irq+softirq+steal: the kernel counts the time of guests in user and nice. */
-int procutil_read_stat_total(unsigned long *total_jiffies,
-			     unsigned long *idle_jiffies);
+/* The time that the CPUs were idle, iowait included, from the first line of
+ * /proc/stat, in ticks. The kernel measures it, while it finds most of the
+ * other fields by what runs at a timer tick: their sum is not the time that
+ * has passed. */
+int procutil_read_stat_idle(unsigned long long *idle);
+
+/* The ticks of `sec` seconds, in the unit of the times in /proc (USER_HZ). */
+double procutil_ticks(double sec);
 
 /* /proc/<pid>/io for read_bytes / write_bytes. */
 int procutil_read_proc_io(pid_t pid, unsigned long long *read_bytes,
@@ -193,5 +197,10 @@ int procutil_controller_listed(const char *list, const char *name);
  * `name` listed in <cgroup_path>/cgroup.controllers? Returns 1 or 0, -1
  * when the file cannot be read. intp only (ADR-0015). */
 int procutil_cgroup_has_controller(const char *cgroup_path, const char *name);
+
+/* Whether the path is the root of cgroup v2, where the kernel makes the files
+ * from the counters of the whole host: it has no cgroup.type, which the root
+ * of a cgroup namespace has. Returns 1 or 0. */
+int procutil_cgroup_is_root(const char *cgroup_path);
 
 #endif /* INTP_PROCUTIL_H */

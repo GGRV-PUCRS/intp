@@ -493,10 +493,10 @@ int main(void)
 
 	INTP_EXPECT_EQ(procutil_read_net_softirqs(&net_tx, &net_rx), 0);
 
-	unsigned long total = 0, idle = 0;
+	unsigned long long idle = 0;
 
-	INTP_EXPECT_EQ(procutil_read_stat_total(&total, &idle), 0);
-	INTP_EXPECT(total > idle);
+	INTP_EXPECT_EQ(procutil_read_stat_idle(&idle), 0);
+	INTP_EXPECT(idle > 0);
 
 	unsigned long ut = 0, st = 0;
 

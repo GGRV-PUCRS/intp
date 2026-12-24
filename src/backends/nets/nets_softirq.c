@@ -5,14 +5,16 @@
  *
  * Ported from across-intp:
  *   variants/v2.1-c-abi-cgroup/src/nets.c @ 2e87b30fc762
- * Formulas and backend order preserved verbatim; registration moved
- * from the per-metric accessor singleton to the ADR-0001 linker
- * section.
+ * Formulas and backend order preserved, but for the divisor of the
+ * first one; registration moved from the per-metric accessor
+ * singleton to the ADR-0001 linker section.
  *
  *   procfs_softirq	/proc/softirqs NET_TX+NET_RX delta combined with
- *			/proc/stat softirq jiffies. Estimates the
- *			fraction of CPU time spent processing network
- *			softirqs.
+ *			/proc/stat softirq jiffies. Estimates the time
+ *			that all CPUs spent processing network softirqs,
+ *			as a share of the time that has passed. The
+ *			origin takes the sum of the fields of /proc/stat
+ *			for the latter, which it is not (cpu_procfs.c).
  *   procfs_throughput	/proc/net/dev throughput * fixed per-packet
  *			service time (1us/packet typical). Coarser
  *			approximation.
@@ -41,41 +43,25 @@
 /* /proc/stat does not split softirq time per-vector, so we approximate by
  * scaling system softirq jiffies by the (NET_TX+NET_RX)/all ratio derived
  * from /proc/softirqs counts. */
-enum { NET, ALL, SOFTIRQ_JIFFIES, JIFFIES, N_COUNTERS };
+enum { NET, ALL, SOFTIRQ_TICKS, N_COUNTERS };
 
 static struct {
 	int valid;
 	unsigned long long prev[N_COUNTERS];
-	double cpus;
 } sf;
 
-static int read_softirq_jiffies(unsigned long *out, unsigned long *total)
+static int read_softirq_ticks(unsigned long long *out)
 {
-	/* /proc/stat fields after "cpu  ":
-	 *  user nice system idle iowait irq softirq steal guest guest_nice
-	 *  index  0    1    2    3     4    5     6     7     8     9 */
 	FILE *f = procutil_open("/proc/stat");
 
 	if (!f)
 		return -1;
 
-	char line[512];
+	/* "cpu  user nice system idle iowait irq softirq steal ..." */
+	int n = fscanf(f, "cpu %*u %*u %*u %*u %*u %*u %llu", out);
 
-	if (!fgets(line, sizeof(line), f)) {
-		fclose(f);
-		return -1;
-	}
 	fclose(f);
-
-	unsigned long u, ni, sy, id, io, ir, sf2, st = 0;
-
-	if (sscanf(line, "cpu  %lu %lu %lu %lu %lu %lu %lu %lu", &u, &ni, &sy,
-		   &id, &io, &ir, &sf2, &st) < 7)
-		return -1;
-	*out = sf2;
-	/* The time of guests is in user and nice too. */
-	*total = u + ni + sy + id + io + ir + sf2 + st;
-	return 0;
+	return n == 1 ? 0 : -1;
 }
 
 /* Read total softirq count from the "TOTAL" row when present (recent kernels)
@@ -123,15 +109,14 @@ static int sum_all_softirqs(unsigned long *total_count)
 
 static int read_counters(unsigned long long *now)
 {
-	unsigned long net_tx, net_rx, all, sj, tj;
+	unsigned long net_tx, net_rx, all;
 
 	if (procutil_read_net_softirqs(&net_tx, &net_rx) != 0 ||
-	    sum_all_softirqs(&all) != 0 || read_softirq_jiffies(&sj, &tj) != 0)
+	    sum_all_softirqs(&all) != 0 ||
+	    read_softirq_ticks(&now[SOFTIRQ_TICKS]) != 0)
 		return -1;
 	now[NET] = net_tx + net_rx;
 	now[ALL] = all;
-	now[SOFTIRQ_JIFFIES] = sj;
-	now[JIFFIES] = tj;
 	return 0;
 }
 
@@ -147,48 +132,32 @@ static int softirq_init(void)
 {
 	if (read_counters(sf.prev) != 0)
 		return -1;
-	(void)intp_core_cpus(&sf.cpus, false);
 	sf.valid = 1;
 	return 0;
 }
 
 static int softirq_read(struct intp_core_sample *out, double interval_sec)
 {
-	(void)interval_sec;
-	if (!sf.valid)
-		return -1;
-
 	unsigned long long now[N_COUNTERS], d[N_COUNTERS];
 	int rc = 0;
 
-	/* While the clock of /proc/stat stands still there is no time to
-	 * divide by. */
-	if (read_counters(now) != 0 || now[JIFFIES] == sf.prev[JIFFIES])
+	if (!sf.valid || interval_sec <= 0 || read_counters(now) != 0)
 		return -1;
 
 	/* A CPU counts softirqs in 32 bits and then starts over. */
 	for (int i = 0; i < N_COUNTERS; i++)
 		rc |= intp_core_count(&sf.prev[i], now[i], &d[i]);
-	rc |= intp_core_cpus(&sf.cpus, false);
 	if (rc != 0)
 		return INTP_CORE_REBASED;
 
 	double net_fraction =
 		(d[ALL] > 0) ? (double)d[NET] / (double)d[ALL] : 0.0;
 
-	/* /proc/stat aggregates jiffies across all CPUs (line "cpu " is
-	 * the sum), so their ratio is already system-wide-normalized to
-	 * [0..1] regardless of core count. To align the metric with V0
-	 * (which sums per-event service time across all CPUs without
-	 * dividing by num_cores), multiply by the core count —
-	 * recovering total CPU-seconds-in-softirq comparable to V0's
-	 * cumulative latency model. */
-	double softirq_pct = (double)d[SOFTIRQ_JIFFIES] / (double)d[JIFFIES] *
-			     100.0 * sf.cpus;
-	double v = net_fraction * softirq_pct;
+	/* The time of all CPUs together, not divided by their number: V0
+	 * sums the service time of each event across them. */
+	double v = net_fraction * (double)d[SOFTIRQ_TICKS] /
+		   procutil_ticks(interval_sec) * 100.0;
 
-	if (v < 0.0)
-		v = 0.0;
 	if (v > 99.0)
 		v = 99.0;
 	out->value = v;
