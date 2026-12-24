@@ -252,8 +252,13 @@ none)
 	echo "    dput mentors ${BUILT[*]}"
 	;;
 *)
+	# Betas and release candidates have a "~" in the upstream version.
+	case "$UPSTREAM" in
+	*~*) PPA=ppa:norohim/intp-staging ;;
+	*) PPA=ppa:norohim/intp ;;
+	esac
 	echo "    lintian -EvIL +pedantic ${BUILT[*]}"
-	echo "    dput ppa:norohim/intp-staging ${BUILT[*]}"
+	echo "    dput ${PPA} ${BUILT[*]}"
 	;;
 esac
 [ "$SIGNED" = 1 ] || echo "==> NOTE: built UNSIGNED (test mode); rerun with --signed for upload"
