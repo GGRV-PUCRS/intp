@@ -4,8 +4,9 @@
 (formerly intp-comparison) is the public research repository where the
 measured variants, the benchmark campaigns and the papers live: its
 `v0.1.0` release is the SBAC-PAD 2026 artifact, and the JSA article cites
-its `v0.2.7` release for the code (across-intp D33; it cited `v0.2.2`
-before) and the `v0.2.1` record for the data. Decision codes in comments here refer to across-intp's
+its `v0.2.8` release for the code (across-intp D37; it cited `v0.2.2` and
+`v0.2.7` before) and the `v0.2.1` record for the data.
+Decision codes in comments here refer to across-intp's
 logs unless another log is named: `D` entries to `DECISIONS.md`, `C`
 entries to `docs/DECISIONS-container.md`, `S` entries to
 `bench/iada/DECISIONS-sim-experiments.md`.
@@ -20,7 +21,8 @@ entries to `docs/DECISIONS-container.md`, `S` entries to
   amplification test, ported to v3.2 and v3.3 (D30). Apart from that
   test, v3.3 and the harness are unchanged since `v0.2.4`. `v0.2.7`
   (D31 to D33) changes across-intp's analysis and documentation, not
-  the variants, so the pin stays at `v0.2.6`.
+  the variants. `v0.2.8` (D34 to D36) changes the variants with fixes
+  that intp has too (see below). So the pin stays at `v0.2.6`.
   Earlier pins: `a45ebefa291a` (tag `v0.2.4`,
   [ADR-0018](docs/design/0018-resync-across-intp-v0.2.4.md); the
   two-socket audit, across-intp D27: intp's 0.10.0 fixes for system-wide
@@ -59,14 +61,14 @@ entries to `docs/DECISIONS-container.md`, `S` entries to
 ## Divergences at the current pin
 
 Recorded in ADR-0012: intp resolves cgroup targets over the whole
-subtree (v2.1 reads the top cgroup only), marks the guest
-architectural-cache `llcmr` fallback as degraded, and reports where the
-`mbw` ceiling came from.
+subtree (v2.1 reads the top cgroup only), says when `llcmr` falls back to
+the architectural cache events in a guest, and reports where the `mbw`
+ceiling came from.
 
 Recorded in ADR-0013: intp runs both lineages in one binary
-(`--engine auto|stable|ebpf`); under `auto` the eBPF `cpu`, `llcmr` and
-`netp` backends step aside for per-PID targets, and the eBPF `cpu`
-backend inside a KVM guest. `--engine=stable` and `--engine=ebpf`
+(`--engine auto|stable|ebpf`); under `auto` the eBPF `cpu` and `netp`
+backends step aside for per-PID targets, and the eBPF `cpu` backend
+inside a KVM guest. `--engine=stable` and `--engine=ebpf`
 reproduce v2.1 and v3.3 without those rules, except where noted below.
 
 Recorded in ADR-0014: the `--cpu-norm` basis is reported by
@@ -77,10 +79,6 @@ Recorded in ADR-0017: under `--engine=auto` the eBPF `cpu` backend
 steps aside outside KVM guests too, so intp reads `cpu.stat` or
 `/proc/stat`; `--engine=ebpf` reads `cpu` as v3.3 does.
 
-Recorded in ADR-0019: under `--engine=auto` the eBPF `llcmr` steps
-aside inside a VM, so a guest reads `llcmr` from a counting backend;
-`--engine=ebpf` reads it as v3.3 does.
-
 Recorded in ADR-0020: `tests/regression/test-no-ctxsw-amplification.sh`
 compares medians of 1 s samples against a baseline split around the
 profiler's window, under a stress-ng switch pair paced at 500 Hz. It is
@@ -88,50 +86,111 @@ ported to across-intp v3.2 and v3.3 in
 [v0.2.6](https://github.com/GGRV-PUCRS/across-intp/releases/tag/v0.2.6)
 ([across-intp#23](https://github.com/GGRV-PUCRS/across-intp/pull/23), D30).
 
+Recorded in ADR-0021: the eBPF engine reads `llcmr` and `membw_est` from
+the perf backends that came from v2.1. v3, v3.2 and v3.3 sample these
+events, one in 1000, and v3.1 one in 10000. The kernel limits the
+interrupts of that, so under a heavy cache load they read `llcmr` near
+100 % whatever it is.
+
 Known and not changed (ADR-0018): `llcocc` is clamped at 99, as in
 v2.1; v3.2 and v3.3 clamp at 100.
 
-Fixed in intp 0.11.0 and not yet in across-intp. The code came from v2.1,
-which has all of these defects. The other C and eBPF variants have some,
-the count of sockets and L3 caches among them:
+Fixed in intp 0.12.0 and not yet in across-intp. By reading, v2.1 has
+these defects too, and v3.3 where the item says so:
 
-- For a process target, `llcmr` and `membw_est` open their counters on
-  every thread of the process. v2 and v2.1 open them on each PID given,
-  which counts the main thread and what it creates later, so a process
-  whose worker threads were already running reads low, or 0. The same
-  happens with a cgroup read without root, process by process.
-- The sockets are counted from `/sys/devices/system/cpu`, not from the
-  first 16 KiB of `/proc/cpuinfo`, and `llcocc` divides by the sum of the
-  last-level caches, not by that of CPU 0 times the sockets. The value
-  changes on hosts that number the CPUs of one socket first and on those
-  with several L3 caches per socket.
-- `netp` takes the difference per interface, and reads every network
-  namespace that the target has at each sample, also one that has only `lo`
-  or belongs to another user. It is unavailable while the counters cannot be
-  read. With `--target-vm`, v2.1 and v3.3 read 0 then, and too high in the
-  sample after; v2.1 reads the traffic of the host instead when the tap
-  cannot be read at the start. `--iface` gives the link speed also for a
-  target in network namespaces of its own and for a tap; v2.1 uses the
-  interface of the default route.
-- `cpu` survives a cgroup that is created again, and a process of a list
-  that ends.
-- The cache counters open on every online CPU or the backend is refused.
-- The first interval starts when every counter is open.
-- A target that does not exist, or that `/proc` hides from the user, is
-  refused, and a process that a list names twice counts once.
-- `--pids` and `--comm` take up to 4096 processes, and all of them join the
-  resctrl group. v2.1 takes the first 256.
-- The resctrl group of a cgroup target holds the threads of the cgroup and
-  no others. v2.1 leaves out those after the first 8192, and adds what a
-  member started and has moved to another cgroup. When the kernel refuses a
-  thread, which is then in another control group, `mbw` and `llcocc` do not
-  use resctrl. v2.1 reads 0. Newer kernels list a thread that has just ended
-  as 0: intp reads the list again, and v2.1 adds itself to the group.
-- `blk` and the `procfs` and `cgroup` backends of `netp`, as well as the
-  fallback of `nets`, read every disk and interface. v2.1 stops after 64
-  lines of `/proc/diskstats` and 32 interfaces.
-- For a partition in `--disk`, `blk` of a cgroup takes the ceiling of its
-  disk. v2.1 takes 500 MB/s for any SATA or SAS disk.
+- `llcmr` and `membw_est` of the eBPF engine count (ADR-0021, see above).
+- `membw_est` and the memory controllers divide by the time between the two
+  readings of each counter. v2 and v2.1 take one time for the metric.
+- A cgroup that is created again goes on being measured. v3.3 looks up its
+  ID once and reads 0 after that; the counters per cgroup of v2.1 do too.
+- The counts of a shared PMU are scaled. v2.1 has `perfev_read_scaled()` and
+  does not call it.
+- `mbw` from the memory controllers is unavailable when one of them cannot be
+  opened. v2.1 leaves that one out.
+- `mbw` counts every memory channel on AMD, from Zen to Zen 3, and the
+  requests to the memory on ARM. v2.1 counts one channel of eight on AMD, and
+  its code for ARM is that of no event. Its raw codes of `llcmr` for AMD are
+  those of another PMU, and those for ARM stay at 0 on a CPU without them.
+- Without EDAC the ceiling of `mbw` on AMD has no more channels than the
+  processor. v2.1 and v3.3 count two DIMMs in a channel as two.
+- intp says when it starts which values go by a guess, are of the whole host
+  although there is a target, or are not what the metric stands for. v2.1 has
+  a status for some of these in its samples, but not in the TSV.
+- The counters of a CPU that was offline, or of all after a suspend, are
+  opened again. v2.1 and v3.3 leave that CPU out from then on.
+- The counters need `CAP_PERFMON`. v2.1 asks for root.
+- `cpu` of the whole host is the time that was not idle. This one, `cpu` of a
+  process, `steal` and `nets` are divided by the time that has passed. v2 and
+  v2.1 divide by the sum of all fields of `/proc/stat`, which is not that time,
+  and which has that of KVM guests twice (`guest` is in `user` already).
+- What the kernel adds to the CPU time at its clock tick, and does not fit into
+  a short sample, counts in the next one. v2.1 and v3.3 cut it off.
+- `cpu` of a process target has no value for a sample in which one ended.
+  v2.1 leaves that process out, and measures another program that gets its ID
+  later.
+- `cpu` of a cgroup v1 directory is its CPU time. v2.1 reads the processes
+  that were in it at the start.
+- `--cpu-norm=cgroup` takes the CPUs of the nearest cgroup above that has
+  them, and looks at the root of a cgroup namespace too. v2.1 and v3.3 look
+  for the CPUs in the cgroup only, and not at the root.
+- `cpu` and `schedlat` use the number of CPUs that are online at the sample.
+  v2.1 and v3.3 take it at the start, and v2.1 for `nets` too.
+- The BPF programs find the target from the cgroup of the task. v3.3 takes
+  its depth from the path, which is wrong in a cgroup namespace and in the
+  hybrid hierarchy of systemd: it reads 0 there. They look up to 64 levels
+  above the task, v3.3 up to 16.
+- `psi_mem`, `psi_io` and `schedthr` read the files of a cgroup with a long
+  path. v2.1 cuts it at 299 characters, and takes the PSI of the host then.
+- `netp` reads the interfaces of its own network namespace. v2.1 reads
+  `/sys/class/net`, as v3.3 does for `--target-vm`: after `nsenter -n` it
+  has those of the old one.
+- `blk` has a baseline for each disk, and is unavailable when the kernel does
+  not count one (`queue/iostats`). v2.1 has one baseline for all of them, and
+  reads 0 when none is counted. The busy time of a disk is no longer than that
+  of its requests where the kernel counts too much (Linux 5.0 to 5.17, and from
+  6.10 on when none is left), and no shorter than that of each partition where
+  it counts too little for the disk. v2.1 takes `io_ticks` of the disk as it is.
+- `blk` of a cgroup counts once what it does on a volume (LVM, LUKS, md) or
+  on a loop device with direct I/O. v2.1 adds up all the lines of `io.stat`.
+- The BPF programs count apart the requests of loop devices and multipath
+  ones, which the disks below show too
+  ([ADR-0015](docs/design/0015-ebpf-blk-request-owner.md)). v3.3 counts both.
+- The resctrl groups are in the control groups that the target is in, and the
+  whole host is every control group. v2.1 and v3.3 use the default one only.
+- A thread that another intp measures stays in its resctrl group. v2.1 takes
+  the threads of another instance. All the instances of v3.3 use one group,
+  `intp-v3.3`: one that starts or ends removes it, and each takes out the
+  threads that are not in its cgroup.
+- `mbw` and `llcocc` have no value for a sample in which a thread was out of
+  the group, entered the cgroup or left it, and `mbw` has none for one in
+  which an L3 cache got a count or lost it. v2.1 and v3.3 give what the group
+  counted.
+- `schedlat` and `psp` leave out what a thread did before it joined the
+  target, and keep its baseline when it cannot be read. v2.1 adds all that it
+  did since it started. For 16384 threads or more they have no value; v2.1
+  adds up the first 16384. Nor have they one for a sample in which a thread
+  ended, joined or left, which v2.1 leaves out.
+- `netp` of a cgroup from BPF programs leaves `lo` out. v3.3 counts it.
+- `nets` of a cgroup from BPF programs is its share of the bytes of all
+  devices, and of all the time. v3.3 leaves `lo` out of those bytes, but not
+  out of the bytes of the cgroup, and cuts the time at 100 % first.
+- `nets` has no value for a sample in which a softirq counter started over, as
+  each one does after 2^32. When it goes by packets, because `/proc/softirqs`
+  cannot be read, it compares each interface. v2.1 subtracts the sums.
+
+Fixed in intp 0.11.0 and ported to across-intp v2, v2.1, v3, v3.2 and v3.3
+in [v0.2.8](https://github.com/GGRV-PUCRS/across-intp/releases/tag/v0.2.8)
+(D34, which says what each variant had): how sockets and L3 caches are
+counted, the counters per thread of `llcmr` and `membw_est`, `netp` by
+interface and by network namespace, `blk` and `nets` on hosts with many disks
+or interfaces, `cpu` when a cgroup or a process goes away, the threads in the
+resctrl group, the first interval, and the targets that are refused. v0 to
+v1.1 and v3.1 do not share this code and were not audited.
+
+Fixed in intp 0.12.0 and, in the same release, in v2 and v2.1 (D35):
+each value is divided by the time that it covers, the `sysfs` backend of
+`blk` reads the busy time, and `blk` is unavailable while the disk cannot be
+read.
 
 Fixed in intp 0.10.1 (ADR-0019) and ported to across-intp v2 and v2.1
 in [v0.2.5](https://github.com/GGRV-PUCRS/across-intp/releases/tag/v0.2.5)
@@ -143,9 +202,10 @@ and portable `membw_est` open one LL-cache event pair per online CPU,
 the `netp` interface is the default-route interface, and the resctrl
 rescan of a cgroup target writes the TIDs the group lacks on every
 sample. intp made these in 0.10.0 and across-intp v2.1 and v3.3 now
-carry them. v3.3 also divides `llcocc` by the L3 size times the socket
-count, as v2.1 does and intp did before 0.11.0 (see above), and sums eBPF
-`cpu` from `sched_stat_runtime`, as intp's BPF program does.
+carry them. v3.3 also divided `llcocc` by the L3 size times the socket
+count from then until `v0.2.8`, as v2.1 did, and intp before 0.11.0 (see
+above). It sums eBPF `cpu` from `sched_stat_runtime`, as intp's BPF program
+does.
 
 Closed at v0.2.3 (ADR-0017): per-cgroup eBPF `blk` by request owner,
 else submitter
@@ -154,8 +214,8 @@ Intel IMC CAS_COUNT encoding from the kernel's sysfs aliases
 ([ADR-0016](docs/design/0016-imc-cas-encoding-from-sysfs.md)) were
 intp-only through v0.2.2. across-intp v3.3 and v2.1 now carry them, as
 well as the every-socket uncore reads and the populated-channel `mbw`
-ceiling. `intp_agg.bpf.{c,h}` differ from the origin only in their
-header and comment wording.
+ceiling. Through 0.11.0 `intp_agg.bpf.{c,h}` differed from the origin only
+in their header and comment wording.
 
 ## Provenance map
 
@@ -173,7 +233,7 @@ the eBPF `cpu` fix.
 | `src/core/dispatcher.c` (cadence) | `variants/v2.1-c-abi-cgroup/intp-hybrid.c` (main loop) |
 | `src/core/detect.{c,h}` | `variants/v2.1-c-abi-cgroup/{src/detect.c,include/detect.h}` |
 | `src/backends/common/procutil.{c,h}` | `variants/v2.1-c-abi-cgroup/{src/procutil.c,include/procutil.h}` (+ `procutil_cgroup_has_controller`, ADR-0015) |
-| `src/backends/common/resctrl.{c,h}` | `variants/v2.1-c-abi-cgroup/{src/resctrl.c,include/resctrl.h}` (+ hygiene additions: `resctrl_reap_stale`, `resctrl_rmid_budget_ok`) |
+| `src/backends/common/resctrl.{c,h}` | `variants/v2.1-c-abi-cgroup/{src/resctrl.c,include/resctrl.h}` (+ hygiene additions: `reap`, `resctrl_rmid_budget_ok`, a lock on each group) |
 | `src/backends/common/perfev.{c,h}` | `variants/v2.1-c-abi-cgroup/{src/perfev.c,include/perfev.h}` |
 | `src/backends/netp/netp_stable.c` | `variants/v2.1-c-abi-cgroup/src/netp.c` |
 | `src/backends/nets/nets_softirq.c` | `variants/v2.1-c-abi-cgroup/src/nets.c` |
@@ -183,7 +243,7 @@ the eBPF `cpu` fix.
 | `src/backends/llcocc/llcocc_stable.c` | `variants/v2.1-c-abi-cgroup/src/llcocc.c` (+ hygiene in init) |
 | `src/backends/cpu/cpu_procfs.c` | `variants/v2.1-c-abi-cgroup/src/cpu.c` |
 | `src/backends/ebpf/cpu_ebpf.c` (cpu basis) | `variants/v3.3-ebpf-core-cgroup/src/{intp_agg.c,cgroup_cap.c}` (`compute_sample`, `--cpu-norm`) |
-| `src/backends/ebpf/intp_agg.bpf.{c,h}` (frozen; equal to the origin at v0.2.6 apart from comments, unchanged since v0.2.4, ADR-0018) | `variants/v3.3-ebpf-core-cgroup/src/intp_agg.bpf.{c,h}` |
+| `src/backends/ebpf/intp_agg.bpf.{c,h}` (frozen; equal to the origin at v0.2.6, unchanged since v0.2.4, ADR-0018, apart from comments, the two programs of `llcmr`, which are gone, ADR-0021, how far they look for the target above a task, the bytes of `lo` in `netp` and `nets`, and in `blk` the requests of loop and multipath devices and how a request finds its target, ADR-0015) | `variants/v3.3-ebpf-core-cgroup/src/intp_agg.bpf.{c,h}` |
 | `src/backends/ebpf/ebpf_loader.c` + shims | `variants/v3.3-ebpf-core-cgroup/src/intp_agg.c` (split: skeleton lifecycle / map polling / compute_sample slices) |
 | `src/output/tsv_legacy.c` (rendering) | `variants/v2.1-c-abi-cgroup/intp-hybrid.c` (`emit_tsv`/`format_value`) |
 | `src/plugins/portable-metrics/` (stable-ABI backends) | `variants/v2.1-c-abi-cgroup/src/portable.c` |

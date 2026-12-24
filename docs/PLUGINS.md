@@ -77,10 +77,11 @@ owner of the directory. Neither may be writable by everyone, nor, in 3 and
 If two directories have a plugin with the same name, the first one found
 is used. Disable a plugin without uninstalling it:
 `--disable-plugin=<name>`. Enable only specific plugins:
-`--enable-plugin=<name>,<name>`. `intp -v` says why it refused a plugin
-(owner or permissions, ABI, kind, requirements). It does not mention a
-plugin that these two options leave out, or a second one with the same
-name.
+`--enable-plugin=<name>,<name>`. When no plugin has a name given to one
+of these two options, or intp did not load one that it was told to
+enable, it says so. `intp -v` says why it refused a plugin (owner or
+permissions, ABI, kind, requirements). It does not mention a plugin that
+these two options leave out, or a second one with the same name.
 
 A distribution package of a plugin is best named `intp-plugin-<name>`.
 
@@ -95,7 +96,7 @@ A distribution package of a plugin is best named `intp-plugin-<name>`.
 - From 1.0 onwards: the ABI freezes. We commit to source-and-binary
   compatibility within a major version. Plugins can declare a *range*
   of supported ABI versions in their descriptor; the loader accepts them
-  when the range fits the ABI version of `libintp`.
+  when the range includes the ABI version of `libintp`.
 
 CI runs `abidiff` against the latest release tag on pull requests that
 change the public headers or the library. Before 1.0 it only reports;
@@ -317,12 +318,12 @@ findings bound how to read them:
 
 - **`psi_mem` is not a bandwidth signal.** PSI memory pressure tracks
   capacity stalls; it does not register memory-bandwidth saturation.
-- **`membw_est` has a net-path caveat** (across-intp C31). On
-  network-heavy targets the eBPF network hooks run per packet in the
-  target cgroup, and their own cache misses are charged to the counter
-  `membw_est` integrates. A reading with `membw_est` > 0 while `mbw` and
-  `llcmr` are near zero is uncorroborated and must not back an absolute
-  bandwidth claim. The seven canonical metrics are unaffected.
+- **Measuring can change a network load**, and with it `membw_est`, `llcmr`
+  and `mbw`. On the load that was tested, the counters of `llcmr` and
+  `membw_est` lowered its cache misses, and the eBPF network hooks raised
+  them again in part ([METRICS.md](METRICS.md#effect-on-the-load)). A
+  reading with `membw_est` > 0 while `mbw` and `llcmr` are near zero is
+  uncorroborated and must not back an absolute bandwidth claim.
 - **`membw_est` counts demand reads only.** Hardware prefetches and
   writes, which move most of the data of a streaming load, are not in the
   event. On a 2x Xeon Silver 4514Y host it read 5.4 GB/s for stress-ng
@@ -331,7 +332,9 @@ findings bound how to read them:
   workload, not between workloads; use `mbw` where RDT is available. A
   KVM guest does not have that event and counts the architectural
   cache-misses instead, which on Intel include part of the writes and
-  prefetches, so its values are not comparable with those of a host.
+  prefetches, so its values are not comparable with those of a host. It is
+  unavailable where the kernel has no event for the misses of the
+  last-level cache: on AMD, and on some ARM CPUs.
 
 Magnitudes of the portable set inside a guest rank workloads but do not
 transfer to host readings.

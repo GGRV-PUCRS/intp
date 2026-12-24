@@ -149,9 +149,10 @@ it. This is one reason variant selection in Stage 1 matters.
 
 ## Stage 4 — Personal PPA on Launchpad
 
-> **Status: complete; frozen at 0.10.2.** `ppa:norohim/intp` keeps
-> serving 0.10.2 for jammy, noble and resolute on amd64 and arm64, and
-> the packaging now targets Debian (Stage 5). 0.10.0 and 0.10.1 were
+> **Status: complete.** `ppa:norohim/intp` follows the releases for
+> jammy, noble and resolute on amd64 and arm64. The packaging targets
+> Debian (Stage 5) since 0.11.0, the only release left out of the PPA, and
+> the source packages for the PPA are made from it. 0.10.0 and 0.10.1 were
 > built in
 > `ppa:norohim/intp-staging` first and copied to the main PPA once the
 > six builds of each had passed there; 0.10.0-beta1 and 0.10.0-beta2
@@ -284,6 +285,13 @@ descendants) to track kernel evolution closely enough that:
 
 - New `perf` events relevant to interference (e.g. AMD's PQoS, ARM's
   MPAM) are picked up automatically through CO-RE.
+- The AMD and ARM backends are tried on such hosts. They follow the sources
+  of Linux and have run on made-up hosts only. On AMD from Zen 4 on, `mbw` of
+  the whole host needs resctrl until intp reads the PMUs of the memory
+  controllers (`amd_umc_N`).
+- `nets` of a cgroup goes by its part of what all sockets of the host send and
+  receive. Now it goes by the bytes of the network devices, where a packet of
+  a container behind a bridge counts three or four times.
 - Hardware-vendor support converges enough that `mbw` and `llcocc`
   no longer require Intel-RDT-specific code paths.
 - The tool's output stabilises into a format that downstream

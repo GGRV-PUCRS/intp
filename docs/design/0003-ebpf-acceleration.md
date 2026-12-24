@@ -127,8 +127,9 @@ following the layout established in v3 of the comparison repository.
   backend fail to start, and the next candidate is tried. libbpf's own
   message is what reaches the terminal.
 - Under `--engine=auto`, an eBPF candidate that works is not always the one
-  used: `cpu` always comes from a C backend, and `llcmr` does inside a VM.
-  `mbw` and `llcocc` have no eBPF backend. The rules are in
+  used: `cpu` always comes from a C backend. `mbw`, `llcocc` and, since
+  0.12.0 ([ADR-0021](0021-count-llc-events.md)), `llcmr` have no eBPF
+  backend. The rules are in
   [METRICS.md](../METRICS.md#how-a-backend-is-chosen).
 - With `auto`, Meson leaves the eBPF backends out when `libbpf` or a usable
   `vmlinux.h` is missing. If both are there and `clang` or `bpftool` is

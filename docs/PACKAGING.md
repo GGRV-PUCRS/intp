@@ -156,10 +156,8 @@ tag, change only `packaging/debian/`, and build with that tarball in
 
 ### Personal PPA workflow
 
-**Frozen at 0.10.2.** Later versions go to Debian. An urgent fix for the
-PPA is cut from the tag `v0.10.2`, whose `debian/` still has the
-transitional `libintp1`, and follows this document as of that tag. The
-rest of this section keeps the workflow in step with the current tree.
+The PPA follows the releases, with the tag and the orig tarball that go to
+Debian. Only 0.11.0 was left out: the PPA goes from 0.10.2 to 0.12.0.
 
 Human-gated: pushes, tags and uploads are performed by the maintainer,
 never by automation. Two PPAs are in play:
@@ -233,22 +231,24 @@ versions.
 
 **libintp1 → libintp0.** The 0.2.0 placeholder published the binary
 package `libintp1` on noble, with the same library paths as
-`libintp0`. `libintp0` (the right name for SONAME 0) carried
-`Breaks`/`Replaces: libintp1 (<< 0.10.0~)` up to 0.10.2, so `apt install
-intp` and `apt full-upgrade` swap them. `apt upgrade` removes no package,
-so it keeps `intp` back at the placeholder (seen with 0.10.1 from the
-main PPA on noble). Test that path in staging: install the placeholder, add
-staging, `apt full-upgrade`.
+`libintp0`, the right name for SONAME 0. `make-source-package.sh` gives
+`libintp0` the fields `Breaks` and `Replaces: libintp1 (<< 0.10.0~)` in the
+copies for the PPA only, since Debian never had that package. So `apt
+install intp` and `apt full-upgrade` swap the two. `apt upgrade` removes no
+package, so it keeps `intp` back at the placeholder (seen with 0.10.1 from
+the main PPA on noble).
 
-In 0.10.2, the last PPA release, the source also builds `libintp1` as
-an empty transitional package (`Section: oldlibs`) that depends on
-`libintp0`. With it, `apt upgrade` upgrades the placeholder's `libintp1`
-in place and installs `libintp0`, with no removal; `apt autoremove`
-drops the transitional package afterwards. `apt-get upgrade` installs
-no new package and still keeps `intp` and `libintp1` back. The package
-also supersedes the placeholder's `libintp1` in the PPA index. If the
-SONAME ever reaches 1, the real library takes the name back with a
+0.10.2 has two more binary packages that later versions do not build:
+`libintp1`, empty by then, and `intp-plugin-bpftrace`. Each depends on
+`libintp0` of exactly that version. Where one of them is installed,
+`apt upgrade` keeps `intp` at 0.10.2, and `apt install intp` removes it and
+upgrades. A package that the new source does not build stays in the index of
+a PPA, so delete 0.10.2 there once the new version is published. If the
+SONAME ever reaches 1, the real library takes the name `libintp1` back with a
 higher version.
+
+Test both paths in staging, from the placeholder and from 0.10.2 with all of
+its packages.
 
 **Tagging.** Every `chore(release)` commit on `main` gets an annotated
 `v<version>` tag at release time; pre-releases use `-rc1`-style

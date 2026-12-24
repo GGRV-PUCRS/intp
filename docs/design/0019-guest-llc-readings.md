@@ -4,6 +4,7 @@
 - **Date:** 2026-12-14
 - **Deciders:** Lead maintainer
 - **Amends:** [ADR-0012](0012-resync-across-intp.md) (the guest `llcmr` and `llcocc` rows)
+- **Amended by:** [ADR-0021](0021-count-llc-events.md): `ebpf_perf` is gone, and `llcmr` counts under every engine
 - **Supersedes:** [ADR-0018](0018-resync-across-intp-v0.2.4.md) as the current pin (across-intp `v0.2.6`)
 - **Related:** [ADR-0010](0010-metric-semantic-models.md), [ADR-0017](0017-resync-across-intp-v0.2.3.md), [ADR-0018](0018-resync-across-intp-v0.2.4.md), across-intp `docs/DECISIONS-container.md` C26 and C36
 

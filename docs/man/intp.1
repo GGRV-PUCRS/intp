@@ -68,14 +68,20 @@ with a message, and one that \fI/proc\fR hides from the user (its
 \fBhidepid\fR option) is an error.
 .TP
 .B \-\-comm \fINAME\fR
-Profile every process whose \fI/proc/<pid>/comm\fR equals \fINAME\fR.
+Profile every process whose \fI/proc/<pid>/comm\fR equals \fINAME\fR when
+intp starts. One that starts later does not count: for a service that
+restarts, use \fB\-\-cgroup\fR. When all processes of the target have ended,
+intp says so on standard error.
 \fB\-\-pids\fR and \fB\-\-comm\fR take up to 4096 processes; for more,
 use a cgroup.
 .TP
 .BR \-c ", " \-\-cgroup " \fIPATH\fR"
-Profile a cgroup-v2 path, with the cgroups below it. Without eBPF, nets
+Profile a cgroup-v2 path, with the cgroups below it. It cannot be given
+together with \fB\-\-pid\fR, \fB\-\-pids\fR or \fB\-\-comm\fR. Without eBPF, nets
 stays host-wide, and so do netp, unless the cgroup has network namespaces of
-its own, and blk, when the cgroup has no io controller.
+its own, and blk, when the cgroup has no io controller. With eBPF, netp and
+nets go by the cgroup in which a socket was made; an accepted connection has
+that of the listening socket.
 .TP
 .B \-\-target\-container \fIPATH\fR
 Alias of \fB\-\-cgroup\fR with an explicit container-tenant intent.
@@ -85,11 +91,14 @@ Alias of \fB\-\-cgroup\fR with an explicit container-tenant intent.
 virtual machine: network attribution (netp) comes from the host-side
 tap/vnet interface \fIIFACE\fR; pass \fB\-c\fR \fIQEMU_SCOPE\fR
 alongside so the other metrics attribute to the VM's cgroup scope,
-except nets, which stays host-wide.
-netp is read from the interface of that name in \fI/sys/class/net\fR, and
-is unavailable while there is none. \fBnsenter \-n\fR keeps the old
-\fI/sys\fR, where another interface may have the same name;
-\fBip netns exec\fR mounts a new one.
+except nets, which stays host-wide, or give its processes with \fB\-p\fR,
+\fB\-\-pids\fR or \fB\-\-comm\fR, which leaves blk host-wide too.
+netp is read from the interface of that name in the network namespace of
+intp, and is unavailable while there is none. The link speed comes from
+.IR /sys ,
+which
+.B nsenter \-n
+leaves in the old namespace: give \fB\-\-nic\-speed\-bps\fR there.
 .TP
 .B \-\-tap\-iface \fINAME\fR
 Use this host tap/vnet interface instead of the one given to
@@ -114,8 +123,12 @@ Divisor of the cpu metric for a cgroup target.
 original IntP semantics.
 .B cgroup
 divides by interval \(mu the CPUs the cgroup may use: the CPU count of
-its cpuset.cpus.effective, capped by the tightest cpu.max quota on the
-path or an ancestor. The basis in use is reported by
+its cpuset.cpus.effective, or of the nearest ancestor that has one, capped
+by the tightest cpu.max quota on the path or an ancestor. cpu is then
+unavailable for a cgroup v1 directory, and while cgroup v1 has the cpu or the
+cpuset controller. With a quota, use an interval that is a multiple of its
+period (100 ms by default); with others cpu can be too low. The basis in use is
+reported by
 .BR \-\-print\-schema .
 .PP
 With none of these options, the whole system is profiled. A target that
@@ -142,16 +155,21 @@ across-intp tooling \(em integer percent values, \fB\-\-\fR for
 unavailable, no header.
 .B prometheus\fR:
 Prometheus text exposition written per tick.
+.B otlp\fR:
+OTLP over HTTP to an OpenTelemetry collector, only in a build with
+\fB\-Dwith_otel=true\fR.
 .TP
 .B \-\-print\-schema
 Print a JSON document that describes the metrics, then exit: unit,
 stability and selected backend of each one and, for the seven core
 metrics, the semantic model and why each other candidate was rejected.
+For a metric of a plugin it has the unit and the name of the plugin.
 .TP
 .B \-\-serve\fR[=\fIURI\fR]
 Long-running Prometheus exposition endpoint (default
 \fBprometheus://127.0.0.1:9100\fR, reachable from this host only).
-Requires a build with libmicrohttpd.
+A message on standard error says when it answers. Requires a build with
+libmicrohttpd.
 .SS Diagnostics
 .TP
 .B \-\-probe
@@ -168,19 +186,20 @@ candidate was rejected, then exit. With
 \fB\-\-experimental \-\-portable\-metrics\fR it lists the
 \fBsystem.portable.*\fR chains too, without the reasons.
 .SS Backend control
+When there is no metric or backend with a name given here, intp says so on
+standard error and goes on without that option.
 .TP
 .B \-\-engine \fIENGINE\fR
 Which backend lineage may run.
 .B auto
 (the default) picks, per metric, the highest-priority backend whose
 probe passes: the eBPF backend where it works, the stable-ABI one
-otherwise. In this mode an eBPF backend also steps aside for
-\fBcpu\fR, \fBllcmr\fR and \fBnetp\fR of a
+otherwise. In this mode an eBPF backend also steps aside for \fBnetp\fR of a
 \fB\-p\fR/\fB\-\-pids\fR/\fB\-\-comm\fR target, which the BPF programs
-attribute only per cgroup or system-wide, always for \fBcpu\fR (cpu.stat
-and procfs read the same kernel accounting without a BPF program) and,
-inside a virtual machine, for \fBllcmr\fR (at a low rate of events the
-eBPF one reads 0 there).
+attribute only per cgroup or system-wide, and always for \fBcpu\fR, which the
+kernel measures without a BPF program (cpu.stat, or the idle time in
+/proc/stat; on a host that was started with \fBnohz=off\fR only \fBebpf\fR
+measures cpu of the whole host).
 .B stable
 (alias \fBc\fR, \fBv2.1\fR) runs only the stable-ABI C backends,
 reproducing across-intp v2.1 as of v0.2.5 (earlier releases' \fBllcocc\fR
@@ -188,9 +207,9 @@ proxy read only the microseconds between two counter reads), except for
 the readings that intp has corrected since, listed in SYNC.md in the
 source.
 .B ebpf
-(alias \fBv3.3\fR) runs only the eBPF lineage plus the resctrl
-backends v3.3 shares, reproducing across-intp v3.3 as of v0.2.4 with the
-same exception (earlier v3.3 releases credit \fBcpu\fR at switch-out and divide
+(alias \fBv3.3\fR) runs only the eBPF lineage plus the backends that both
+share (resctrl, and perf for \fBllcmr\fR and \fBmembw_est\fR),
+reproducing across-intp v3.3 as of v0.2.4 with the same exception (earlier v3.3 releases credit \fBcpu\fR at switch-out and divide
 \fBllcocc\fR by one socket's L3, and releases before v0.2.3 charge
 per-cgroup \fBblk\fR to the task current at completion instead of the
 request's owner cgroup or its submitter);
@@ -199,23 +218,23 @@ that lineage cannot serve reads unavailable instead of borrowing from
 the other.
 .TP
 .B \-\-disable\-backend \fINAME\fR
-Skip a backend of a core metric during selection. \fINAME\fR is a
-backend id (\fBresctrl\fR) or \fImetric\fR\fB:\fR\fIid\fR
-(\fBmbw:resctrl_mbm\fR).
+Do not use a backend. \fINAME\fR is \fImetric\fR\fB:\fR\fIid\fR
+(\fBmbw:resctrl_mbm\fR), or only the id (\fBcgroup\fR) for that backend
+of every metric, core and portable. Repeatable.
 .TP
 .B \-\-force\-backend \fIM\fR\fB:\fR\fIID\fR
 Force a specific backend for metric \fIM\fR, regardless of
 \fB\-\-engine\fR. \fIM\fR may be a core metric (\fBmbw:resctrl_mbm\fR) or,
 with \fB\-\-portable\-metrics\fR, a portable one
-(\fBschedlat:schedstat_pid\fR). Repeatable. If the probe of the forced
-backend rejects it, intp falls back to the normal selection. If the
-backend then fails to start, only the candidates after it in the list
-are tried, or the whole list for a portable metric. With
-\fB\-\-engine=auto\fR, the eBPF backends of the portable metrics reject a
-process target. Backend ids are listed by \fB\-\-list\-backends\fR.
+(\fBschedlat:schedstat_pid\fR). Repeatable. If the backend is disabled,
+its probe rejects it or it fails to start, intp says so and selects as
+usual. With \fB\-\-engine=auto\fR, the eBPF backends of the portable
+metrics reject a process target. Backend ids are listed by
+\fB\-\-list\-backends\fR.
 .TP
 .B \-\-disable\-metric \fIM\fR
-Do not collect the core metric \fIM\fR at all.
+Do not collect the metric \fIM\fR at all: a core metric (\fBcpu\fR) or a
+portable one (\fBsteal\fR). Repeatable.
 .SS Hardware overrides
 Normalization constants are autodetected; override them when detection
 is wrong or to compare hosts. The rates are in bytes per second: a
@@ -239,16 +258,21 @@ when the kind cannot be detected.
 .TP
 .B \-\-iface \fINAME\fR
 Network interface whose speed netp is divided by, also by an alternative
-name of up to 15 characters. For the whole host, the stable-ABI backends
-also count the traffic of this interface only.
+name. For the whole host, the stable-ABI backends also count the traffic of
+this interface only.
 .TP
 .B \-\-disk \fINAME\fR
 Disk that the stable-ABI backends of blk read for the whole host. Without
 it they add up the busy time of every disk, so two disks that are each busy
-half of the time read 99\ %. They then leave out the disks whose name ends in
-a digit, except NVMe and MMC ones, so give \fIrbd0\fR or \fInbd0\fR
-here. For a cgroup it selects only the ceiling: the I/O on every disk
-counts. The eBPF backend counts the requests of every disk.
+half of the time read 99\ %, except the backend
+.BR sysfs ,
+which reads the first one. A network disk that this host serves itself, as
+nbd0, then counts as well as the disk that holds it. Most disks whose
+.I queue/iostats
+in sysfs is 0 cannot be measured. For a cgroup it selects only the ceiling:
+the I/O on every disk counts. The eBPF backend counts the requests of every
+disk, but for the whole host not those of loop devices and multipath ones,
+which the disks below them show too.
 .SS Experimental
 .TP
 .B \-\-experimental
@@ -261,23 +285,27 @@ the eight portable metrics in the
 .B system.portable.*
 namespace:
 .B schedlat
-(run-queue/scheduling latency),
+(run-queue/scheduling latency; that of a process, or of a cgroup without eBPF,
+can be far too high from Linux 6.12 on, which counts some of the time that a
+thread slept as waiting),
 .B psi_mem
 (PSI memory-capacity pressure; it does not register memory-bandwidth
 saturation, so never read it as a bandwidth signal),
 .B membw_est
 (DRAM-bandwidth estimate, bytes/s, from hardware counters, so a guest
-needs a virtual PMU; on network-heavy targets it also
-counts the cache misses of intp's own eBPF network hooks, so treat it as
-uncorroborated when
+needs a virtual PMU; treat it as uncorroborated when
 .B mbw
 and
 .B llcmr
-read near zero),
+read near zero. With a cgroup or processes as the target, its counters and those
+of
+.B llcmr
+can change a load whose CPUs go idle very often, such as a network load, and so
+can the eBPF network hooks),
 .B psi_io
 (PSI I/O pressure),
 .B schedthr
-(CFS throttling, cgroup-only),
+(CFS throttling of all CPUs together, up to 100\ %; cgroup-only),
 .B steal
 (hypervisor-stolen vCPU time),
 .B psp
@@ -297,7 +325,8 @@ keeps emitting exactly the seven frozen columns.
 Also load the plugins in \fIDIR\fR. Repeatable.
 .TP
 .B \-\-enable\-plugin \fINAME\fR
-Load only the named plugins (comma-separated).
+Load only the named plugins (comma-separated). intp says which of them it
+did not load, and with \fB\-v\fR why it refused a plugin.
 .TP
 .B \-\-disable\-plugin \fINAME\fR
 Do not load the named plugins (comma-separated).
@@ -324,7 +353,7 @@ and exit with status 2, naming what is unvalidated. Currently fenced:
 metric set), both pending the final verdicts of the portable-metrics
 campaign (across-intp C26, C27; ADR-0012).
 .PP
-Every metric in
+Every core and portable metric in
 .B \-\-print\-schema
 carries a
 .B stability
@@ -355,14 +384,23 @@ reads io_ticks (\fBio_ticks_util\fR, saturates on parallel NVMe);
 the cgroup backend normalizes io.stat throughput
 (\fBcgroup_io_throughput\fR). None of them goes past 100\ %.
 Compare values across hosts only within the same model.
+.PP
+When it starts to sample or to serve, intp says on standard error which values
+go by a guess, such as netp where the kernel does not know the speed of the
+link, which are of more or less than the target, such as those of the whole
+host, which are not what the metric stands for, which can be too low because
+the counters change the load, and which the kernel does not measure, such as
+nets and blk without eBPF, which go by its clock tick. No output format has a
+place for it.
 .SH PRIVILEGES
-netp, nets, blk and cpu collect unprivileged. llcmr needs root, or
+netp, nets, blk and cpu collect unprivileged. llcmr needs root, the
+capability CAP_PERFMON, or
 .I kernel.perf_event_paranoid
 \(<= 1 for a process, or for a cgroup process by process, and \(<= 0 for a
 cgroup as a whole or for the whole host. mbw and llcocc need root to mount
 resctrl and to measure a process or a cgroup; for the whole host a mounted
 resctrl is enough. mbw of the whole host can also come from an uncore PMU
-(root or
+(root, CAP_PERFMON or
 .I kernel.perf_event_paranoid
 \-1). Without resctrl, llcocc repeats llcmr.
 Without the privilege a metric is
@@ -371,10 +409,14 @@ with the reason in
 .BR \-\-print\-schema .
 .SH EXIT STATUS
 0 on success; 1 on runtime failure, also when the target, the interface or
-the disk does not exist; 2 on usage errors; 4 for \fB\-\-serve\fR in a
-build without libmicrohttpd. \fB\-\-probe\fR uses 0/2/3/4/5 as described
-above.
+the disk does not exist, no metric can be measured or the output cannot be
+written; 2 on usage errors; 4 for \fB\-\-serve\fR in a build without
+libmicrohttpd. \fB\-\-probe\fR uses 0/2/3/4/5 as described above.
 .SH CAVEATS
+A thread is in one resctrl monitoring group at a time.
+While another intp measures a thread of the target through resctrl, this one
+says so on standard error, and mbw and llcocc have no value.
+.PP
 Settings outside intp change what it reads for a tenant that writes
 files or reaches its memory limit.
 .PP

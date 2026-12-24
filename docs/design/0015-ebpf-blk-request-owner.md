@@ -3,6 +3,7 @@
 - **Status:** Accepted
 - **Date:** 2026-12-11
 - **Deciders:** Lead maintainer
+- **As built:** the last section says where 0.12.0 differs
 - **Supersedes:** —
 - **Amends:** [ADR-0013](0013-engines-and-resync-v0.2.1.md) (`--engine=ebpf` no longer reproduces v3.3 for per-cgroup `blk`)
 - **Amended by:** [ADR-0017](0017-resync-across-intp-v0.2.3.md) (across-intp v0.2.3 ported this rule into v3.3; it is no longer a divergence)
@@ -112,3 +113,28 @@ per-cgroup `blk`. The system-wide `blk` reading is unchanged.
   writeback). `xval.sh` already reports `blk` without failing on it.
 - A future re-sync must keep this divergence or adopt an equivalent
   upstream fix.
+
+## As built in 0.12.0
+
+- The requests of loop devices, and those of the device mapper itself for
+  multipath, are counted apart. The disks below show requests for the same
+  I/O, so through 0.11.0 `blk` read up to twice as high there. The whole
+  host is what the disks do.
+- For a cgroup with its own io css the larger of two sums counts, that of
+  the disks and that of the loop devices. The kernel charges to it what a
+  loop device reads from its file, but not all that it writes, so `blk` is
+  too low, by up to half, when the cgroup uses another disk and also writes
+  to a loop device, or reads from one whose file is in memory. The requests
+  of multipath devices are left out: those below them have the same owner.
+- Without it, the requests of loop devices count like those of disks. A
+  kernel worker submits the ones below, so these are never the cgroup's. The
+  sum of the multipath devices counts when it is larger, since a worker can
+  dispatch the requests below them.
+- The submitter's cgroup is compared by climbing from it, as `cpu` does it.
+  `bpf_get_current_ancestor_cgroup_id()` needs the depth of the target,
+  which intp took from its path. In a cgroup namespace, in the hybrid
+  hierarchy and below another mount the path is shorter or longer, and
+  `blk` read 0.
+- A stamp and an owner match also name the target that they were made for.
+  When the cgroup is created again while requests of the old one are in
+  flight, they do not count for the new one.

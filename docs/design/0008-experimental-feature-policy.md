@@ -46,7 +46,8 @@ dissertation work actively exercises.
 
 ## As built in 0.11.0
 
-- Only metrics have a `stability` field in `--print-schema`. `--target-vm`
-  is marked by the fence and by the kind of its target, `vm`, in every
-  output but `tsv-legacy-v1`: with it, the seven core metrics still say
-  `stable`, and they enter `tsv-legacy-v1` as those of any other target.
+- Only the core and portable metrics have a `stability` field in
+  `--print-schema`. `--target-vm` is marked by the fence and by the kind of
+  its target, `vm`, in every output but `tsv-legacy-v1`: with it, the seven
+  core metrics still say `stable`, and they enter `tsv-legacy-v1` as those
+  of any other target.

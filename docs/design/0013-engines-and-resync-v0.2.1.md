@@ -3,9 +3,9 @@
 - **Status:** Accepted
 - **Date:** 2026-11-23
 - **Deciders:** Lead maintainer
-- **As built:** the last section says where 0.11.0 differs
+- **As built:** the last two sections say where 0.11.0 and 0.12.0 differ
 - **Supersedes:** [ADR-0012](0012-resync-across-intp.md) as the current pin (its audit stays the baseline for the v0.2.0 sync)
-- **Amended by:** [ADR-0015](0015-ebpf-blk-request-owner.md): per-cgroup `blk` on the eBPF engine follows the request owner; [ADR-0017](0017-resync-across-intp-v0.2.3.md): v3.3 does so too since across-intp v0.2.3, and the eBPF `cpu` backend declines every target; [ADR-0019](0019-guest-llc-readings.md): the eBPF `llcmr` backend declines inside a VM
+- **Amended by:** [ADR-0015](0015-ebpf-blk-request-owner.md): per-cgroup `blk` on the eBPF engine follows the request owner; [ADR-0017](0017-resync-across-intp-v0.2.3.md): v3.3 does so too since across-intp v0.2.3, and the eBPF `cpu` backend declines every target; [ADR-0019](0019-guest-llc-readings.md): the eBPF `llcmr` backend declines inside a VM; [ADR-0021](0021-count-llc-events.md): the eBPF backends of `llcmr` and `membw_est` are gone
 - **Related:** [ADR-0001](0001-backend-registry.md), [ADR-0003](0003-ebpf-acceleration.md), [ADR-0008](0008-experimental-feature-policy.md), [ADR-0009](0009-portable-metrics-plugin.md), across-intp `docs/DECISIONS-container.md` C31 and C38
 
 ## Context
@@ -124,3 +124,10 @@ portable metric.
 - Under `--engine=auto` the portable eBPF backends refuse a per-PID target
   in their own probe, so `--force-backend` does not bring them back.
   `--engine=ebpf` does.
+
+## As built in 0.12.0
+
+- §4 cites a 6–7x higher `membw_est` with the eBPF network hooks. On the
+  network load of [ADR-0021](0021-count-llc-events.md), with every event
+  counted, `--engine=ebpf` read 10 % more with the hooks than without them
+  (8 to 12 %).

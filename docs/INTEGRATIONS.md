@@ -45,8 +45,8 @@ host cannot provide is left out, never exported as 0, and
 `intp --format jsonl`, the default, writes one object per sample to
 standard output, for a script or a log shipper. Every object has the
 schema version. `intp --print-schema` describes each metric and names the
-backend that serves it and, for the core metrics, why the others were not
-chosen. It does not list the metrics of plugins.
+backend or the plugin that serves it and, for the core metrics, why the
+other backends were not chosen.
 
 ### OpenTelemetry
 
