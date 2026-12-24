@@ -1278,7 +1278,7 @@ int detect_default_disk(char *out, size_t out_sz)
 	/* Pick the block device with the largest io_ticks delta presence
 	 * in /proc/diskstats. Skip virtual devices (loop/ram/zram/dm) and
 	 * partitions. */
-	FILE *f = fopen("/proc/diskstats", "r");
+	FILE *f = procutil_open("/proc/diskstats");
 
 	if (!f)
 		return -1;

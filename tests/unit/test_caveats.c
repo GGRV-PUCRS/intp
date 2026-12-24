@@ -70,10 +70,12 @@ static const char *said(void)
 	return text;
 }
 
-#define BY_TICK                                                            \
+#define TICK                                                               \
 	"by the clock tick of the kernel: short work in step with it can " \
-	"read 0 or far too much (eBPF measures it)\n"
-#define SEVERAL "when several requests start at the same moment after a pause\n"
+	"read 0 or far too much (eBPF measures it"
+#define BY_TICK	       TICK ")\n"
+#define BY_TICK_OF_ONE TICK ", but blk only of all disks)\n"
+#define SEVERAL	       "when several requests start at the same moment after a pause\n"
 #define SEVERAL_PARTITIONS                                                  \
 	"intp: blk: too low while several partitions of a disk are in use " \
 	"at a time, and too high or too low " SEVERAL
@@ -89,8 +91,11 @@ static const char *said(void)
 static void test_kernel(void)
 {
 	static const char blk[] = LONG_AND_SHORT;
-	static const char volume[] = "intp: blk: " BY_TICK LONG_AND_SHORT;
+	static const char volume[] =
+		"intp: blk: " BY_TICK_OF_ONE LONG_AND_SHORT;
 	static const char tick[] = "intp: blk: " BY_TICK SEVERAL_PARTITIONS;
+	static const char tick_of_one[] =
+		"intp: blk: " BY_TICK_OF_ONE SEVERAL_PARTITIONS;
 	static const char late[] =
 		"intp: cpu: brought up to date only about once a second on the "
 		"CPUs with nohz_full\n";
@@ -133,14 +138,33 @@ static void test_kernel(void)
 	INTP_EXPECT(symlink("../../devices/sda/sda1",
 			    in_root("/sys/class/block/sda1")) == 0);
 	ctx.target.disk = "sda1";
-	INTP_EXPECT_STREQ(said(), "intp: blk: " BY_TICK OF_A_PARTITION);
+	INTP_EXPECT_STREQ(said(), "intp: blk: " BY_TICK_OF_ONE OF_A_PARTITION);
 	kernel = "6.8.0-163-generic";
-	INTP_EXPECT_STREQ(said(),
-			  "intp: blk: " BY_TICK NO_UPDATES OF_A_PARTITION);
+	INTP_EXPECT_STREQ(
+		said(), "intp: blk: " BY_TICK_OF_ONE NO_UPDATES OF_A_PARTITION);
 	kernel = "6.12.0";
 	ctx.target.disk = "sda";
-	INTP_EXPECT_STREQ(said(), tick);
+	INTP_EXPECT_STREQ(said(), tick_of_one);
+	use("nets", "procfs_softirq", "system");
+	INTP_EXPECT_STREQ(
+		said(), "intp: nets, blk: " BY_TICK_OF_ONE SEVERAL_PARTITIONS);
+	use("nets", NULL, NULL);
 	ctx.target.disk = "dm-0";
+	INTP_EXPECT_STREQ(said(), tick_of_one);
+
+	/* This backend reads the first disk that is no volume when none is
+	 * given. */
+	put("/proc/diskstats", "%s",
+	    " 252 0 dm-0 1 0 8 1 0 0 0 0 0 1 1 0 0 0 0 0 0\n"
+	    " 8 0 sda 1 0 8 1 0 0 0 0 0 1 1 0 0 0 0 0 0\n"
+	    " 8 16 sdb 1 0 8 1 0 0 0 0 0 1 1 0 0 0 0 0 0\n");
+	use("blk", "sysfs", "system");
+	INTP_EXPECT_STREQ(said(), tick_of_one);
+	ctx.target.disk = "";
+	INTP_EXPECT_STREQ(said(), "intp: blk: " BY_TICK
+				  "intp: blk: only of sda (--disk picks "
+				  "another one)\n" SEVERAL_PARTITIONS);
+	use("blk", "diskstats", "system");
 	INTP_EXPECT_STREQ(said(), tick);
 	ctx.target.disk = "sda";
 	kernel = "5.17.0";
@@ -157,6 +181,38 @@ static void test_kernel(void)
 	ctx.target.disk = NULL;
 	use("blk", "ebpf_svctm", "system");
 	INTP_EXPECT_STREQ(said(), "");
+
+	/* Only the counters that the kernel has of a disk are of that one. */
+	ctx.target.disk = "sda";
+	INTP_EXPECT_STREQ(said(), "intp: blk: of all disks, --disk does not "
+				  "pick one (it does with --engine=stable)\n");
+	use("nets", NULL, NULL);
+	ctx.target.n_pids = 1;
+	ctx.opts.target.kind = INTP_TARGET_PID;
+	INTP_EXPECT_STREQ(said(), "intp: blk: of the whole host, not only of "
+				  "the target\n"
+				  "intp: blk: of all disks, --disk does not "
+				  "pick one (it does with --engine=stable)\n");
+	ctx.target.n_pids = 0;
+	ctx.opts.target.kind = INTP_TARGET_SYSTEM;
+	use("nets", "procfs_softirq", "system");
+	INTP_EXPECT_STREQ(said(), "intp: nets: " BY_TICK
+				  "intp: blk: of all disks, --disk does not "
+				  "pick one (it does with --engine=stable)\n");
+	use("nets", NULL, NULL);
+	ctx.target.iface = "lo";
+	use("blk", "cgroup", "cgroup");
+	ctx.target.disk_bw_max_bps_override = 1000;
+	INTP_EXPECT_STREQ(said(), "intp: blk: of all disks, --disk does not "
+				  "pick one\n");
+	ctx.target.disk_bw_max_bps_override = 0;
+	ctx.target.iface = NULL;
+	use("blk", "of the target", NULL);
+	INTP_EXPECT_STREQ(said(), "intp: blk: of all disks, --disk does not "
+				  "pick one\n");
+	ctx.target.disk = "";
+	INTP_EXPECT_STREQ(said(), "");
+	ctx.target.disk = NULL;
 	use("blk", NULL, NULL);
 	use("nets", "procfs_softirq", "system");
 	INTP_EXPECT_STREQ(said(), "intp: nets: " BY_TICK);
@@ -247,6 +303,14 @@ static void test_kernel(void)
 		put("/proc/cmdline", "%s", v[i].line);
 		INTP_EXPECT_STREQ(said(), v[i].off ? idle : "");
 	}
+	put("/proc/cmdline", "nohz=off\n");
+	use("blk", "diskstats", "system");
+	ctx.target.disk = "sda";
+	INTP_EXPECT_STREQ(said(),
+			  "intp: blk, cpu: " BY_TICK_OF_ONE SEVERAL_PARTITIONS);
+	ctx.target.disk = NULL;
+	use("blk", NULL, NULL);
+	put("/proc/cmdline", "\n");
 
 	/* All processes are in the root cgroup. */
 	put("/sys/fs/cgroup/cgroup.controllers", "cpu io\n");
@@ -308,6 +372,36 @@ int main(void)
 	ctx.target.iface = with_speed();
 	if (ctx.target.iface)
 		INTP_EXPECT_STREQ(said(), "");
+	ctx.target.iface = "lo";
+	ctx.target.nic_speed_bps_override = 1000;
+	use("netp", "ebpf_bytes", "system");
+	INTP_EXPECT_STREQ(said(), "intp: netp: of all interfaces, --iface does "
+				  "not pick one (it does with "
+				  "--engine=stable)\n");
+	ctx.target.n_pids = 1;
+	ctx.opts.target.kind = INTP_TARGET_PID;
+	INTP_EXPECT_STREQ(said(), "intp: netp, nets, cpu: of the whole host, "
+				  "not only of the target\n"
+				  "intp: netp: of all interfaces, --iface does "
+				  "not pick one\n");
+	ctx.target.n_pids = 0;
+	ctx.opts.target.kind = INTP_TARGET_SYSTEM;
+	use("netp", "ebpf_bytes", "cgroup");
+	INTP_EXPECT_STREQ(said(), "intp: netp: of all interfaces, --iface does "
+				  "not pick one\n"
+				  "intp: netp: only of the sockets that were "
+				  "made in the cgroup\n");
+	use("netp", "cgroup", NULL);
+	INTP_EXPECT_STREQ(said(), "intp: netp: of all interfaces, --iface does "
+				  "not pick one\n"
+				  "intp: netp: of all processes in the network "
+				  "namespace of the target\n");
+	use("netp", "ebpf_bytes", "vm");
+	INTP_EXPECT_STREQ(said(), "");
+	use("netp", "sysfs", "system");
+	INTP_EXPECT_STREQ(said(), "");
+	ctx.target.nic_speed_bps_override = 0;
+	ctx.target.iface = NULL;
 	use("netp", NULL, NULL);
 
 	/* The bytes of a cgroup, as a share of what such a disk does. */
@@ -315,10 +409,15 @@ int main(void)
 	ctx.target.disk = "nvme0n1";
 	INTP_EXPECT_STREQ(said(),
 			  "intp: blk: 100 % is a guess, 3500 MB/s for this "
-			  "kind of disk (--disk-bw-max-bps sets it)\n");
+			  "kind of disk (--disk-bw-max-bps sets it)\n"
+			  "intp: blk: of all disks, --disk does not pick "
+			  "one\n");
 	ctx.target.disk = "none";
 	INTP_EXPECT_STREQ(said(), "intp: blk: 100 % is a guess, 500 MB/s "
-				  "(--disk-bw-max-bps sets it)\n");
+				  "(--disk-bw-max-bps sets it)\n"
+				  "intp: blk: of all disks, --disk does not "
+				  "pick one\n");
+	ctx.target.disk = NULL;
 	ctx.target.disk_bw_max_bps_override = 1000;
 	INTP_EXPECT_STREQ(said(), "");
 	ctx.target.disk_bw_max_bps_override = 0;

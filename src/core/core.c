@@ -689,9 +689,46 @@ static bool is_by_tick(const struct intp_ctx *ctx,
 		  !disk_has(disk, "../mq"))));
 }
 
+/* When b counts all disks or interfaces although one is given, or only one
+ * disk although none is. */
+static void print_all_counted(FILE *f, const struct intp_ctx *ctx,
+			      const struct intp_core_backend *b)
+{
+	static const char stable[] = " (it does with --engine=stable)";
+	const char *scope = b->scope ? b->scope : "";
+	bool blk = strcmp(b->metric, "blk") == 0;
+	bool netp = strcmp(b->metric, "netp") == 0;
+	bool disk = ctx->target.disk && ctx->target.disk[0];
+	bool iface = ctx->target.iface && ctx->target.iface[0];
+	bool host = strcmp(scope, "system") == 0;
+	char first[64];
+
+	if (blk && disk && !is_blk_by_kernel(b))
+		fprintf(f,
+			"intp: blk: of all disks, --disk does not pick "
+			"one%s\n",
+			host ? stable : "");
+	if (blk && !disk && strcmp(b->id, "sysfs") == 0 &&
+	    detect_default_disk(first, sizeof(first)) == 0)
+		fprintf(f, "intp: blk: only of %s (--disk picks another one)\n",
+			first);
+	/* A process can have a network namespace of its own. Of that the other
+	 * engine counts all interfaces, too. */
+	if (netp && iface &&
+	    (strcmp(b->id, "cgroup") == 0 ||
+	     (strcmp(b->id, "ebpf_bytes") == 0 && strcmp(scope, "vm") != 0)))
+		fprintf(f,
+			"intp: netp: of all interfaces, --iface does not "
+			"pick one%s\n",
+			host && ctx->opts.target.kind == INTP_TARGET_SYSTEM
+				? stable
+				: "");
+}
+
 static void print_by_tick(FILE *f, const struct intp_ctx *ctx)
 {
-	bool any = false;
+	const char *disk = ctx->target.disk;
+	bool any = false, one_disk = false;
 
 	for (size_t m = 0; m < INTP_CORE_METRICS_COUNT; m++) {
 		const struct intp_core_backend *b = ctx->sel[m].active;
@@ -701,11 +738,14 @@ static void print_by_tick(FILE *f, const struct intp_ctx *ctx)
 		fprintf(f, "%s%s",
 			any ? ", " : "intp: ", intp_core_metric_short_names[m]);
 		any = true;
+		one_disk |= is_blk_by_kernel(b) && disk && disk[0];
 	}
 	if (any)
-		fprintf(f, ": by the clock tick of the kernel: short work in "
-			   "step with it can read 0 or far too much (eBPF "
-			   "measures it)\n");
+		fprintf(f,
+			": by the clock tick of the kernel: short work in step "
+			"with it can read 0 or far too much (eBPF measures "
+			"it%s)\n",
+			one_disk ? ", but blk only of all disks" : "");
 }
 
 /* When the kernel does not bring the CPU time of all tasks up to date in time
@@ -734,6 +774,7 @@ void intp_core_print_caveats(FILE *f, const struct intp_ctx *ctx)
 		if (!b)
 			continue;
 		print_guess(f, &ctx->target, metric, b->id);
+		print_all_counted(f, ctx, b);
 		/* The raw codes, which are for Intel, count the same. */
 		if (strcmp(metric, "llcmr") == 0 && family &&
 		    strcmp(family, "ll_read") != 0)
