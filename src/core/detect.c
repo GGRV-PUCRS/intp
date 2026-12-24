@@ -469,15 +469,22 @@ static int rhel9_build(const char *release)
 	return build;
 }
 
+bool detect_disk_time_old(void)
+{
+	struct utsname u;
+
+	/* Red Hat Enterprise Linux 8, with 4.18, counts like later ones. */
+	return detect_kernel_before(5, 0) && uname(&u) == 0 &&
+	       !strstr(u.release, ".el8");
+}
+
 bool detect_disk_time_late(void)
 {
 	struct utsname u;
 	int update = 0;
 
-	if (!detect_kernel_before(5, 18) || uname(&u) != 0)
-		return false;
-	/* Red Hat Enterprise Linux 8 counts like Linux 5.0 and later. */
-	if (detect_kernel_before(5, 0) && strncmp(u.release, "4.18.0-", 7) != 0)
+	if (!detect_kernel_before(5, 18) || detect_disk_time_old() ||
+	    uname(&u) != 0)
 		return false;
 	/* Red Hat has the count of Linux 6.10 since 9.5, and in 8.10 since an
 	 * update. */

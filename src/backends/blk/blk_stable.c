@@ -52,10 +52,12 @@ struct dev {
 	unsigned long long done; /* requests */
 	unsigned int took;	 /* all of these together, in milliseconds */
 	unsigned int waits;	 /* for so many that have not ended */
+	unsigned int own;	 /* of these, not of its partitions */
 	double left;		 /* what did not fit into the sample */
 	double quiet;		 /* ms since the kernel counted something */
 	bool on;		 /* it counts those that the disk waits for */
 	char path_to[32];	 /* the disk that it is a path to, or "" */
+	int parts;		 /* so many partitions of it come next */
 	enum why why;
 	double silent;	   /* seconds that it waits with no count */
 	unsigned int told; /* a bit for each reason */
@@ -639,82 +641,150 @@ static bool is_part_of(const char *name, const char *disk)
 
 	if (len == 0 || strncmp(name, disk, len) != 0)
 		return false;
-	name += len;
-	if (disk[len - 1] >= '0' && disk[len - 1] <= '9' && *name++ != 'p')
+
+	const char *end = name + len;
+
+	if (disk[len - 1] >= '0' && disk[len - 1] <= '9' && *end++ != 'p')
 		return false;
-	return *name && name[strspn(name, "0123456789")] == '\0';
+	if (*end == '\0' || end[strspn(end, "0123456789")] != '\0')
+		return false;
+	/* The names of arrays are free: md_data1 can be one of its own. */
+	return strncmp(name, "md_", 3) != 0 || disk_has(name, "partition");
 }
 
-/* The disk `only`, or every whole one when it is empty, with its paths. The
- * list is empty when there is none. Returns -1 when the disks cannot be
- * read. */
-static int read_disks(const char *only, struct devs *l)
+/* What the kernel shows of a disk or of a partition. */
+static struct dev *add_time(struct devs *l, const struct diskstats_entry *e)
+{
+	struct dev *d = devs_add(l, e->name, e->io_ticks);
+
+	if (!d)
+		return NULL;
+	d->done = e->reads_completed + e->writes_completed +
+		  e->discards_completed;
+	/* time_in_queue is in whole ticks before Linux 5.7, which is 0 for a
+	 * short request, and later it has the flushes as well, the time of
+	 * which is also in that of their requests. */
+	d->took = (unsigned int)(e->read_ms + e->write_ms + e->discard_ms);
+	d->waits = d->own = (unsigned int)e->in_flight;
+	return d;
+}
+
+/* What comes after the disk at position i of the list are its partitions.
+ * Returns 1 when it leaves out requests of theirs, as Linux does before 5.11
+ * and from 6.10 on. */
+static int take_parts(struct devs *l, int i)
+{
+	struct dev *d = &l->v[i];
+	unsigned int waits = 0;
+
+	d->parts = l->n - 1 - i;
+	for (int k = i + 1; k < l->n; k++)
+		waits += l->v[k].waits;
+	if (waits <= d->waits)
+		return 0;
+	d->waits = waits;
+	return 1;
+}
+
+/* The disk `only`, or every whole one when it is empty, with its paths, and
+ * after each its partitions. The list is empty when there is none. Returns -1
+ * when the disks cannot be read, else as take_parts(). */
+static int list_disks(const char *only, struct devs *l)
 {
 	struct diskstats_entry *e;
 	int n = procutil_read_all_diskstats(&e);
-	int rc = n < 0 ? -1 : 0;
+	int rc = 0;
 
-	for (int i = 0; i < n && rc == 0; i++) {
+	if (n < 0)
+		return -1;
+	for (int i = 0, next; i < n; i = next) {
 		const char *name = e[i].name;
 		char disk[32] = "";
+		int at = l->n;
 
+		next = i + 1;
 		(void)is_path(name, disk, sizeof(disk));
 		if (only[0] ? strcmp(name, only) != 0 && strcmp(disk, only) != 0
 			    : !is_whole(name))
 			continue;
 
-		struct dev *d = devs_add(l, name, e[i].io_ticks);
+		struct dev *d = add_time(l, &e[i]);
 
+		if (d)
+			snprintf(d->path_to, sizeof(d->path_to), "%s", disk);
+		/* The partitions of a disk come right after it. */
+		while (d && next < n && is_part_of(e[next].name, name))
+			d = add_time(l, &e[next++]);
 		if (!d) {
-			rc = -1;
-			continue;
+			devs_free(l);
+			free(e);
+			return -1;
 		}
-		d->done = e[i].reads_completed + e[i].writes_completed +
-			  e[i].discards_completed;
-		/* time_in_queue is in whole ticks before Linux 5.7, which is 0
-		 * for a short request, and later it has the flushes as well,
-		 * the time of which is also in that of their requests. */
-		d->took = (unsigned int)(e[i].read_ms + e[i].write_ms +
-					 e[i].discard_ms);
-		/* Linux before 5.11 leaves out those that go to a partition.
-		 * The partitions of a disk come right after it. */
-		for (int k = i + 1; k < n && is_part_of(e[k].name, name); k++)
-			d->waits += (unsigned int)e[k].in_flight;
-		if (d->waits < e[i].in_flight)
-			d->waits = (unsigned int)e[i].in_flight;
-		snprintf(d->path_to, sizeof(d->path_to), "%s", disk);
+		rc |= take_parts(l, at);
 	}
-	if (n >= 0)
-		free(e);
-	if (rc != 0)
-		devs_free(l);
+	free(e);
 	return rc;
 }
 
-/* Whether `done` has a request when it starts, as before Linux 6.3 for what has
- * no queue of its own: a volume, an array. A partition has that of its disk. */
-static bool counts_starts(const char *name)
+/* A list of disks. As long as a request of a partition has not ended, Linux
+ * from 6.10 on adds the time to its disk when somebody reads the counters of
+ * the partition, which come after those of the disk: that has it when intp
+ * reads both again. */
+static int read_disks(int (*list)(const char *, struct devs *),
+		      const char *disk, struct devs *l)
 {
-	return disk_has(name, "") && !disk_has(name, "mq") &&
-	       !disk_has(name, "../mq");
+	int rc = list(disk, l);
+
+	if (rc > 0 && !detect_disk_time_late()) {
+		devs_free(l);
+		rc = list(disk, l);
+	}
+	return rc < 0 ? -1 : 0;
 }
 
-/* The longest timer tick, and for how long a disk is taken to be busy with a
- * request of which the kernel shows nothing, in milliseconds. */
+/* Whether a disk has a queue of its own, which a volume or an array has not. A
+ * partition has that of its disk. */
+static bool has_queue(const char *name)
+{
+	return disk_has(name, "mq") || disk_has(name, "../mq");
+}
+
+/* Whether `done` has a request when it starts, as before Linux 6.3 for what has
+ * no queue. */
+static bool counts_starts(const char *name)
+{
+	return disk_has(name, "") && !has_queue(name);
+}
+
+/* Whether the kernel can have a request for a disk without showing it: one that
+ * waits in the I/O scheduler until others have left the disk, and one for which
+ * the disk first writes its cache. Linux 6.10 shows these, and so do the
+ * kernels of Red Hat that count like it. */
+static bool hides_requests(void)
+{
+	return detect_disk_time_late() ||
+	       (!detect_kernel_before(5, 18) && detect_kernel_before(6, 10));
+}
+
+/* The longest timer tick, what is lost when the times of the reads and of the
+ * writes are cut to whole ones, and for how long a disk is taken to be busy
+ * with a request of which the kernel shows nothing, in milliseconds. */
 #define TICK_MS	   10.0
+#define CUT_MS	   2.0
 #define PATIENT_MS 30000.0
 
 /* What a disk counted since p, or NULL when it was not there, in
  * milliseconds. Returns 0 when it did not count this time: *ms is then what was
- * left of the last sample. Returns -1 when its count is not all of this time,
- * of which there are `all` ms: it started over, or has more of it than a new
- * disk can have. */
+ * left of the last sample, if it has requests. Returns -1 when its count is not
+ * all of this time, of which there are `all` ms: it started over, or has more
+ * of it than a disk can have that is new or had no requests. */
 static int counted_ms(struct dev *c, const struct dev *p, double all,
 		      double *ms)
 {
 	static const struct dev none;
 	const struct dev *b = p ? p : &none;
 	unsigned long long done = c->done - b->done;
+	unsigned int took = c->took - b->took;
 	bool counted = c->count != b->count || done > 0, full = false;
 	double grew = (double)(c->count - b->count), most = all;
 
@@ -723,26 +793,28 @@ static int counted_ms(struct dev *c, const struct dev *p, double all,
 	if (c->count < b->count || c->done < b->done || (!p && grew > all))
 		return -1;
 
+	/* Nothing counts while a request takes its time, nor when one starts
+	 * within the tick of the last one. But a disk of which the kernel does
+	 * not count anything has requests as well. */
+	c->quiet = counted ? 0.0 : b->quiet + all;
+	c->on = counted ||
+		(b->on && c->quiet <= (b->waits ? PATIENT_MS : TICK_MS));
+	/* A time without requests: nothing is left from before, but of a tick
+	 * that is longer than the sample. */
+	if (!counted && !c->waits &&
+	    (all >= TICK_MS || detect_disk_time_late()))
+		return 0;
+
 	/* Linux 5.0 to 5.17 counts a tick when a request starts, however short
 	 * it is, and from 5.7 on the rest at its end, unless another one has
 	 * started meanwhile. */
 	if (detect_disk_time_late()) {
-		unsigned int took = c->took - b->took;
-		long long ended = (long long)done;
+		double ended = (double)done;
 
-		/* Nothing counts while a request takes its time, nor when one
-		 * starts within the tick of the last one. But a disk of which
-		 * the kernel does not count anything has requests as well. */
-		c->quiet = counted ? 0.0 : b->quiet + all;
-		c->on = counted || (b->on && c->quiet <= (b->waits ? PATIENT_MS
-								   : TICK_MS));
-		/* A time without requests: nothing is left from before. */
-		if (!counted && !c->waits)
-			return 0;
 		counted = c->on;
 		if (counts_starts(c->name)) {
-			ended += (long long)b->waits - c->waits;
-			ended = ended > 0 ? ended : 0;
+			ended += (double)b->waits - c->waits;
+			ended = ended > 0.0 ? ended : 0.0;
 		}
 		/* When fewer have ended than there were at the start, one of
 		 * them was there all the time. */
@@ -752,17 +824,29 @@ static int counted_ms(struct dev *c, const struct dev *p, double all,
 		 * time of which comes at their end. While none ends, it is busy
 		 * in each tick that counts, but a single one is of the next
 		 * sample: the request can be a short one. */
-		if (!full && (ended > 0 || grew <= TICK_MS))
+		if (!full && (ended > 0.0 || grew <= TICK_MS))
 			most = took < all ? took : all;
 
 		/* The time of one that is left is not there yet, but some
 		 * kernels count it when intp reads: what counted, without a
-		 * tick for each that started, is certain. */
-		long long began = ended + c->waits - (long long)b->waits;
-		double sure = grew - TICK_MS * (double)began;
+		 * tick for the start of each and one for its end, is
+		 * certain. */
+		double began = ended + c->waits - b->waits;
+		double sure = grew - TICK_MS * (began + ended);
 
 		if (c->waits > 0 && began >= c->waits && sure > most)
 			most = sure < all ? sure : all;
+	} else if (!detect_disk_time_old() && !hides_requests()) {
+		/* When several requests start at the same moment, the kernel
+		 * can take the time before them, back to the last one, for
+		 * busy. Here it reaches back to before the last reading, and
+		 * nobody knows how far. */
+		if (!b->waits && grew > all + TICK_MS + 1.0)
+			return -1;
+		/* When none is left, the disk was busy for no longer than they
+		 * took, which is not known of a volume: it has whole ticks. */
+		if (!c->waits && has_queue(c->name))
+			most = took + CUT_MS < all ? took + CUT_MS : all;
 	}
 	/* The kernel counts whole timer ticks, and a short sample can get more
 	 * than it lasts: the next one gets the rest. What is more than a tick
@@ -777,6 +861,70 @@ static int counted_ms(struct dev *c, const struct dev *p, double all,
 	if (full)
 		*ms = all;
 	return counted;
+}
+
+/* The same with the partitions of the disk at position i, of which itself
+ * counted_ms() said `got` and *ms. It is busy for at least as long as each of
+ * them, but from Linux 6.10 on the kernel can count less: not the time up to
+ * the start of a request while the partitions have others. */
+static int counted_in_parts(const struct devs *prev, struct devs *cur, int i,
+			    double all, int got, double *ms)
+{
+	const struct dev *d = &cur->v[i], *p;
+	unsigned long long done = 0;
+	unsigned int waited = 0, took = 0;
+	double most = 0.0, sum = 0.0;
+
+	if (d->parts == 0)
+		return got;
+	p = devs_find(prev, d->name, i);
+	for (int k = i + 1; k <= i + d->parts; k++) {
+		const struct dev *b = devs_find(prev, cur->v[k].name, k);
+
+		waited += b ? b->waits : 0;
+	}
+
+	bool hides = hides_requests(), known = p;
+
+	for (int k = i + 1; k <= i + d->parts; k++) {
+		struct dev *c = &cur->v[k];
+		const struct dev *b = devs_find(prev, c->name, k);
+		double one = 0.0;
+		int rc = counted_ms(c, b, all, &one);
+
+		/* At the end of a request that it did not show, the kernel
+		 * counts the time before the last reading as well. It can have
+		 * waited for those of another partition. */
+		if (hides && waited && b && !b->waits)
+			continue;
+		known &= rc >= 0 && b;
+		if (rc < 0)
+			continue;
+		done += b ? c->done - b->done : 0;
+		took += b ? c->took - b->took : 0;
+		sum += one;
+		if (one > most)
+			most = one;
+		if (got == 0)
+			got = rc;
+	}
+	/* Linux 4.17 to 4.20 can count for the disk the time without requests
+	 * that comes before one of a partition. It is busy for no longer than
+	 * they are, and with requests of its own. */
+	if (detect_disk_time_old() && !detect_kernel_before(4, 17) && known &&
+	    !d->own) {
+		double own = (double)(d->took - p->took) - took;
+
+		/* Each of these can have taken up to a tick more. */
+		if (detect_kernel_before(4, 19))
+			own += TICK_MS * ((double)(d->done - p->done) - done);
+		sum += own > 0.0 ? own : 0.0;
+		if (*ms > sum)
+			*ms = sum;
+	}
+	if (*ms < most)
+		*ms = most;
+	return got;
 }
 
 /* The same for a disk that is not counted itself, but on its paths. */
@@ -874,7 +1022,7 @@ static void tell(struct devs *cur, enum why why)
 /* The first reading of the disks. */
 static void disks_start(struct devs *l)
 {
-	for (int i = 0; i < l->n; i++)
+	for (int i = 0; i < l->n; i += 1 + l->v[i].parts)
 		l->v[i].why = find_why(l, &l->v[i], NULL);
 }
 
@@ -883,19 +1031,21 @@ static int disks_sample(struct devs *prev, struct devs *cur,
 			double interval_sec, struct intp_core_sample *out)
 {
 	double all = interval_sec * 1000.0, sum = 0.0;
-	int counted = 0, stayed = 0, rc = 0;
+	int counted = 0, gone = 0, rc = 0;
 
-	for (int i = 0; i < cur->n; i++) {
+	for (int i = 0; i < prev->n; i += 1 + prev->v[i].parts)
+		gone += !devs_find(cur, prev->v[i].name, i);
+	for (int i = 0; i < cur->n; i += 1 + cur->v[i].parts) {
 		struct dev *c = &cur->v[i];
 		const struct dev *p = devs_find(prev, c->name, i);
 		double ms = 0.0;
 
-		stayed += p != NULL;
 		if (c->path_to[0] && devs_find(cur, c->path_to, 0))
 			continue;
 
 		int got = counted_ms(c, p, all, &ms);
 
+		got = counted_in_parts(prev, cur, i, all, got, &ms);
 		if (got == 0 && ms == 0.0 && strncmp(c->name, "nvme", 4) == 0)
 			got = counted_on_paths(prev, cur, c, all, &ms);
 		if (got == 0)
@@ -914,7 +1064,7 @@ static int disks_sample(struct devs *prev, struct devs *cur,
 		counted += got != 0 || c->why == IDLE;
 		sum += ms;
 	}
-	if (stayed < prev->n || counted == 0)
+	if (gone > 0 || counted == 0)
 		rc = INTP_CORE_REBASED;
 	for (enum why why = WAITS; why < REASONS; why++)
 		tell(cur, why);
@@ -951,7 +1101,7 @@ static int diskstats_init(void)
 	else
 		ds.target[0] = '\0'; /* aggregate */
 	devs_free(&ds.prev);
-	if (read_disks(ds.target, &ds.prev) != 0)
+	if (read_disks(list_disks, ds.target, &ds.prev) != 0)
 		return -1;
 	disks_start(&ds.prev);
 	ds.valid = 1;
@@ -965,7 +1115,7 @@ static int diskstats_read(struct intp_core_sample *out, double interval_sec)
 
 	struct devs cur = {0};
 
-	if (read_disks(ds.target, &cur) != 0)
+	if (read_disks(list_disks, ds.target, &cur) != 0)
 		return -1;
 
 	out->backend_id = "diskstats";
@@ -1006,46 +1156,79 @@ static int sysfs_probe(void)
 		       : -1;
 }
 
-/* The list is empty when the disk is gone. */
-static int read_sysfs_disk(const char *disk, struct devs *l)
+/* Add a disk or a partition by its file. Returns 1 when it is gone. */
+static int add_stat(struct devs *l, const char *name)
 {
+	struct diskstats_entry e = {0};
 	char path[128];
 
-	if (detect_disk_path(path, sizeof(path), disk, "stat") < 0)
+	if (detect_disk_path(path, sizeof(path), name, "stat") < 0)
 		return -1;
 	errno = 0;
 
 	FILE *f = procutil_open(path);
 
 	if (!f)
-		return procutil_gone() ? 0 : -1;
+		return procutil_gone() ? 1 : -1;
 
 	/* Four each of the reads and of the writes, how many wait, io_ticks,
 	 * time_in_queue, and four of the discards. */
-	unsigned long long v[15] = {0};
+	unsigned long v[15] = {0};
 	int n = 0;
 
-	while (n < 15 && fscanf(f, "%llu", &v[n]) == 1)
+	while (n < 15 && fscanf(f, "%lu", &v[n]) == 1)
 		n++;
 	fclose(f);
 	if (n < 11)
-		return 0;
+		return 1;
+	snprintf(e.name, sizeof(e.name), "%s", name);
+	e.reads_completed = v[0];
+	e.read_ms = v[3];
+	e.writes_completed = v[4];
+	e.write_ms = v[7];
+	e.in_flight = v[8];
+	e.io_ticks = v[9];
+	e.discards_completed = v[11];
+	e.discard_ms = v[14];
+	return add_time(l, &e) ? 0 : -1;
+}
 
-	struct dev *d = devs_add(l, disk, v[9]);
+/* A disk with its partitions. The list is empty when it is gone. Returns as
+ * list_disks(). */
+static int list_sysfs_disk(const char *disk, struct devs *l)
+{
+	int rc = add_stat(l, disk);
+	char path[128], name[64];
 
-	if (!d)
+	if (rc != 0)
+		return rc < 0 ? -1 : 0;
+
+	DIR *d = detect_disk_path(path, sizeof(path), disk, "") == 0
+			 ? procutil_opendir(path)
+			 : NULL;
+	struct dirent *e;
+
+	/* A slash in a name is a '!' in /sys. */
+	snprintf(name, sizeof(name), "%s", disk);
+	for (char *p = name; (p = strchr(p, '/')) != NULL;)
+		*p = '!';
+	while (d && rc >= 0 && (e = readdir(d)) != NULL)
+		if (is_part_of(e->d_name, name))
+			rc = add_stat(l, e->d_name);
+	if (d)
+		closedir(d);
+	if (!d || rc < 0) {
+		devs_free(l);
 		return -1;
-	d->done = v[0] + v[4] + v[11];
-	d->took = (unsigned int)(v[3] + v[7] + v[14]);
-	d->waits = (unsigned int)v[8];
-	return 0;
+	}
+	return take_parts(l, 0);
 }
 
 static int sysfs_init(void)
 {
 	devs_free(&sb.prev);
 	if (sysfs_disk(sb.disk, sizeof(sb.disk)) != 0 ||
-	    read_sysfs_disk(sb.disk, &sb.prev) != 0)
+	    read_disks(list_sysfs_disk, sb.disk, &sb.prev) != 0)
 		return -1;
 	disks_start(&sb.prev);
 	sb.valid = 1;
@@ -1059,7 +1242,7 @@ static int sysfs_read(struct intp_core_sample *out, double interval_sec)
 
 	struct devs cur = {0};
 
-	if (read_sysfs_disk(sb.disk, &cur) != 0)
+	if (read_disks(list_sysfs_disk, sb.disk, &cur) != 0)
 		return -1;
 
 	out->backend_id = "sysfs";

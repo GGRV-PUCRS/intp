@@ -70,29 +70,48 @@ static const char *said(void)
 	return text;
 }
 
+#define BY_TICK                                                            \
+	"by the clock tick of the kernel: short work in step with it can " \
+	"read 0 or far too much (eBPF measures it)\n"
+#define SEVERAL "when several requests start at the same moment after a pause\n"
+#define SEVERAL_PARTITIONS                                                  \
+	"intp: blk: too low while several partitions of a disk are in use " \
+	"at a time, and too high or too low " SEVERAL
+#define OF_A_PARTITION "intp: blk: too high " SEVERAL
+#define LONG_AND_SHORT                                                     \
+	"intp: blk: can be too high for short requests that come several " \
+	"at a time, too low for long ones, and too high when these end\n"
+#define NO_UPDATES                                                        \
+	"intp: blk: can be far too high or far too low on Linux 5.18 to " \
+	"6.9 without the stable updates of mid-2024\n"
+
 /* What the kernel does not measure, or not in time. */
 static void test_kernel(void)
 {
-	static const char blk[] = "intp: blk: can be too high for short "
-				  "requests that come several at a time, and "
-				  "too low for long ones (eBPF measures it)\n";
-	static const char tick[] =
-		"intp: blk: by the clock tick of the kernel: short work in "
-		"step with it can read 0 or far too much (eBPF measures it)\n";
+	static const char blk[] = LONG_AND_SHORT;
+	static const char volume[] = "intp: blk: " BY_TICK LONG_AND_SHORT;
+	static const char tick[] = "intp: blk: " BY_TICK SEVERAL_PARTITIONS;
 	static const char late[] =
 		"intp: cpu: brought up to date only about once a second on the "
 		"CPUs with nohz_full\n";
 
+	INTP_EXPECT(mkdtemp(root) != NULL);
+	procutil_set_root(root);
 	use("nets", "procfs_softirq", "system");
 	use("blk", "diskstats", "system");
-	INTP_EXPECT_STREQ(said(), "intp: nets, blk: by the clock tick of the "
-				  "kernel: short work in step with it can read "
-				  "0 or far too much (eBPF measures it)\n");
+	INTP_EXPECT_STREQ(said(),
+			  "intp: nets, blk: " BY_TICK SEVERAL_PARTITIONS);
 	use("nets", "ebpf_softirq", "system");
 	use("blk", "sysfs", "system");
 	INTP_EXPECT_STREQ(said(), tick);
-	kernel = "5.18.0";
+	kernel = "6.10.0";
 	INTP_EXPECT_STREQ(said(), tick);
+	kernel = "6.9.12-amd64";
+	INTP_EXPECT_STREQ(said(),
+			  "intp: blk: " BY_TICK NO_UPDATES SEVERAL_PARTITIONS);
+	kernel = "5.18.0";
+	INTP_EXPECT_STREQ(said(),
+			  "intp: blk: " BY_TICK NO_UPDATES SEVERAL_PARTITIONS);
 	kernel = "5.14.0-503.11.1.el9_5.x86_64"; /* it counts like later ones */
 	INTP_EXPECT_STREQ(said(), tick);
 	kernel = "5.14.0-427.13.1.el9_4.x86_64";
@@ -101,22 +120,46 @@ static void test_kernel(void)
 	INTP_EXPECT_STREQ(said(), blk);
 	use("blk", "diskstats", "system");
 	INTP_EXPECT_STREQ(said(), blk);
-
-	/* Of a volume or an array the time of the requests goes by it, too. */
+	kernel = "4.19.0-27-amd64";
+	INTP_EXPECT_STREQ(said(), "intp: blk: " BY_TICK
+				  "intp: blk: can be far too high or far too "
+				  "low on Linux before 5.0\n");
+	kernel = "6.12.0";
+	put("/sys/devices/sda/mq/0/cpu_list", "0\n");
+	put("/sys/devices/sda/sda1/partition", "1\n");
+	put("/sys/class/block/dm-0/dm/name", "vg-root\n");
+	INTP_EXPECT(symlink("../../devices/sda",
+			    in_root("/sys/class/block/sda")) == 0);
+	INTP_EXPECT(symlink("../../devices/sda/sda1",
+			    in_root("/sys/class/block/sda1")) == 0);
+	ctx.target.disk = "sda1";
+	INTP_EXPECT_STREQ(said(), "intp: blk: " BY_TICK OF_A_PARTITION);
+	kernel = "6.8.0-163-generic";
+	INTP_EXPECT_STREQ(said(),
+			  "intp: blk: " BY_TICK NO_UPDATES OF_A_PARTITION);
+	kernel = "6.12.0";
 	ctx.target.disk = "sda";
-	INTP_EXPECT_STREQ(said(), blk);
+	INTP_EXPECT_STREQ(said(), tick);
 	ctx.target.disk = "dm-0";
 	INTP_EXPECT_STREQ(said(), tick);
-	ctx.target.disk = "md127";
-	INTP_EXPECT_STREQ(said(), tick);
+	ctx.target.disk = "sda";
+	kernel = "5.17.0";
+
+	/* The time of the requests goes by it, too, for what has no queue of
+	 * its own, such as a volume. A partition has that of its disk. */
+	INTP_EXPECT_STREQ(said(), blk);
+	ctx.target.disk = "sda1";
+	INTP_EXPECT_STREQ(said(), blk);
+	ctx.target.disk = "dm-0";
+	INTP_EXPECT_STREQ(said(), volume);
+	ctx.target.disk = "";
+	INTP_EXPECT_STREQ(said(), blk);
 	ctx.target.disk = NULL;
 	use("blk", "ebpf_svctm", "system");
 	INTP_EXPECT_STREQ(said(), "");
 	use("blk", NULL, NULL);
 	use("nets", "procfs_softirq", "system");
-	INTP_EXPECT_STREQ(said(), "intp: nets: by the clock tick of the "
-				  "kernel: short work in step with it can read "
-				  "0 or far too much (eBPF measures it)\n");
+	INTP_EXPECT_STREQ(said(), "intp: nets: " BY_TICK);
 	use("nets", NULL, NULL);
 
 	use("cpu", "ebpf_sched", "system");
@@ -129,8 +172,6 @@ static void test_kernel(void)
 	kernel = "5.16.0";
 	INTP_EXPECT_STREQ(said(), "");
 
-	INTP_EXPECT(mkdtemp(root) != NULL);
-	procutil_set_root(root);
 	put("/sys/devices/system/cpu/nohz_full", "1-3\n");
 	INTP_EXPECT_STREQ(said(), late);
 	use("cpu", "cgroup", "cgroup");
@@ -146,9 +187,7 @@ static void test_kernel(void)
 
 	/* An idle CPU has a tick as well, by which its time goes. A value that
 	 * the kernel does not know changes nothing. */
-	static const char idle[] =
-		"intp: cpu: by the clock tick of the kernel: short work in "
-		"step with it can read 0 or far too much (eBPF measures it)\n";
+	static const char idle[] = "intp: cpu: " BY_TICK;
 	static const struct {
 		const char *kernel;
 		const char *line;

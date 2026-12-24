@@ -635,28 +635,58 @@ static bool is_blk_by_kernel(const struct intp_core_backend *b)
 	       (strcmp(b->id, "diskstats") == 0 || strcmp(b->id, "sysfs") == 0);
 }
 
-/* Where the kernel shows the busy time late, blk has a limit: how long the
- * requests of the disk took (blk_stable.c). Of a volume or an array the kernel
- * counts that by its clock tick, too. */
-static bool is_blk_limited(const struct intp_ctx *ctx,
-			   const struct intp_core_backend *b)
+static bool disk_has(const char *disk, const char *file)
 {
-	const char *disk = ctx->target.disk;
+	char path[128];
 
-	return is_blk_by_kernel(b) && detect_disk_time_late() &&
-	       (!disk ||
-		(strncmp(disk, "dm-", 3) != 0 && strncmp(disk, "md", 2) != 0));
+	return detect_disk_path(path, sizeof(path), disk, file) == 0 &&
+	       procutil_access(path, F_OK) == 0;
+}
+
+/* Where the busy time that the kernel has of a disk is wrong. */
+static void print_disk_time(FILE *f, const char *disk)
+{
+	if (detect_disk_time_old()) {
+		fprintf(f, "intp: blk: can be far too high or far too low on "
+			   "Linux before 5.0\n");
+		return;
+	}
+	if (detect_disk_time_late()) {
+		fprintf(f, "intp: blk: can be too high for short requests that "
+			   "come several at a time, too low for long ones, and "
+			   "too high when these end\n");
+		return;
+	}
+	if (!detect_kernel_before(5, 18) && detect_kernel_before(6, 10))
+		fprintf(f, "intp: blk: can be far too high or far too low on "
+			   "Linux 5.18 to 6.9 without the stable updates of "
+			   "mid-2024\n");
+	if (disk && disk[0] && disk_has(disk, "partition"))
+		fprintf(f, "intp: blk: too high when several requests start at "
+			   "the same moment after a pause\n");
+	else
+		fprintf(f, "intp: blk: too low while several partitions of a "
+			   "disk are in use at a time, and too high or too low "
+			   "when several requests start at the same moment "
+			   "after a pause\n");
 }
 
 /* What the kernel knows only by its clock tick: the time in softirqs, how
- * long a disk was busy, and with nohz=off how long a CPU was idle. */
+ * long a disk was busy, and with nohz=off how long a CPU was idle. Where blk
+ * goes by the time of the requests, the kernel counts only that of what has no
+ * queue of its own so, such as a volume or an array. */
 static bool is_by_tick(const struct intp_ctx *ctx,
 		       const struct intp_core_backend *b)
 {
+	const char *disk = ctx->target.disk;
+
 	if (strcmp(b->id, "procfs_system") == 0)
 		return detect_nohz_off();
 	return strcmp(b->id, "procfs_softirq") == 0 ||
-	       (is_blk_by_kernel(b) && !is_blk_limited(ctx, b));
+	       (is_blk_by_kernel(b) &&
+		(!detect_disk_time_late() ||
+		 (disk && disk[0] && !disk_has(disk, "mq") &&
+		  !disk_has(disk, "../mq"))));
 }
 
 static void print_by_tick(FILE *f, const struct intp_ctx *ctx)
@@ -733,11 +763,8 @@ void intp_core_print_caveats(FILE *f, const struct intp_ctx *ctx)
 			fprintf(f, "intp: blk: without what the kernel writes "
 				   "back later, since the cgroup has no io "
 				   "controller\n");
-		if (is_blk_limited(ctx, b))
-			fprintf(f,
-				"intp: blk: can be too high for short "
-				"requests that come several at a time, and "
-				"too low for long ones (eBPF measures it)\n");
+		if (is_blk_by_kernel(b))
+			print_disk_time(f, ctx->target.disk);
 		if (strcmp(b->id, "proxy_from_miss_ratio") == 0)
 			fprintf(f, "intp: llcocc: repeats llcmr, it is not the "
 				   "occupancy of the cache\n");
