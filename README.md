@@ -171,9 +171,9 @@ sudo apt install intp
   carries releases that passed the RDT gate, from 0.10.0 on; before
   that it held only a placeholder.
   [`ppa:norohim/intp-staging`](https://launchpad.net/~norohim/+archive/ubuntu/intp-staging)
-  holds betas, release candidates and untested builds. A host that
-  installed 0.10.0-beta1 or 0.10.0-beta2 from staging upgrades to
-  0.10.0 normally.
+  holds betas and release candidates. The last final release there is
+  0.10.2: a host that has only this PPA gets the later ones after it adds
+  `ppa:norohim/intp`.
 - The PPA follows the releases, except for 0.11.0, which was left out.
   The same versions are meant for Debian, from which Ubuntu takes its
   packages.

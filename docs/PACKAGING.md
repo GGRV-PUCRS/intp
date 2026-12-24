@@ -164,8 +164,8 @@ never by automation. Two PPAs are in play:
 
 | PPA | Purpose |
 | --- | --- |
-| `ppa:norohim/intp` | What users install. Receives only binaries copied from staging after they passed there. |
-| `ppa:norohim/intp-staging` | Betas, release candidates and every first build of a release. Version numbers are checked per PPA, so candidates never burn a version in the main PPA. |
+| `ppa:norohim/intp` | What users install. Receives the final releases, built there. |
+| `ppa:norohim/intp-staging` | Betas and release candidates. Version numbers are checked per PPA, so candidates never burn a version in the main PPA. |
 
 Both build amd64 and arm64. One orig tarball serves three series; each
 series gets its own source upload, versioned with a `~ppaN~ubuntuYY.MM.1`
@@ -188,12 +188,13 @@ dpkg-buildpackage -us -uc
 lintian --profile debian -EvIL +pedantic ../intp_*_amd64.changes
 
 # source packages for jammy, noble and resolute from one orig tarball
-# (after the remote gate passes and the tag is stamped on main)
+# (after the remote gate and the rehearsal below pass and the tag is
+# stamped on main)
 packaging/make-source-package.sh --signed
-dput ppa:norohim/intp-staging ../intp_0.10.0-1~ppa1~ubuntu*_source.changes
+dput ppa:norohim/intp ../intp_0.12.0-1~ppa1~ubuntu*_source.changes
 ```
 
-**Rehearsal before staging.** `packaging/check-series-build.sh SERIES`
+**Rehearsal before the upload.** `packaging/check-series-build.sh SERIES`
 reproduces a PPA build without Launchpad: it cuts that series' source
 package from committed `HEAD` with `make-source-package.sh`, rebuilds it
 from the `.dsc` with first-alternative Build-Depends resolution, installs
@@ -207,14 +208,25 @@ podman run --rm -v "$PWD":/src:ro ubuntu:24.04 \
 ```
 
 The `ppa-rehearsal` workflow, started by hand, runs the same script for
-all six series x architecture pairs. A green rehearsal does not replace
-staging (the archive snapshot and builder differ), but it catches
-series-specific dependency failures without burning a version.
+all six series x architecture pairs. A build can still fail on Launchpad
+after a green rehearsal (the archive snapshot and builder differ), but the
+rehearsal catches series-specific dependency failures without burning a
+version.
 
-Once all six builds (3 series x 2 architectures) succeed in staging and
-pass the smoke test, copy the binaries to `ppa:norohim/intp` with
-Launchpad's *Copy packages* (same series, no rebuild), so users get
-exactly what was tested. Never copy a binary across series.
+**A final release goes straight to `ppa:norohim/intp`**, after the RDT gate
+(`tests/regression/run-remote-gate.sh`) and the rehearsal. 0.10.0 to 0.10.2
+were built in staging first and their binaries copied to the main PPA.
+
+- Before the upload, test the upgrade. Install the last version from the PPA
+  in a container of each series, and then the packages of the rehearsal (from
+  `INTP_CHECK_OUTDIR`, or the artifacts of the workflow). Once the new version
+  is published, the PPA no longer offers the old one.
+- A build that fails in the main PPA publishes nothing, so the users of that
+  series and architecture keep the version that they have. Correct the
+  packaging and upload it as the next `~ppaN`, which
+  `make-source-package.sh --signed --ppa-rev N` makes.
+- When all six builds (3 series x 2 architectures) are published, install
+  intp from the PPA in a clean container of each series.
 
 **Burned versions.** Launchpad never accepts a version, or an orig
 tarball name with different content, twice. `0.1.0~placeholder-1` (two
@@ -243,12 +255,15 @@ the main PPA on noble).
 `libintp0` of exactly that version. Where one of them is installed,
 `apt upgrade` keeps `intp` at 0.10.2, and `apt install intp` removes it and
 upgrades. A package that the new source does not build stays in the index of
-a PPA, so delete 0.10.2 there once the new version is published. If the
-SONAME ever reaches 1, the real library takes the name `libintp1` back with a
-higher version.
+a PPA, so 0.10.2 was deleted from the main PPA once 0.12.0 was published. If
+the SONAME ever reaches 1, the real library takes the name `libintp1` back
+with a higher version.
 
-Test both paths in staging, from the placeholder and from 0.10.2 with all of
-its packages.
+Test the upgrade from these two as well: from 0.10.2 with all of its packages,
+and from the placeholder. Keep the `.deb` files of both: staging has 0.10.2
+only until the next beta goes there, no PPA has the placeholder in its index
+any more, and Launchpad deletes the files some weeks after a version leaves a
+PPA.
 
 **Tagging.** Every `chore(release)` commit on `main` gets an annotated
 `v<version>` tag at release time; pre-releases use `-rc1`-style

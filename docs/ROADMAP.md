@@ -11,7 +11,7 @@
 This document traces the path from where this repository started — a
 public name reservation — to the long-term goal of `intp` being
 available as `sudo apt install intp` on mainstream Linux
-distributions. Today it carries the working profiler, and 0.10.2
+distributions. Today it carries the working profiler, which
 installs from the PPA (Stage 4).
 
 It is written in stages. Each stage has a **gate** (what must be true
@@ -152,10 +152,11 @@ it. This is one reason variant selection in Stage 1 matters.
 > **Status: complete.** `ppa:norohim/intp` follows the releases for
 > jammy, noble and resolute on amd64 and arm64. The packaging targets
 > Debian (Stage 5) since 0.11.0, the only release left out of the PPA, and
-> the source packages for the PPA are made from it. 0.10.0 and 0.10.1 were
+> the source packages for the PPA are made from it. 0.10.0 to 0.10.2 were
 > built in
 > `ppa:norohim/intp-staging` first and copied to the main PPA once the
-> six builds of each had passed there; 0.10.0-beta1 and 0.10.0-beta2
+> six builds of each had passed there; 0.12.0 was built in the main PPA
+> itself. 0.10.0-beta1 and 0.10.0-beta2
 > stayed in staging, without the RDT-testbed gate. Before that the main
 > PPA carried placeholders (0.1.0~placeholder2, 0.2.0~placeholder,
 > noble only, no metrics). Installed from the main PPA in clean 22.04,
