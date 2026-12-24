@@ -1711,6 +1711,13 @@ const char *intp_portable_note(size_t i)
 	if (b && portable_all[i] == &membw_est_m && mb.generic)
 		return "from the generic cache events, not comparable with "
 		       "other hosts";
+	/* A thread that goes to sleep can stay in the queue of its CPU for a
+	 * while since then. When it is moved to another CPU meanwhile, the
+	 * kernel counts from there on until it runs again. */
+	if (b == &schedlat_pid && !detect_kernel_before(6, 12))
+		return "can be far too high for threads that sleep, since "
+		       "Linux 6.12 and later count some of that as waiting "
+		       "(eBPF measures it, for a cgroup)";
 	return b ? b->note : NULL;
 }
 

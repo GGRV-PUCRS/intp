@@ -4,6 +4,8 @@
  * guess, and of those that are not what the metric or the target asks for.
  */
 
+#include <sys/utsname.h>
+
 #include <net/if.h>
 #include <stdbool.h>
 #include <stdio.h>
@@ -13,10 +15,19 @@
 #include "../../src/core/core.h"
 #include "../../src/core/detect.h"
 #include "../../src/plugins/portable-metrics/portable.h"
+#include "fake_files.h"
 #include "intp_test.h"
 
-static struct intp_ctx ctx;
 static struct intp_core_backend active[INTP_CORE_METRICS_COUNT];
+
+static const char *kernel = "6.12.0";
+
+int uname(struct utsname *u)
+{
+	memset(u, 0, sizeof(*u));
+	snprintf(u->release, sizeof(u->release), "%s", kernel);
+	return 0;
+}
 
 /* The selection of a metric, with a backend of that id and scope or none. */
 static void use(const char *metric, const char *id, const char *scope)
@@ -59,14 +70,172 @@ static const char *said(void)
 	return text;
 }
 
+/* What the kernel does not measure, or not in time. */
+static void test_kernel(void)
+{
+	static const char blk[] = "intp: blk: can be too high for short "
+				  "requests that come several at a time, and "
+				  "too low for long ones (eBPF measures it)\n";
+	static const char tick[] =
+		"intp: blk: by the clock tick of the kernel: short work in "
+		"step with it can read 0 or far too much (eBPF measures it)\n";
+	static const char late[] =
+		"intp: cpu: brought up to date only about once a second on the "
+		"CPUs with nohz_full\n";
+
+	use("nets", "procfs_softirq", "system");
+	use("blk", "diskstats", "system");
+	INTP_EXPECT_STREQ(said(), "intp: nets, blk: by the clock tick of the "
+				  "kernel: short work in step with it can read "
+				  "0 or far too much (eBPF measures it)\n");
+	use("nets", "ebpf_softirq", "system");
+	use("blk", "sysfs", "system");
+	INTP_EXPECT_STREQ(said(), tick);
+	kernel = "5.18.0";
+	INTP_EXPECT_STREQ(said(), tick);
+	kernel = "5.14.0-503.11.1.el9_5.x86_64"; /* it counts like later ones */
+	INTP_EXPECT_STREQ(said(), tick);
+	kernel = "5.14.0-427.13.1.el9_4.x86_64";
+	INTP_EXPECT_STREQ(said(), blk);
+	kernel = "5.17.0";
+	INTP_EXPECT_STREQ(said(), blk);
+	use("blk", "diskstats", "system");
+	INTP_EXPECT_STREQ(said(), blk);
+
+	/* Of a volume or an array the time of the requests goes by it, too. */
+	ctx.target.disk = "sda";
+	INTP_EXPECT_STREQ(said(), blk);
+	ctx.target.disk = "dm-0";
+	INTP_EXPECT_STREQ(said(), tick);
+	ctx.target.disk = "md127";
+	INTP_EXPECT_STREQ(said(), tick);
+	ctx.target.disk = NULL;
+	use("blk", "ebpf_svctm", "system");
+	INTP_EXPECT_STREQ(said(), "");
+	use("blk", NULL, NULL);
+	use("nets", "procfs_softirq", "system");
+	INTP_EXPECT_STREQ(said(), "intp: nets: by the clock tick of the "
+				  "kernel: short work in step with it can read "
+				  "0 or far too much (eBPF measures it)\n");
+	use("nets", NULL, NULL);
+
+	use("cpu", "ebpf_sched", "system");
+	kernel = "5.15.0-173-generic";
+	INTP_EXPECT_STREQ(said(), "intp: cpu: without real-time tasks, which "
+				  "Linux reports from 5.16 on\n");
+	use("cpu", "procfs_pid", "pid");
+	INTP_EXPECT_STREQ(said(), "");
+	use("cpu", "ebpf_sched", "system");
+	kernel = "5.16.0";
+	INTP_EXPECT_STREQ(said(), "");
+
+	INTP_EXPECT(mkdtemp(root) != NULL);
+	procutil_set_root(root);
+	put("/sys/devices/system/cpu/nohz_full", "1-3\n");
+	INTP_EXPECT_STREQ(said(), late);
+	use("cpu", "cgroup", "cgroup");
+	INTP_EXPECT_STREQ(said(), late);
+	use("cpu", "procfs_system", "system");
+	INTP_EXPECT_STREQ(said(), "");
+	use("cpu", "procfs_pid", "pid");
+	INTP_EXPECT_STREQ(said(), late);
+	put("/sys/devices/system/cpu/nohz_full", "\n");
+	INTP_EXPECT_STREQ(said(), "");
+	put("/sys/devices/system/cpu/nohz_full", "  (null)\n");
+	INTP_EXPECT_STREQ(said(), "");
+
+	/* An idle CPU has a tick as well, by which its time goes. A value that
+	 * the kernel does not know changes nothing. */
+	static const char idle[] =
+		"intp: cpu: by the clock tick of the kernel: short work in "
+		"step with it can read 0 or far too much (eBPF measures it)\n";
+	static const struct {
+		const char *kernel;
+		const char *line;
+		bool off;
+	} v[] = {
+		{"5.15.0", "quiet nohz=off", true},
+		{"5.15.0", "nohz=0 quiet\n", true},
+		{"5.15.0", "nohz=off nohz=2", true},
+		{"5.15.0", "nohz=on nohz=n\n", true},
+		{"5.15.0", "nohz=OFF", true},
+		{"5.15.0", "nohz=N x", true},
+		{"5.15.0", "nohz=\"off\"", true},
+		{"5.15.0", "\"nohz=off\"", true},
+		{"5.15.0", "nohz=off nohz=x nohz=", true},
+		{"5.15.0", "nohz=0 -- nohz=on", true},
+		{"5.15.0", "--x nohz=off", true},
+		{"5.15.0", "x \t nohz=off\ty", true},
+		{"5.15.0", "x\tnohz=off", true},
+		{"5.15.0", "x\xc2\xa0nohz=off", true}, /* no-break space */
+		{"5.15.0", "\"nohz=off x\" y", true},
+		{"5.15.0", "nohz=off x=\"y nohz=on z\"", true},
+		{"5.18.0", "nohz=off nohz=true", true},
+		{"5.19.0", "nohz=False", true},
+		{"5.14.0-362.8.1.el9_3.x86_64", "nohz=false", true},
+		{"6.15.0", "nohz=off nohz=Enabled", true},
+		{"6.16.0", "nohz=disabled", true},
+		{"6.16.0", "nohz=Disabled", true},
+		{"5.15.0", "nohz=off nohz=on\n", false},
+		{"5.15.0", "nohz=1", false},
+		{"5.15.0", "nohz=", false},
+		{"5.15.0", "nohz=o", false},
+		{"5.15.0", "nohz xnohz=off nohz_full=off", false},
+		{"5.15.0", "", false},
+		{"5.15.0", " \t\n", false},
+		{"5.15.0", "nohz=off nohz=Yes", false},
+		{"5.15.0", "nohz=0 nohz=\"on\"", false},
+		{"5.15.0", "quiet -- nohz=off", false},
+		{"5.15.0", "\"--\" nohz=off", false},
+		{"5.15.0", "\"", false},
+		{"5.15.0", "x=\"y nohz=off z\"", false},
+		{"5.15.0", "\"x nohz=off", false},
+		{"5.18.0", "nohz=false", false},
+		{"5.14.0-284.11.1.el9_2.x86_64", "nohz=false", false},
+		{"5.14.0-362.8.1.el9_3.x86_64", "nohz=n nohz=t", false},
+		{"5.19.0", "nohz=off nohz=True", false},
+		{"6.15.0", "nohz=disabled", false},
+		{"6.16.0", "nohz=off nohz=enabled", false},
+		{"6.16.0", "nohz=off nohz=Enabled", false},
+	};
+
+	put("/proc/cmdline", "nohz=off\n");
+	use("cpu", "procfs_pid", "pid");
+	INTP_EXPECT_STREQ(said(), "");
+	use("cpu", "procfs_system", "system");
+	for (size_t i = 0; i < sizeof(v) / sizeof(v[0]); i++) {
+		kernel = v[i].kernel;
+		put("/proc/cmdline", "%s", v[i].line);
+		INTP_EXPECT_STREQ(said(), v[i].off ? idle : "");
+	}
+
+	/* All processes are in the root cgroup. */
+	put("/sys/fs/cgroup/cgroup.controllers", "cpu io\n");
+	put("/sys/fs/cgroup/x/cgroup.type", "domain\n");
+	ctx.opts.target.kind = INTP_TARGET_CGROUP;
+	ctx.target.cgroup_path = "/sys/fs/cgroup";
+	INTP_EXPECT_STREQ(said(), "");
+	ctx.target.cgroup_path = "/sys/fs/cgroup/x";
+	INTP_EXPECT_STREQ(said(), "intp: cpu: of the whole host, not only of "
+				  "the target\n");
+	ctx.target.cgroup_path = NULL;
+	ctx.opts.target.kind = INTP_TARGET_SYSTEM;
+	use("cpu", NULL, NULL);
+	procutil_set_root("");
+	remove_tree(root);
+	kernel = "6.12.0";
+}
+
 int main(void)
 {
 	INTP_TEST_BEGIN("core/caveats");
 
 	INTP_EXPECT_STREQ(said(), "");
+	test_kernel();
+	INTP_EXPECT_STREQ(said(), "");
 
 	/* Of the whole host, although there is a target. */
-	use("nets", "procfs_softirq", "system");
+	use("nets", "of the host", "system");
 	use("cpu", "cgroup", "cgroup");
 	use("llcocc", "resctrl", NULL);
 	INTP_EXPECT_STREQ(said(), "");
@@ -113,8 +282,7 @@ int main(void)
 	ctx.target.disk_bw_max_bps_override = 1000;
 	INTP_EXPECT_STREQ(said(), "");
 	ctx.target.disk_bw_max_bps_override = 0;
-	use("blk", "diskstats", "system");
-	INTP_EXPECT_STREQ(said(), "");
+	use("blk", NULL, NULL);
 
 	/* The peak of the memory of a host with EDAC, with and without the
 	 * speed of the DIMMs. */

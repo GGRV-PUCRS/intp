@@ -486,6 +486,83 @@ bool detect_disk_time_late(void)
 	return rhel9_build(u.release) < 503;
 }
 
+bool detect_nohz_full(void)
+{
+	char list[4096];
+
+	/* Without such CPUs it is an empty line, or "(null)". */
+	return procutil_read_file("/sys/devices/system/cpu/nohz_full", list,
+				  sizeof(list)) > 0 &&
+	       list[0] >= '0' && list[0] <= '9';
+}
+
+/* The next word of the command line of the kernel at *line, or NULL; between
+ * two blanks it is empty. A blank within double quotes does not end it, and
+ * those around it are not a part of it (next_arg()). */
+static char *next_kernel_word(char **line)
+{
+	char *word = *line, *p = word;
+	bool quoted = false;
+
+	if (*p == '\0')
+		return NULL;
+	/* Its isspace() has the no-break space of Latin-1 as well. */
+	for (; *p && (quoted || !(isspace((unsigned char)*p) ||
+				  (unsigned char)*p == 0xa0));
+	     p++)
+		quoted ^= *p == '"';
+	*line = p + (*p != '\0');
+	*p = '\0';
+	if (*word == '"') {
+		word++;
+		if (p > word && p[-1] == '"')
+			p[-1] = '\0';
+	}
+	return word;
+}
+
+/* What the kernel takes a word for (kstrtobool()): 1, 0, or -1 when it does not
+ * know it. It goes by the first letter, or by the second one of "on" and
+ * "off". */
+static int kernel_bool(const char *s)
+{
+	struct utsname u;
+
+	if (strspn(s, "1yY") > 0 || strncasecmp(s, "on", 2) == 0)
+		return 1;
+	if (strspn(s, "0nN") > 0 || strncasecmp(s, "of", 2) == 0)
+		return 0;
+	/* Red Hat 9.3 has it as well. */
+	if (strspn(s, "tTfF") > 0 &&
+	    (!detect_kernel_before(5, 19) ||
+	     (uname(&u) == 0 && rhel9_build(u.release) >= 362)))
+		return *s == 't' || *s == 'T';
+	if (strspn(s, "eEdD") > 0 && !detect_kernel_before(6, 16))
+		return *s == 'e' || *s == 'E';
+	return -1;
+}
+
+bool detect_nohz_off(void)
+{
+	char line[4096], *next = line, *p;
+	bool off = false;
+
+	if (procutil_read_file("/proc/cmdline", line, sizeof(line)) <= 0)
+		return false;
+	/* The last value that the kernel knows counts. What is after "--" is
+	 * for init. */
+	while ((p = next_kernel_word(&next)) && strcmp(p, "--") != 0) {
+		if (strncmp(p, "nohz=", 5) != 0)
+			continue;
+
+		int on = kernel_bool(p + (p[5] == '"' ? 6 : 5));
+
+		if (on >= 0)
+			off = !on;
+	}
+	return off;
+}
+
 exec_env_t detect_execution_environment(void)
 {
 	if (file_exists("/sys/hypervisor/type") ||

@@ -2249,6 +2249,12 @@ static void test_steady_load(void)
 	INTP_EXPECT(read_portable(psp) == 20);
 	INTP_EXPECT_EQ(process.n, 4);
 
+	/* From 6.12 on the kernel counts some sleep as waiting. */
+	INTP_EXPECT(intp_portable_note(both[0]) != NULL);
+	INTP_EXPECT(!intp_portable_note(psp));
+	kernel = "6.11.0-29-generic";
+	INTP_EXPECT(!intp_portable_note(both[0]));
+	kernel = "6.12.0";
 	process.meanwhile = NULL;
 	intp_portable_cleanup();
 	remove_tree(in_root("/proc/4200300"));

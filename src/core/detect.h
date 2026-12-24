@@ -59,6 +59,8 @@ bool detect_kernel_before(int major, int minor);
  * clock tick as busy time of a disk when a request starts, and the rest when it
  * ends. Linux 5.18 to 6.9 can do so as well, which its version does not tell. */
 bool detect_disk_time_late(void);
+bool detect_nohz_full(void); /* CPUs without a clock tick while one task runs */
+bool detect_nohz_off(void);  /* a clock tick on idle CPUs, too */
 exec_env_t detect_execution_environment(void);
 int detect_pmu_passthrough(void);
 

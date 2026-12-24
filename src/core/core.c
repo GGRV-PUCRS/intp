@@ -630,12 +630,74 @@ static void print_cgroup_counters(FILE *f, const struct intp_ctx *ctx)
 			   "read too low\n");
 }
 
+static bool is_blk_by_kernel(const struct intp_core_backend *b)
+{
+	return strcmp(b->metric, "blk") == 0 &&
+	       (strcmp(b->id, "diskstats") == 0 || strcmp(b->id, "sysfs") == 0);
+}
+
+/* Where the kernel shows the busy time late, blk has a limit: how long the
+ * requests of the disk took (blk_stable.c). Of a volume or an array the kernel
+ * counts that by its clock tick, too. */
+static bool is_blk_limited(const struct intp_ctx *ctx,
+			   const struct intp_core_backend *b)
+{
+	const char *disk = ctx->target.disk;
+
+	return is_blk_by_kernel(b) && detect_disk_time_late() &&
+	       (!disk ||
+		(strncmp(disk, "dm-", 3) != 0 && strncmp(disk, "md", 2) != 0));
+}
+
+/* What the kernel knows only by its clock tick: the time in softirqs, how
+ * long a disk was busy, and with nohz=off how long a CPU was idle. */
+static bool is_by_tick(const struct intp_ctx *ctx,
+		       const struct intp_core_backend *b)
+{
+	if (strcmp(b->id, "procfs_system") == 0)
+		return detect_nohz_off();
+	return strcmp(b->id, "procfs_softirq") == 0 ||
+	       (is_blk_by_kernel(b) && !is_blk_limited(ctx, b));
+}
+
+static void print_by_tick(FILE *f, const struct intp_ctx *ctx)
+{
+	bool any = false;
+
+	for (size_t m = 0; m < INTP_CORE_METRICS_COUNT; m++) {
+		const struct intp_core_backend *b = ctx->sel[m].active;
+
+		if (!b || !is_by_tick(ctx, b))
+			continue;
+		fprintf(f, "%s%s",
+			any ? ", " : "intp: ", intp_core_metric_short_names[m]);
+		any = true;
+	}
+	if (any)
+		fprintf(f, ": by the clock tick of the kernel: short work in "
+			   "step with it can read 0 or far too much (eBPF "
+			   "measures it)\n");
+}
+
+/* When the kernel does not bring the CPU time of all tasks up to date in time
+ * for a sample. That of the whole host goes by the idle time instead. */
+static void print_cpu_time(FILE *f, const char *backend)
+{
+	if (strcmp(backend, "ebpf_sched") == 0 && detect_kernel_before(5, 16))
+		fprintf(f, "intp: cpu: without real-time tasks, which Linux "
+			   "reports from 5.16 on\n");
+	if (strcmp(backend, "procfs_system") != 0 && detect_nohz_full())
+		fprintf(f, "intp: cpu: brought up to date only about once a "
+			   "second on the CPUs with nohz_full\n");
+}
+
 void intp_core_print_caveats(FILE *f, const struct intp_ctx *ctx)
 {
 	const char *family = intp_llcmr_event_family();
 
 	print_host_metrics(f, ctx);
 	print_cgroup_counters(f, ctx);
+	print_by_tick(f, ctx);
 	for (size_t m = 0; m < INTP_CORE_METRICS_COUNT; m++) {
 		const struct intp_core_backend *b = ctx->sel[m].active;
 		const char *metric = intp_core_metric_short_names[m];
@@ -672,9 +734,16 @@ void intp_core_print_caveats(FILE *f, const struct intp_ctx *ctx)
 			fprintf(f, "intp: blk: without what the kernel writes "
 				   "back later, since the cgroup has no io "
 				   "controller\n");
+		if (is_blk_limited(ctx, b))
+			fprintf(f,
+				"intp: blk: can be too high for short "
+				"requests that come several at a time, and "
+				"too low for long ones (eBPF measures it)\n");
 		if (strcmp(b->id, "proxy_from_miss_ratio") == 0)
 			fprintf(f, "intp: llcocc: repeats llcmr, it is not the "
 				   "occupancy of the cache\n");
+		if (strcmp(metric, "cpu") == 0)
+			print_cpu_time(f, b->id);
 	}
 	for (size_t i = 0; ctx->portable_enabled && i < intp_portable_count();
 	     i++) {

@@ -374,9 +374,9 @@ void intp_core_close(struct intp_ctx *ctx);
 int intp_core_sample(struct intp_ctx *ctx, struct intp_sample *out);
 int intp_core_print_schema(struct intp_ctx *ctx, int fd);
 
-/* Say what the values go by where that is a guess, and which ones are not what
- * the metric or the target asks for. No format of the samples has a place for
- * it. */
+/* Say what the values go by where that is a guess, which ones are not what the
+ * metric or the target asks for, and which the kernel does not measure. No
+ * format of the samples has a place for it. */
 void intp_core_print_caveats(FILE *f, const struct intp_ctx *ctx);
 
 /* Extended open used by the CLI (static link): carries the operator
