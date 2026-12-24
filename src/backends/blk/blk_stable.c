@@ -37,7 +37,7 @@
 
 /* Why the count of a disk did not move: it had no I/O, or a reason why the
  * kernel does not show it. */
-enum why { IDLE, WAITS, OFF, PART, REASONS };
+enum why { IDLE, WAITS, OFF, PART, RAM, REASONS };
 
 struct dev {
 	char name[32];
@@ -970,6 +970,8 @@ static enum why find_why(const struct devs *cur, const struct dev *c,
 
 	if (p ? p->why == PART : is_part_of_paths(c->name))
 		return PART;
+	if (strncmp(c->name, "ram", 3) == 0)
+		return RAM;
 	for (int i = 0; i < cur->n; i++)
 		waits |= cur->v[i].waits > 0 &&
 			 strcmp(cur->v[i].path_to, c->name) == 0;
@@ -996,6 +998,7 @@ static void tell(struct devs *cur, enum why why)
 			"queue/iostats is 0",
 		[PART] = "the kernel counts only the whole disk when it has "
 			 "several paths",
+		[RAM] = "the kernel does not count the I/O of a RAM disk",
 	};
 	int n = 0;
 

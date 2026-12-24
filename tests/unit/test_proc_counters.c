@@ -897,6 +897,25 @@ static void test_blk_messages(void)
 				   "not answer)\n");
 	INTP_EXPECT_STREQ(said(b), "");
 	b->cleanup();
+
+	/* That of a RAM disk never counts, whatever the flag is. */
+	set_disk("ram0");
+	put_iostats("ram0", 1);
+	DISKS("ram0 0");
+	INTP_EXPECT_EQ(b->init(), 0);
+	INTP_EXPECT_STREQ(said(b), "intp: blk cannot measure ram0: the kernel "
+				   "does not count the I/O of a RAM disk\n");
+	EXPECT_SAMPLE(b, 1, REBASED);
+	b->cleanup();
+	remove_tree(in_root("/sys/class/block/ram0"));
+	set_disk("zram0"); /* and that of this one always does */
+	put_iostats("zram0", 0);
+	DISKS("zram0 0");
+	INTP_EXPECT_EQ(b->init(), 0);
+	INTP_EXPECT_STREQ(said(b), "");
+	EXPECT_SAMPLE(b, 1, 0);
+	b->cleanup();
+	remove_tree(in_root("/sys/class/block/zram0"));
 	set_disk(NULL);
 	for (disk[2] = 'a'; disk[2] <= 'f'; disk[2]++) {
 		char p[64];
