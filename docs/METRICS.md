@@ -160,6 +160,12 @@ default, and 6 to 8 less with `--engine=stable` and the portable metrics.
 The load also moved 7 to 13 % less data from and to memory, so `mbw` read
 lower as well, and `membw_est` by 10 to 18 %.
 
+The load can also hold less of the L3, and `llcocc` then reads lower. This
+did not happen with the load on 16 CPUs, as in the runs above. With the load
+on all 32 CPUs of one processor, the load alone held 42 to 43 % of the L3 of
+the host, which has two processors with 50 % each. By default `llcocc` read 4
+to 6 percentage points less, and with `--disable-metric llcmr` at most 2 less.
+
 A network load in a cgroup other than the target changes too. While intp
 measured an idle cgroup, the load did 2 % fewer operations by default, and
 2 % more with `--engine=stable` and the portable metrics.
@@ -699,7 +705,9 @@ The full hardware compatibility matrix is in
   host, a stress-ng load that only reads 20 MB in the L3 showed `llcocc`
   24 to 30 % with intp started first and 1 to 8 % with intp started after
   it; one that reads and writes 16 MB showed 29 % and 24 %. A load that misses
-  the cache replaces its lines and is counted within the first sample.
+  the cache replaces its lines and is counted within the first sample. The
+  network load of "Effect on the load" missed little on 32 CPUs, and
+  `llcocc` took 1 to 8 s to settle.
   To measure one that lives in the cache, start intp first and then the
   load, from a process that is already in the cgroup (a container's
   shell, for example): what it forks inherits the monitoring group. An
