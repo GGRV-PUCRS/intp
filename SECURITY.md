@@ -71,8 +71,8 @@ above with both before trusting it. Then:
 ```bash
 gpg --import packaging/debian/upstream/signing-key.asc
 # or: gpg --keyserver hkps://keyserver.ubuntu.com --recv-keys 1A992128420BF440F9A5EDDAC6347426CDE65FE1
-git tag -v v0.11.0
-gpg --verify intp_0.11.0.orig.tar.gz.asc intp_0.11.0.orig.tar.gz
+git tag -v v0.12.0
+gpg --verify intp_0.12.0.orig.tar.gz.asc intp_0.12.0.orig.tar.gz
 ```
 
 Packages installed from the PPA are verified by apt itself, against

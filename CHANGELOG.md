@@ -9,7 +9,7 @@ Pre-1.0 releases (`0.x`) have no API or ABI stability guarantees. The
 plugin ABI freezes at `1.0.0`; before that, breaking changes can land
 in any minor release and will be flagged in the relevant section below.
 
-## [0.12.0] — 2026-12-23
+## [0.12.0] — 2026-12-24
 
 Corrects what 0.11.0 only documented or left open, and what a review of
 every backend found. The readings under Fixed were wrong without a warning:

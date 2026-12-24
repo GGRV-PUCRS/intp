@@ -141,8 +141,8 @@ gate passes and the tag is on `main`:
 # source package for unstable, version as committed in debian/changelog
 packaging/make-source-package.sh --series none --signed
 # with the lintian of sid; older ones do not know the current Policy
-lintian --profile debian -EvIL +pedantic ../intp_0.11.0-1_source.changes
-dput mentors ../intp_0.11.0-1_source.changes
+lintian --profile debian -EvIL +pedantic ../intp_0.12.0-1_source.changes
+dput mentors ../intp_0.12.0-1_source.changes
 ```
 
 [mentors.debian.net](https://mentors.debian.net) holds the package for
