@@ -14,7 +14,9 @@
 
 #include <errno.h>
 #include <stdarg.h>
+#include <stdbool.h>
 #include <stdint.h>
+#include <stdio.h>
 #include <string.h>
 #include <unistd.h>
 
@@ -114,6 +116,22 @@ static struct intp_ctx *open_self(const struct intp_core_force *force)
 	return ctx;
 }
 
+/* Whether intp names just these metrics when it says at the start that the
+ * counters of the process can change a load. */
+static bool warns_of(const struct intp_ctx *ctx, const char *metrics)
+{
+	char text[4096] = "", line[128];
+	FILE *f = fmemopen(text, sizeof(text), "w");
+
+	if (!f)
+		return false;
+	intp_core_print_caveats(f, ctx);
+	fclose(f);
+	snprintf(line, sizeof(line), "intp: %s: the counters can change a",
+		 metrics);
+	return strstr(text, line) != NULL;
+}
+
 int main(void)
 {
 	INTP_TEST_BEGIN("backends/cpu-vendor");
@@ -163,6 +181,10 @@ int main(void)
 		INTP_EXPECT(s.value > 24.9 && s.value < 25.1);
 		INTP_EXPECT_EQ(intp_portable_backend(MEMBW_EST) != NULL,
 			       hosts[i].membw_est);
+
+		INTP_EXPECT(warns_of(ctx, hosts[i].membw_est
+						  ? "llcmr, membw_est"
+						  : "llcmr"));
 
 		const char *note = intp_portable_note(MEMBW_EST);
 

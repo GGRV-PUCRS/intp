@@ -254,6 +254,7 @@ int main(void)
 	use("cpu", "ebpf_sched", "system");
 	INTP_EXPECT_STREQ(said(), "intp: nets, cpu: of the whole host, not "
 				  "only of the target\n");
+	ctx.target.n_pids = 0;
 	ctx.opts.target.kind = INTP_TARGET_SYSTEM;
 
 	/* The kernel has no speed for the loopback interface. */
@@ -323,12 +324,21 @@ int main(void)
 			  "intp: llcmr: from the generic cache events, not "
 			  "comparable with other hosts\n");
 	intp_core_set_llcmr_family("ll_read");
-	/* The counters of a cgroup change some loads. */
+	/* The counters of a cgroup or of a process change some loads. */
+	use("llcmr", "perf_hwcache", NULL);
+	INTP_EXPECT_STREQ(said(), "");
+	ctx.target.n_pids = 1;
+	INTP_EXPECT_STREQ(said(), "intp: llcmr: the counters can change a "
+				  "network load, and then read too low\n");
+	ctx.target.n_pids = 0;
+	ctx.target.cgroup_path = "/sys/fs/cgroup/x";
+	INTP_EXPECT_STREQ(said(), "intp: llcmr: the counters can change a "
+				  "network load, and then read too low\n");
 	use("llcmr", "cgroup", "cgroup");
 	INTP_EXPECT_STREQ(said(), "intp: llcmr: the counters can change a "
 				  "network load, and then read too low\n");
-	use("llcmr", "perf_hwcache", NULL);
-	INTP_EXPECT_STREQ(said(), "");
+	ctx.target.cgroup_path = NULL;
+	use("llcmr", NULL, NULL);
 	use("llcocc", "proxy_from_miss_ratio", NULL);
 	INTP_EXPECT_STREQ(said(), "intp: llcocc: repeats llcmr, it is not the "
 				  "occupancy of the cache\n");

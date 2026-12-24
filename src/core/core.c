@@ -600,27 +600,26 @@ static void print_guess(FILE *f, const struct intp_core_target *t,
 }
 
 /* While a CPU has counters of a cgroup, the kernel does extra work at each
- * change of cgroup there, which changes a load that goes idle very often
- * (ADR-0021). */
-static void print_cgroup_counters(FILE *f, const struct intp_ctx *ctx)
+ * change of cgroup there, and with those of a process at each change to or
+ * from one of its threads. This changes a load that goes idle very often
+ * (ADR-0021). Counters of the whole host do not. */
+static void print_target_counters(FILE *f, const struct intp_ctx *ctx)
 {
 	bool any = false;
 
+	if (strcmp(target_scope(&ctx->target), "system") == 0)
+		return;
 	for (size_t m = 0; m < INTP_CORE_METRICS_COUNT; m++) {
-		const struct intp_core_backend *b = ctx->sel[m].active;
-
-		if (!b ||
-		    strcmp(intp_core_metric_short_names[m], "llcmr") != 0 ||
-		    strcmp(b->id, "cgroup") != 0)
+		if (!ctx->sel[m].active ||
+		    strcmp(intp_core_metric_short_names[m], "llcmr") != 0)
 			continue;
 		fprintf(f, "intp: llcmr");
 		any = true;
 	}
 	for (size_t i = 0; ctx->portable_enabled && i < intp_portable_count();
 	     i++) {
-		const char *id = intp_portable_backend(i);
-
-		if (!id || strcmp(id, "membw_cgroup") != 0)
+		if (!intp_portable_backend(i) ||
+		    !strstr(intp_portable_name(i), "membw_est"))
 			continue;
 		fprintf(f, "%smembw_est", any ? ", " : "intp: ");
 		any = true;
@@ -696,7 +695,7 @@ void intp_core_print_caveats(FILE *f, const struct intp_ctx *ctx)
 	const char *family = intp_llcmr_event_family();
 
 	print_host_metrics(f, ctx);
-	print_cgroup_counters(f, ctx);
+	print_target_counters(f, ctx);
 	print_by_tick(f, ctx);
 	for (size_t m = 0; m < INTP_CORE_METRICS_COUNT; m++) {
 		const struct intp_core_backend *b = ctx->sel[m].active;
