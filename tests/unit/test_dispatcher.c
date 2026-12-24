@@ -2,14 +2,20 @@
 /*
  * test_dispatcher.c — sampling pipeline: ratio conversion, frozen
  * metric order, unavailable metrics carried as INTP_VALUE_NONE, the
- * first interval, and the sample-buffer append helpers.
+ * first interval, the end of a target process, and the sample-buffer
+ * append helpers.
  */
+
+#include <sys/wait.h>
 
 #include <errno.h>
 #include <math.h>
+#include <signal.h>
 #include <string.h>
 #include <time.h>
+#include <unistd.h>
 
+#include "../../src/backends/common/procutil.h"
 #include "../../src/core/core.h"
 #include "intp_test.h"
 
@@ -155,6 +161,75 @@ static int reads_nothing(struct intp_ctx *ctx, int samples)
 	while (samples-- > 0)
 		ok &= accrual_sample(ctx) == 0;
 	return ok;
+}
+
+static pid_t sleeping_child(void)
+{
+	pid_t pid = fork();
+
+	if (pid == 0) {
+		pause();
+		_exit(0);
+	}
+	return pid;
+}
+
+/* No metric looks for the ID of a process that is gone, which another program
+ * can get. Nobody gets that of one that nobody has waited for. */
+static void test_target_ends(void)
+{
+	pid_t pids[] = {sleeping_child(), sleeping_child()};
+	struct intp_core_extras extras = {.pids = pids, .n_pids = 2};
+	struct intp_options opts = {.interval_ms = 20};
+	struct intp_ctx *ctx = NULL;
+	struct intp_sample s;
+
+	INTP_EXPECT_EQ(intp_core_open_ex(&opts, &extras, &ctx), 0);
+	INTP_EXPECT_EQ(intp_sample(ctx, &s), 0);
+
+	const pid_t *now = intp_core_target_get()->pids;
+
+	INTP_EXPECT(now[0] == pids[0] && now[1] == pids[1]);
+
+	siginfo_t ended;
+
+	kill(pids[1], SIGKILL);
+	waitid(P_PID, (id_t)pids[1], &ended, WEXITED | WNOWAIT);
+	INTP_EXPECT_EQ(intp_sample(ctx, &s), 0);
+	INTP_EXPECT(now[1] == pids[1]);
+	waitpid(pids[1], NULL, 0);
+
+	/* A cgroup goes on without the processes that it had at the start. */
+	ctx->target.cgroup_path = "/x";
+	INTP_EXPECT_EQ(intp_sample(ctx, &s), 0);
+	INTP_EXPECT(now[1] == pids[1]);
+	ctx->target.cgroup_path = NULL;
+	INTP_EXPECT_EQ(intp_sample(ctx, &s), 0);
+	INTP_EXPECT(now[0] == pids[0] && now[1] == INTP_CORE_NO_PID);
+	INTP_EXPECT_EQ(ctx->n_ended, 0);
+
+	/* No call of a backend takes it for another process. */
+	unsigned long long ns;
+
+	INTP_EXPECT_EQ(procutil_process_cpu_ns(now[0], &ns), 0);
+	INTP_EXPECT_EQ(procutil_process_cpu_ns(now[1], &ns), -1);
+	INTP_EXPECT_EQ(kill(now[1], 0), -1);
+
+	/* One of another user is there although it takes no signal. */
+	ctx->target.pids[1] = 1;
+	INTP_EXPECT_EQ(intp_sample(ctx, &s), 0);
+	INTP_EXPECT_EQ(ctx->target.pids[1], 1);
+	ctx->target.pids[1] = INTP_CORE_NO_PID;
+
+	/* Also when intp has said that none is left. */
+	kill(pids[0], SIGKILL);
+	waitid(P_PID, (id_t)pids[0], &ended, WEXITED | WNOWAIT);
+	INTP_EXPECT_EQ(intp_sample(ctx, &s), 0);
+	INTP_EXPECT(ctx->n_ended == 2 && now[0] == pids[0]);
+	waitpid(pids[0], NULL, 0);
+	INTP_EXPECT_EQ(intp_sample(ctx, &s), 0);
+	INTP_EXPECT(now[0] == INTP_CORE_NO_PID);
+	intp_close(ctx);
 }
 
 int main(void)
@@ -318,6 +393,7 @@ int main(void)
 	accrual_steady = 0;
 
 	intp_close(ctx);
+	test_target_ends();
 
 	return INTP_TEST_END();
 }

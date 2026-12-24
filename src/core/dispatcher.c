@@ -19,10 +19,13 @@
 
 #include <errno.h>
 #include <math.h>
+#include <signal.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
 
+#include "../backends/common/procutil.h"
 #include "../plugins/portable-metrics/portable.h"
 #include "core.h"
 #include "plugin_loader.h"
@@ -126,6 +129,38 @@ int intp_core_buf_append(struct intp_sample_buffer *buf, const char *name,
 		break;
 	}
 	return 0;
+}
+
+/* See which processes of the target have ended, and say when none is left,
+ * once: what intp measures from then on is nothing. */
+static void look_at_target(struct intp_ctx *ctx)
+{
+	struct intp_core_target *t = &ctx->target;
+	bool gone = false;
+
+	if (t->cgroup_path)
+		return;
+	/* Another program can get the ID of one that is gone. The backends get
+	 * one that no process has. */
+	for (int i = 0; i < t->n_pids; i++) {
+		if (t->pids[i] == INTP_CORE_NO_PID ||
+		    kill(t->pids[i], 0) == 0 || errno != ESRCH)
+			continue;
+		t->pids[i] = INTP_CORE_NO_PID;
+		gone = true;
+	}
+	if (gone)
+		intp_core_target_set(t);
+	if (ctx->n_ended == t->n_pids)
+		return;
+	while (ctx->n_ended < t->n_pids &&
+	       procutil_process_has_ended(t->pids[ctx->n_ended]))
+		ctx->n_ended++;
+	if (ctx->n_ended == t->n_pids)
+		fprintf(stderr,
+			"intp: the target has ended; what starts later is not "
+			"measured (--cgroup follows a service that "
+			"restarts)\n");
 }
 
 /* Start the first interval now, for every metric at once. A backend takes
@@ -232,6 +267,7 @@ int intp_core_sample(struct intp_ctx *ctx, struct intp_sample *out)
 	/* Plugin metric-providers append last, under their own namespaces
 	 * (never system.interference.*; enforced at load). */
 	intp_plugin_sample_providers(ctx, &ctx->buf);
+	look_at_target(ctx);
 	leave_time(ctx, began);
 
 	clock_gettime(CLOCK_REALTIME, &ctx->sample.ts);

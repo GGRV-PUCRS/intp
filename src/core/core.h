@@ -49,6 +49,10 @@
 #define INTP_CORE_MAX_BACKENDS	 8 /* per metric, after sort */
 #define INTP_CORE_INIT_ERROR_LEN 80
 
+/* Stands for a process that has ended: the IDs of the kernel stay below. Not
+ * INT_MAX, of which clock_getcpuclockid() makes the clock of the caller. */
+#define INTP_CORE_NO_PID 4194305
+
 /* Size of the portable-metrics provider set (ADR-0009). Must equal
  * intp_portable_count(); checked with a static assert in portable.c. */
 #define INTP_CORE_PORTABLE_COUNT 8
@@ -335,6 +339,7 @@ struct intp_ctx {
 	struct timespec next_deadline; /* CLOCK_MONOTONIC */
 	bool deadline_armed;
 	double readings_sec; /* that those of the last sample took */
+	int n_ended;	     /* of the target.pids, from the first one on */
 
 	/* The portable-metrics provider is active for this ctx (requires
 	 * opts.experimental AND extras->portable_metrics; ADR-0008/0009). */

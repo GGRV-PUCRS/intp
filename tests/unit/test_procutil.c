@@ -8,8 +8,10 @@
  */
 
 #include <sys/stat.h>
+#include <sys/wait.h>
 
 #include <errno.h>
+#include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -421,6 +423,49 @@ static void test_ids_missing(void)
 	INTP_EXPECT_EQ((int)miss[0], 3002);
 }
 
+static void *wait_for_end(void *fd)
+{
+	char c;
+
+	(void)!read(*(int *)fd, &c, 1);
+	return NULL;
+}
+
+static int within_10_s(int (*has_ended)(pid_t), pid_t pid)
+{
+	for (int i = 0; i < 1000 && !has_ended(pid); i++)
+		usleep(10000);
+	return has_ended(pid);
+}
+
+/* The first thread of a process stays, as a zombie, until the others have ended
+ * too, and the last one until the parent asks for it. */
+static void test_has_ended(void)
+{
+	static int fds[2]; /* not on the stack of a thread that ends */
+	pthread_t thread;
+
+	INTP_EXPECT(pipe(fds) == 0);
+
+	pid_t pid = fork();
+
+	if (pid == 0) {
+		close(fds[1]);
+		if (pthread_create(&thread, NULL, wait_for_end, fds) != 0)
+			_exit(1);
+		pthread_exit(NULL);
+	}
+	INTP_EXPECT(pid > 0);
+	INTP_EXPECT(!procutil_process_has_ended(getpid()));
+	INTP_EXPECT(within_10_s(procutil_has_ended, pid));
+	INTP_EXPECT(!procutil_process_has_ended(pid));
+	close(fds[1]);
+	INTP_EXPECT(within_10_s(procutil_process_has_ended, pid));
+	INTP_EXPECT(waitpid(pid, NULL, 0) == pid);
+	INTP_EXPECT(procutil_process_has_ended(pid));
+	close(fds[0]);
+}
+
 int main(void)
 {
 	INTP_TEST_BEGIN("backends/procutil");
@@ -465,6 +510,7 @@ int main(void)
 	test_ids_missing();
 	test_cpu_capacity();
 	test_has_controller();
+	test_has_ended();
 
 	return INTP_TEST_END();
 }

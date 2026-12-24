@@ -665,20 +665,44 @@ int procutil_is_hidden(pid_t id)
 	       (kill(id, 0) == 0 || errno != ESRCH);
 }
 
-int procutil_has_ended(pid_t id)
+/* Whether the first thread of a process, or the thread, has ended, and how
+ * many the process still has. */
+static int ended(pid_t id, int *threads)
 {
-	char path[64], buf[4096];
+	char path[64], buf[4096], state;
 
+	*threads = 0;
 	if (kill(id, 0) != 0 && errno == ESRCH)
 		return 1;
 	snprintf(path, sizeof(path), "/proc/%d/stat", (int)id);
 	if (procutil_read_file(path, buf, sizeof(buf)) <= 0)
 		return 0;
 
-	/* The state is after the name, which may have parentheses too. */
+	/* The state is after the name, which may have parentheses too, and the
+	 * number of threads is 17 fields later. */
 	const char *p = strrchr(buf, ')');
 
-	return p && (strncmp(p, ") Z", 3) == 0 || strncmp(p, ") X", 3) == 0);
+	return p &&
+	       sscanf(p,
+		      ") %c %*s %*s %*s %*s %*s %*s %*s %*s %*s %*s %*s %*s "
+		      "%*s %*s %*s %*s %d",
+		      &state, threads) >= 1 &&
+	       (state == 'Z' || state == 'X');
+}
+
+int procutil_has_ended(pid_t id)
+{
+	int threads;
+
+	return ended(id, &threads);
+}
+
+int procutil_process_has_ended(pid_t pid)
+{
+	int threads;
+
+	/* The first one stays, as a zombie, while there are others. */
+	return ended(pid, &threads) && threads <= 1;
 }
 
 int procutil_read_proc_stat(pid_t pid, unsigned long *utime,

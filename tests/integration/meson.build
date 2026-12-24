@@ -319,6 +319,26 @@ test('cli/caveats',
      depends: intp_exe,
 )
 
+# When no process of the target is left, there is nothing to measure any more,
+# and intp says so once.
+test('cli/target-ended',
+     find_program('sh'),
+     args: ['-c', '''
+        # How often it says so when $pid ends after the first sample.
+        said() {
+                { @0@ --pids "$1" -f jsonl -i 50ms -d "$2" 2>&3 |
+                        { read -r sample; kill $pid; cat >/dev/null; }
+                } 3>&1 | grep -c "^intp: the target has ended"
+        }
+        sleep 60 & pid=$!
+        [ "$(said $pid 2s)" -eq 1 ] || exit 1
+        sleep 60 & pid=$!
+        [ "$(said $pid,$$ 500ms)" -eq 0 ] || exit 1
+     '''.format(meson.project_build_root() / 'src/cli/intp')],
+     suite: 'integration',
+     depends: intp_exe,
+)
+
 # When the output cannot be written, as on a full disk, intp says so and stops.
 # Up to 0.11.0 it lost the samples without a word.
 test('cli/full-disk',

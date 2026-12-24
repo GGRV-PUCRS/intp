@@ -118,6 +118,9 @@ int procutil_is_hidden(pid_t id);
  * status yet and /proc still lists it. */
 int procutil_has_ended(pid_t id);
 
+/* The same for a process: whether all of its threads have ended. */
+int procutil_process_has_ended(pid_t pid);
+
 /* Read /proc/<pid>/stat utime + stime in jiffies. */
 int procutil_read_proc_stat(pid_t pid, unsigned long *utime,
 			    unsigned long *stime);

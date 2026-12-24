@@ -98,7 +98,7 @@ test_unit_procutil = executable(
         'test-unit-procutil',
         'test_procutil.c',
         include_directories: [test_common_inc],
-        dependencies: intp_internal_dep,
+        dependencies: [intp_internal_dep, dependency('threads')],
         install: false,
 )
 
