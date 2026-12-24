@@ -236,8 +236,8 @@ and `0.9.0-1` were gated but never uploaded; their tags are
 upstream-only history.
 
 **Tarball discipline.** Cut the orig tarball once per upstream version
-with `make-source-package.sh`, attach it to the GitHub release with
-`SHA256SUMS`, and fetch it from there for later series or rebuilds:
+with `make-source-package.sh`, attach it to the GitHub release with its
+signature (`.asc`), and fetch it from there for later series or rebuilds:
 `git archive` output is not guaranteed byte-identical across git
 versions.
 
@@ -265,8 +265,9 @@ only until the next beta goes there, no PPA has the placeholder in its index
 any more, and Launchpad deletes the files some weeks after a version leaves a
 PPA.
 
-**Tagging.** Every `chore(release)` commit on `main` gets an annotated
-`v<version>` tag at release time; pre-releases use `-rc1`-style
+**Tagging.** Every release gets an annotated `v<version>` tag on `main`, on
+the merge commit of its pull request, since fixes can follow its
+`chore(release)` commit. Pre-releases use `-rc1`-style
 suffixes because `~` is illegal in git refnames (`debian/watch`
 mangles the suffix back to `~rc1` for Debian ordering). The tags
 `v0.1.0-placeholder2` and `v0.2.0-placeholder` mark PPA states;
