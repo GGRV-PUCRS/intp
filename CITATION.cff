@@ -22,6 +22,9 @@ repository-code: "https://github.com/GGRV-PUCRS/intp"
 doi: "10.5281/zenodo.25218705"
 identifiers:
   - type: doi
+    value: "10.5281/zenodo.25611656"
+    description: "Version DOI of release 0.12.0"
+  - type: doi
     value: "10.5281/zenodo.25565286"
     description: "Version DOI of release 0.11.0"
   - type: doi

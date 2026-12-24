@@ -237,7 +237,9 @@ DOI [10.1109/SBAC-PAD70266.2026.00014](https://doi.org/10.1109/SBAC-PAD70266.202
 ```
 
 To cite the software itself, use the version DOI of the release you
-ran: 0.11.0 is
+ran: 0.12.0 is
+[10.5281/zenodo.25611656](https://doi.org/10.5281/zenodo.25611656),
+0.11.0 is
 [10.5281/zenodo.25565286](https://doi.org/10.5281/zenodo.25565286),
 0.10.2 is
 [10.5281/zenodo.25247177](https://doi.org/10.5281/zenodo.25247177)
