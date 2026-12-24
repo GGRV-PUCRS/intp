@@ -6,11 +6,14 @@
  * and a 0 is not.
  */
 
+#include <sys/syscall.h>
+
 #include <errno.h>
 #include <math.h>
 #include <net/if.h>
 #include <stdio.h>
 #include <string.h>
+#include <time.h>
 #include <unistd.h>
 
 #include "../../src/core/core.h"
@@ -997,12 +1000,46 @@ static void test_steal(void)
 	intp_portable_cleanup();
 }
 
-static void put_wait(int tid, long long wait_ns)
+static void put_run(int tid, long long cpu_ns, long long wait_ns)
 {
 	char p[64];
 
 	snprintf(p, sizeof(p), "/proc/%d/task/%d/schedstat", tid, tid);
-	put(p, "5 %lld 1\n", wait_ns);
+	put(p, "%lld %lld 1\n", cpu_ns, wait_ns);
+}
+
+static void put_wait(int tid, long long wait_ns)
+{
+	put_run(tid, 5, wait_ns);
+}
+
+/* The clocks of the processes of the test. All of them stand at 0 but one,
+ * which has the second of these two. */
+#define FAKE_CLOCK 1000000
+static struct {
+	pid_t pid;
+	long ns;   /* what its clock shows, ... */
+	long step; /* ... and how far it goes on whenever it is read */
+	pid_t ended;
+} process;
+
+int clock_getcpuclockid(pid_t pid, clockid_t *clock)
+{
+	*clock = FAKE_CLOCK + (pid == process.pid);
+	return pid == process.ended ? ESRCH : 0;
+}
+
+int clock_gettime(clockid_t clock, struct timespec *now)
+{
+	if (clock < FAKE_CLOCK)
+		return (int)syscall(SYS_clock_gettime, clock, now);
+	now->tv_sec = 0;
+	now->tv_nsec = 0;
+	if (clock > FAKE_CLOCK) {
+		now->tv_nsec = process.ns;
+		process.ns += process.step;
+	}
+	return 0;
 }
 
 /* The thread 400, and others that have ended, n in all. */
@@ -1026,6 +1063,105 @@ static void put_start(int tid, const char *ticks)
 	snprintf(p, sizeof(p), "/proc/%d/task/%d/stat", tid, tid);
 	put(p, "%d (a) b) S 1 1 1 0 -1 0 1 2 3 4 5 6 0 0 20 0 1 0 %s 0\n", tid,
 	    ticks);
+}
+
+/* Above the limit of the kernel, so that no process of the host has it. */
+#define ENDS 2147480100
+
+/* Threads that no scan has seen, or not to the end, are in the CPU time of the
+ * target. Without 5 % of it schedlat and psp have a value, and without more
+ * they have none. */
+static void test_short_threads(void)
+{
+	static const long long second = 1000000000;
+	size_t i, k;
+
+	put("/sys/devices/system/cpu/online", "1-5\n");
+	target.n_pids = 2;
+	target.pids[0] = 300;
+	target.pids[1] = ENDS;
+	intp_core_target_set(&target);
+	process.pid = 300;
+	put_run(300, 1, 1);
+	put_run(ENDS, 1, 1);
+	put("/proc/300/task/300/status", "nonvoluntary_ctxt_switches:\t0\n");
+	put("/proc/2147480100/task/2147480100/status",
+	    "nonvoluntary_ctxt_switches:\t0\n");
+	INTP_EXPECT_EQ(intp_portable_select_and_init(), 0);
+	i = portable("schedlat", "schedstat_pid");
+	k = portable("psp", "nonvol_ctxt_pid");
+
+	process.ns = 1000000;
+	put_run(300, 950001, 9000 * second);
+	INTP_EXPECT(read_portable(i) == 100);
+	INTP_EXPECT(read_portable(k) == 0);
+	process.ns = 2000000;
+	put_run(300, 1899001, 18000 * second);
+	INTP_EXPECT(isnan(read_portable(i)));
+	INTP_EXPECT(isnan(read_portable(k)));
+	process.ns = 3000000;
+	put_run(300, 2899001, 27000 * second);
+	INTP_EXPECT(read_portable(i) == 100);
+	INTP_EXPECT(read_portable(k) == 0);
+
+	/* What it uses while intp reads its threads is not missing. */
+	process.step = 1000000;
+	process.ns = 10000000;
+	put_run(300, 11000000, 27000 * second);
+	(void)read_portable(i);
+	process.ns = 21000000;
+	put_run(300, 21000000, 36000 * second);
+	INTP_EXPECT(read_portable(i) == 100);
+	process.step = 0;
+	process.ns = 3000000;
+	put_run(300, 2899001, 27000 * second);
+	(void)read_portable(i);
+
+	/* A new thread has the ID of one that has ended. */
+	process.ns = 4000000;
+	put_run(300, 999001, 9000 * second);
+	put_start(300, "99999999999");
+	INTP_EXPECT(read_portable(i) == 100);
+
+	/* One of the processes ends, and what it did last is not known. */
+	process.ended = ENDS;
+	remove_tree(in_root("/proc/2147480100"));
+	put_run(300, 999001, 18000 * second);
+	INTP_EXPECT(isnan(read_portable(i)));
+	put_run(300, 999001, 27000 * second);
+	INTP_EXPECT(read_portable(i) == 100);
+	process.ended = 0;
+	intp_portable_cleanup();
+
+	/* The same with a cgroup, which has its CPU time in microseconds. */
+	target.n_pids = 0;
+	target.cgroup_path = "/sys/fs/cgroup/x";
+	intp_core_target_set(&target);
+	put("/sys/fs/cgroup/x/cgroup.threads", "300\n");
+	put("/sys/fs/cgroup/x/cpu.stat", "usage_usec 7000\n");
+	INTP_EXPECT_EQ(intp_portable_select_and_init(), 0);
+	i = portable("schedlat", "schedstat_pid");
+	put("/sys/fs/cgroup/x/cpu.stat", "usage_usec 8000\n");
+	put_run(300, 999001 + 940000, 36000 * second);
+	INTP_EXPECT(isnan(read_portable(i)));
+	put("/sys/fs/cgroup/x/cpu.stat", "usage_usec 9000\n");
+	put_run(300, 999001 + 1900000, 45000 * second);
+	INTP_EXPECT(read_portable(i) == 100);
+	intp_portable_cleanup();
+
+	/* Without CONFIG_SCHED_INFO the kernel has 0 for all threads. */
+	put("/proc/300/task/300/schedstat", "0 0 0\n");
+	INTP_EXPECT_EQ(intp_portable_select_and_init(), 0);
+	for (i = 0; i < intp_portable_count(); i++)
+		if (strstr(intp_portable_name(i), "schedlat"))
+			INTP_EXPECT(!intp_portable_backend(i) ||
+				    strcmp(intp_portable_backend(i),
+					   "schedstat_pid") != 0);
+	intp_portable_cleanup();
+	target.cgroup_path = NULL;
+	intp_core_target_set(&target);
+	remove_tree(in_root("/proc/300"));
+	remove_tree(in_root("/sys/fs/cgroup/x"));
 }
 
 /* schedlat follows each thread. One that a scan leaves out must not count
@@ -1118,6 +1254,7 @@ static void test_threads(void)
 	target.cgroup_path = "/sys/fs/cgroup/x";
 	intp_core_target_set(&target);
 	put("/sys/fs/cgroup/x/cgroup.threads", "400\n");
+	put("/sys/fs/cgroup/x/cpu.stat", "usage_usec 0\n");
 	INTP_EXPECT_EQ(intp_portable_select_and_init(), 0);
 	i = portable("schedlat", "schedstat_pid");
 	INTP_EXPECT(read_portable(i) == 0);
@@ -1128,13 +1265,16 @@ static void test_threads(void)
 	INTP_EXPECT(read_portable(i) == 100);
 
 	/* More threads than one scan takes: the wait of a part of them is too
-	 * low. */
+	 * low, and later that of those that have ended. */
 	put_wait(400, 18000000000000);
 	put_threads(16384);
 	INTP_EXPECT(isnan(read_portable(i)));
 	put_threads(1);
+	INTP_EXPECT(isnan(read_portable(i)));
+	put_wait(400, 27000000000000);
 	INTP_EXPECT(read_portable(i) == 100);
 	intp_portable_cleanup();
+	put_wait(400, 18000000000000);
 
 	/* So many when it starts: the first scan that has all of them is what
 	 * the next one is compared with. */
@@ -1249,6 +1389,7 @@ int main(void)
 	test_blk_cgroup();
 	test_blk_cgroup_parts();
 	test_steal();
+	test_short_threads();
 	test_threads();
 	test_portable_disabled();
 

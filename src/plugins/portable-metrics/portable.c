@@ -206,7 +206,10 @@ static int proc_stat_steal(unsigned long long *steal, unsigned long long *total)
  *                 its whole counter belongs to the interval. One that is
  *                 older joined the target and only gets a baseline
  *                 (born_since());
- *   - exited TID: drops out of the map; its last partial interval is lost.
+ *   - exited TID: drops out of the map; its last partial interval is lost,
+ *                 as is all of one that no scan has seen. The CPU time of the
+ *                 target has theirs too, so it tells when much is missing, and
+ *                 the sample has no value then.
  *
  * Per-TID baselines replace the old delta over a SUM of counters, where one
  * exiting task made the sum drop and the whole interval read 0. */
@@ -217,15 +220,19 @@ static int proc_stat_steal(unsigned long long *steal, unsigned long long *total)
 struct tid_ent {
 	pid_t tid; /* 0 = empty slot */
 	unsigned long long val;
+	unsigned long long cpu; /* its CPU time, in ns */
 };
 
-typedef int (*tid_reader_fn)(pid_t tid, unsigned long long *out);
+/* Read the counter of a thread and its CPU time. */
+typedef int (*tid_reader_fn)(pid_t tid, struct tid_ent *out);
 
 struct tidacc {
 	struct tid_ent *prev; /* last interval's baselines */
 	struct tid_ent *cur;  /* scratch, swapped with prev after each scan */
 	int valid;
-	unsigned long long at; /* of the last scan, in ticks since boot */
+	unsigned long long at;	 /* of the last scan, in ticks since boot */
+	unsigned long long used; /* the CPU time of the target after it, ... */
+	int procs;		 /* ... and of how many processes that is */
 };
 
 static pid_t tid_buf[PORTABLE_MAX_TIDS];
@@ -293,16 +300,63 @@ static const struct tid_ent *tidmap_find(const struct tid_ent *map, pid_t tid)
 	return NULL;
 }
 
-static void tidmap_put(struct tid_ent *map, pid_t tid, unsigned long long val)
+static void tidmap_put(struct tid_ent *map, const struct tid_ent *e)
 {
-	for (unsigned h = tid_hash(tid), i = 0; i < TIDMAP_SLOTS;
+	for (unsigned h = tid_hash(e->tid), i = 0; i < TIDMAP_SLOTS;
 	     i++, h = (h + 1u) & (TIDMAP_SLOTS - 1u)) {
-		if (map[h].tid == 0 || map[h].tid == tid) {
-			map[h].tid = tid;
-			map[h].val = val;
+		if (map[h].tid == 0 || map[h].tid == e->tid) {
+			map[h] = *e;
 			return;
 		}
 	}
+}
+
+/* The CPU time of the target in ns, also that of its threads that have ended.
+ * Returns the number of processes that it is of, 1 for a cgroup, or -1. */
+static int target_cpu_ns(unsigned long long *ns)
+{
+	const struct intp_core_target *t = intp_core_target_get();
+	unsigned long long one;
+	int n = 0;
+
+	*ns = 0;
+	if (t->cgroup_path) {
+		if (procutil_cgroup_cpu_usec(t->cgroup_path, ns) != 0)
+			return -1;
+		*ns *= 1000;
+		return 1;
+	}
+	for (int i = 0; i < t->n_pids; i++) {
+		if (procutil_process_cpu_ns(t->pids[i], &one) != 0)
+			continue; /* it has ended */
+		*ns += one;
+		n++;
+	}
+	return n;
+}
+
+/* Whether the threads of a scan, which have used `seen` ns since the last one,
+ * leave out more than 5 % of what the target has used. */
+static bool threads_missed(const struct tidacc *a, unsigned long long seen,
+			   unsigned long long used, int procs)
+{
+	static bool told;
+
+	/* One of several processes has ended, with what it had used. */
+	if (procs < a->procs || used < a->used)
+		return true;
+	used -= a->used;
+	/* The CPU time of a cgroup is in microseconds. */
+	if (used <= seen + 10000 || used / 20 * 19 <= seen)
+		return false;
+	if (!told)
+		fprintf(stderr,
+			"intp: schedlat, psp: /proc has nothing of the threads "
+			"that have ended; no value for a sample in which they "
+			"used more than 5 %% of the CPU time of the target "
+			"(eBPF counts them, for a cgroup)\n");
+	told = true;
+	return true;
 }
 
 static unsigned long long ticks_since_boot(void)
@@ -339,12 +393,20 @@ static int born_since(pid_t tid, unsigned long long at)
  * there are too many for one scan (E2BIG), or when one that is there was not
  * readable: left out of the baselines, it would count in the next scan as a
  * thread that was born since this one. INTP_CORE_REBASED when there was
- * nothing to compare with, see tidacc_init(). */
+ * nothing to compare with, see tidacc_init(), or when much is missing. */
 static int tidacc_scan(struct tidacc *a, tid_reader_fn rd,
 		       unsigned long long *delta)
 {
-	unsigned long long now = ticks_since_boot();
+	unsigned long long now = ticks_since_boot(), used, used_after;
 	int capped;
+
+	/* Before the threads, and for the next scan after them: so what they
+	 * use meanwhile is not taken for missing. */
+	int procs = target_cpu_ns(&used);
+
+	if (procs < 0)
+		return -1;
+
 	int n = collect_target_tids(tid_buf, (int)PORTABLE_MAX_TIDS, &capped);
 
 	if (n == 0)
@@ -362,49 +424,83 @@ static int tidacc_scan(struct tidacc *a, tid_reader_fn rd,
 				"more\n",
 				PORTABLE_MAX_TIDS);
 		told = true;
+		a->at = 0; /* many may end before the next one: start again */
 		errno = E2BIG;
 		return -1;
 	}
 	memset(a->cur, 0, TIDMAP_SLOTS * sizeof(struct tid_ent));
 
-	unsigned long long sum = 0;
+	unsigned long long sum = 0, seen = 0;
 	int any = 0;
 
 	for (int i = 0; i < n; i++) {
-		unsigned long long v;
+		struct tid_ent e = {.tid = tid_buf[i]};
 
 		errno = 0;
-		if (rd(tid_buf[i], &v) != 0) {
+		if (rd(tid_buf[i], &e) != 0) {
 			if (!procutil_gone() || procutil_is_hidden(tid_buf[i]))
 				return -1;
 			continue; /* exited mid-scan */
 		}
 		any = 1;
-		tidmap_put(a->cur, tid_buf[i], v);
-		if (!delta)
+		tidmap_put(a->cur, &e);
+		if (!delta || a->at == 0)
 			continue;
 
-		const struct tid_ent *p = tidmap_find(a->prev, tid_buf[i]);
+		const struct tid_ent *p = tidmap_find(a->prev, e.tid);
 
-		if (!p)
-			sum += born_since(tid_buf[i], a->at) ? v : 0;
-		else if (v >= p->val)
-			sum += v - p->val;
+		/* Its CPU time falls when another thread has the ID by now. */
+		if (p && e.cpu >= p->cpu) {
+			sum += e.val >= p->val ? e.val - p->val : 0;
+			seen += e.cpu - p->cpu;
+		} else if (born_since(e.tid, a->at)) {
+			sum += e.val;
+			seen += e.cpu;
+		}
 	}
 	if (!any) {
 		errno = ESRCH;
 		return -1;
 	}
 
+	int procs_after = target_cpu_ns(&used_after);
+
+	if (procs_after < 0)
+		return -1;
+
 	struct tid_ent *tmp = a->prev;
-	bool first = a->at == 0;
+	bool none =
+		delta && (a->at == 0 || threads_missed(a, seen, used, procs));
 
 	a->prev = a->cur;
 	a->cur = tmp;
 	a->at = now;
+	a->used = used_after;
+	a->procs = procs_after;
 	if (delta)
 		*delta = sum;
-	return delta && first ? INTP_CORE_REBASED : 0;
+	return none ? INTP_CORE_REBASED : 0;
+}
+
+/* Whether the counter can be read of a thread of the target. All of schedstat
+ * is 0 where the kernel does not count (CONFIG_SCHED_INFO). */
+static int tidacc_probe(tid_reader_fn rd)
+{
+	unsigned long long used;
+
+	if (target_cpu_ns(&used) < 0)
+		return -1;
+
+	int capped;
+	int n = collect_target_tids(tid_buf, (int)PORTABLE_MAX_TIDS, &capped);
+
+	for (int i = 0; i < n; i++) {
+		struct tid_ent e;
+
+		if (rd(tid_buf[i], &e) == 0 && e.cpu > 0)
+			return 0;
+	}
+	return -1;
 }
 
 static void tidacc_free(struct tidacc *a)
@@ -430,10 +526,10 @@ static int tidacc_init(struct tidacc *a, tid_reader_fn rd)
 	return 0;
 }
 
-/* Field 2 of /proc/<tid>/task/<tid>/schedstat: this thread's cumulative
+/* /proc/<tid>/task/<tid>/schedstat: this thread's CPU time and its cumulative
  * run-queue wait (ns). The /proc/<tid>/task/<tid> form resolves for any
  * TID, leader or not, without knowing its TGID. */
-static int read_tid_runqdelay(pid_t tid, unsigned long long *out)
+static int read_tid_runqdelay(pid_t tid, struct tid_ent *out)
 {
 	char path[80];
 
@@ -445,20 +541,20 @@ static int read_tid_runqdelay(pid_t tid, unsigned long long *out)
 	if (!f)
 		return -1;
 
-	unsigned long long run = 0, wait = 0;
-	int rc = (fscanf(f, "%llu %llu", &run, &wait) == 2) ? 0 : -1;
+	int rc = fscanf(f, "%llu %llu", &out->cpu, &out->val) == 2 ? 0 : -1;
 
 	fclose(f);
-	if (rc == 0)
-		*out = wait;
 	return rc;
 }
 
-/* nonvoluntary_ctxt_switches of /proc/<tid>/task/<tid>/status. */
-static int read_tid_nonvol(pid_t tid, unsigned long long *out)
+/* nonvoluntary_ctxt_switches of /proc/<tid>/task/<tid>/status, and the CPU
+ * time from schedstat. */
+static int read_tid_nonvol(pid_t tid, struct tid_ent *out)
 {
 	char path[80];
 
+	if (read_tid_runqdelay(tid, out) != 0)
+		return -1;
 	snprintf(path, sizeof(path), "/proc/%d/task/%d/status", (int)tid,
 		 (int)tid);
 
@@ -470,13 +566,10 @@ static int read_tid_nonvol(pid_t tid, unsigned long long *out)
 	char line[256];
 	int rc = -1;
 
-	while (fgets(line, sizeof(line), f)) {
-		if (sscanf(line, "nonvoluntary_ctxt_switches: %llu", out) ==
-		    1) {
+	while (rc != 0 && fgets(line, sizeof(line), f))
+		if (sscanf(line, "nonvoluntary_ctxt_switches: %llu",
+			   &out->val) == 1)
 			rc = 0;
-			break;
-		}
-	}
 	fclose(f);
 	return rc;
 }
@@ -751,15 +844,7 @@ static double schedstat_cpus;
 
 static int schedlat_pid_probe(void)
 {
-	int capped;
-	int n = collect_target_tids(tid_buf, (int)PORTABLE_MAX_TIDS, &capped);
-
-	if (n <= 0)
-		return -1;
-
-	unsigned long long v;
-
-	return read_tid_runqdelay(tid_buf[0], &v); /* CONFIG_SCHEDSTATS? */
+	return tidacc_probe(read_tid_runqdelay);
 }
 static int schedlat_pid_init(void)
 {
@@ -1294,15 +1379,7 @@ static struct tidacc psp_acc;
 
 static int psp_probe(void)
 {
-	int capped;
-	int n = collect_target_tids(tid_buf, (int)PORTABLE_MAX_TIDS, &capped);
-
-	if (n <= 0)
-		return -1;
-
-	unsigned long long v;
-
-	return read_tid_nonvol(tid_buf[0], &v);
+	return tidacc_probe(read_tid_nonvol);
 }
 static int psp_init(void)
 {

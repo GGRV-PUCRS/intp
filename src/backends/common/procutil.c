@@ -26,6 +26,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 #include <unistd.h>
 
 static const char *g_root = "";
@@ -796,7 +797,7 @@ static int usage_from(const char *cgroup_path, const char *file,
 
 	snprintf(path, sizeof(path), "%s/%s", cgroup_path, file);
 
-	FILE *f = fopen(path, "r");
+	FILE *f = procutil_open(path);
 
 	if (!f)
 		return -1;
@@ -814,6 +815,23 @@ int procutil_cgroup_cpu_usec(const char *cgroup_path, unsigned long long *usec)
 	if (usage_from(cgroup_path, "cpuacct.usage", "%llu", usec) != 0)
 		return -1;
 	*usec /= 1000; /* ns */
+	return 0;
+}
+
+int procutil_process_cpu_ns(pid_t pid, unsigned long long *ns)
+{
+	struct timespec ts;
+	clockid_t clock;
+	int rc = clock_getcpuclockid(pid, &clock);
+
+	if (rc != 0) {
+		errno = rc;
+		return -1;
+	}
+	if (clock_gettime(clock, &ts) != 0)
+		return -1;
+	*ns = (unsigned long long)ts.tv_sec * 1000000000ull +
+	      (unsigned long long)ts.tv_nsec;
 	return 0;
 }
 

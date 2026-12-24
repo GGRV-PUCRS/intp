@@ -168,6 +168,10 @@ int procutil_online_cpus(void);
  * That of cgroup v1 is where the cpuacct controller is. Returns 0 or -1. */
 int procutil_cgroup_cpu_usec(const char *cgroup_path, unsigned long long *usec);
 
+/* The CPU time of all threads of a process, in ns, with those that have ended.
+ * Returns 0, or -1 when there is no such process. */
+int procutil_process_cpu_ns(pid_t pid, unsigned long long *ns);
+
 /* CPUs available to a cgroup v2 path: the CPU count of its
  * cpuset.cpus.effective, or of the nearest ancestor's that has one (online
  * CPUs when none has), capped by the tightest cpu.max quota/period on the
