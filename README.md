@@ -69,7 +69,8 @@ source: without RDT, for example, `llcocc` repeats `llcmr`. Check
 ([METRICS.md](docs/METRICS.md)).
 
 The SBAC-PAD 2026 campaign bounds the engines' overhead within ±3 % on
-CPU and memory reference loads.
+CPU and memory reference loads. A network load can change more
+([METRICS.md](docs/METRICS.md#effect-on-the-load)).
 
 **Seven canonical metrics, plus an experimental portable set.** Behind
 `--experimental --portable-metrics`, intp also publishes eight
