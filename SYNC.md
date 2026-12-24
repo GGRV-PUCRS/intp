@@ -155,6 +155,8 @@ these defects too, and v3.3 where the item says so:
 - The BPF programs count apart the requests of loop devices and multipath
   ones, which the disks below show too
   ([ADR-0015](docs/design/0015-ebpf-blk-request-owner.md)). v3.3 counts both.
+- intp says when `blk` from the BPF programs is without the pmem disks of the
+  host, whose I/O does not come as requests. v3.3 reads 0 for them.
 - The resctrl groups are in the control groups that the target is in, and the
   whole host is every control group. v2.1 and v3.3 use the default one only.
 - A thread that another intp measures stays in its resctrl group. v2.1 takes

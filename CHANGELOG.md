@@ -35,15 +35,16 @@ ignored; both are marked **Breaking**. The pin stays at across-intp
   level, `llcocc` where it repeats `llcmr`, and `schedlat` from PSI. For a
   cgroup or processes it says that the counters of `llcmr` and `membw_est` can
   change a network load. It says when `blk` is of all disks although `--disk`
-  names one, or `netp` of all interfaces with `--iface`. It names what the
-  kernel does not measure in time: `nets` and `blk` without eBPF, which go by
-  its clock tick, `cpu` of the whole host when it was started with `nohz=off`,
-  `cpu` of a process or a cgroup on CPUs with `nohz_full`, and that of
-  real-time tasks from BPF programs before Linux 5.16. And it warns that
-  `schedlat` per thread can be far too high from Linux 6.12 on, which counts
-  some of the time that a thread slept as waiting. This goes for earlier
-  releases too. The status `degraded` and the notes that earlier entries here
-  speak of never reached any output.
+  names one, or `netp` of all interfaces with `--iface`, and when `blk` from
+  eBPF is without the `pmem` disks of the host. It names what the kernel does
+  not measure in time: `nets` and `blk` without eBPF, which go by its clock
+  tick, `cpu` of the whole host when it was started with `nohz=off`, `cpu` of
+  a process or a cgroup on CPUs with `nohz_full`, and that of real-time tasks
+  from BPF programs before Linux 5.16. And it warns that `schedlat` per thread
+  can be far too high from Linux 6.12 on, which counts some of the time that a
+  thread slept as waiting. This goes for earlier releases too. The status
+  `degraded` and the notes that earlier entries here speak of never reached
+  any output.
 - intp says when the last process of the target has ended.
 - `--print-schema` lists the metrics of plugins, each with its unit and the
   name of the plugin.
@@ -152,10 +153,15 @@ ignored; both are marked **Breaking**. The pin stays at across-intp
   third of its value.
 - `llcmr`, `membw_est` and `mbw` from the memory controllers count every CPU
   after one had been offline, as all but one are in a suspend. They left it
-  out to the end of the run.
+  out to the end of the run. For a cgroup, `llcmr` and `membw_est` still do
+  when it was back before the next sample.
 - `llcmr`, `membw_est` and `mbw` from the memory controllers work with the
   capability `CAP_PERFMON`. intp asked for root, so `intp-collector.service`,
-  which has a user of its own with that capability, went without them.
+  which has a user of its own with that capability, went without the memory
+  controllers, and without `llcmr` where eBPF did not give it.
+- `intp-collector.service` also starts on a host without RDT. It asked for
+  `/sys/fs/resctrl`, which is not there, so systemd ended it with the status
+  226/NAMESPACE.
 - `mbw` of the whole host counts every memory channel on AMD, from Zen to
   Zen 3. It counted one, which is an eighth on an EPYC. From Zen 4 on it
   comes from resctrl; intp counted the same event there, which is another one
@@ -214,9 +220,10 @@ ignored; both are marked **Breaking**. The pin stays at across-intp
   from BPF programs. They left those tasks out.
 - `blk` without eBPF read 0, and then 99 %, when `/proc/diskstats` could not
   be read, and 0 when the disk was gone or when the kernel counts nothing for it
-  (`queue/iostats` is 0). It is now unavailable, with a message in the last
-  case. Without `--disk` it also counts disks whose name ends in a digit, such
-  as `rbd0` and `nbd0`, and it counts an NVMe disk with several paths once.
+  (`queue/iostats` is 0, or it is a RAM disk). It is now unavailable, with a
+  message in the last case. Without `--disk` it also counts disks whose name
+  ends in a digit, such as `rbd0` and `nbd0`, and it counts an NVMe disk with
+  several paths once.
 - On Linux 5.0 to 5.17 and Red Hat Enterprise Linux 8, but not on the newest
   kernels of 8 and 9, `blk` without eBPF is no higher than the time that the
   requests took. These kernels count every clock tick in which one starts, so a
@@ -281,12 +288,13 @@ ignored; both are marked **Breaking**. The pin stays at across-intp
   are those of the cgroup. They were those of the whole host, and `schedthr`
   was missing.
 - `schedlat` and `psp` leave out what a thread did before it joined the
-  target. Without eBPF they have no value while the target has 16384 threads
-  or more. They were those of the first 16384. Nor have they one for a sample
-  in which a thread of the target ended, joined or left, since `/proc` keeps
-  nothing of what it did last. At an interval of 1 s they read about a quarter
-  of the right value with threads that live for 0.5 s, and a tenth to less than
-  a hundredth of it with 5 ms.
+  target. From `/proc`, which is also the default for a process target, they
+  have no value while the target has 16384 threads or more. They were those of
+  the first 16384. Nor have they one for a sample in which a thread of the
+  target ended, joined or left, since `/proc` keeps nothing of what it did
+  last. At an interval of 1 s they read about a quarter of the right value with
+  threads that live for 0.5 s, and a tenth to less than a hundredth of it with
+  5 ms.
 - `schedlat` and `psp` without eBPF count the threads of a cgroup that was
   empty when intp started. `psp` was unavailable to the end of the run, and
   `schedlat` came from PSI.

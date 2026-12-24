@@ -269,10 +269,13 @@ half of the time read 99\ %, except the backend
 which reads the first one. A network disk that this host serves itself, as
 nbd0, then counts as well as the disk that holds it. Most disks whose
 .I queue/iostats
-in sysfs is 0 cannot be measured. For a cgroup it selects only the ceiling:
-the I/O on every disk counts. The eBPF backend counts the requests of every
-disk, but for the whole host not those of loop devices and multipath ones,
-which the disks below them show too.
+in sysfs is 0 cannot be measured. For the
+.B cgroup
+backend it selects only the ceiling: the I/O on every disk counts, but not that
+on zram and RAM disks. The eBPF backend counts the requests of every disk, but
+for the whole host not those of loop devices and multipath ones, which the
+disks below them show too. It has nothing of pmem, zram and RAM disks, whose
+I/O does not come as requests, nor of a volume on one.
 .SS Experimental
 .TP
 .B \-\-experimental

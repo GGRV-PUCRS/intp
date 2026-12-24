@@ -307,35 +307,41 @@ model family:
   when this host serves it from a disk of its own, whose I/O then counts too:
   `--disk` avoids that. The kernel counts no I/O for a disk whose
   `queue/iostats` in sysfs is 0, the default for `pmem` disks, nor for a
-  partition of an NVMe disk with several paths. intp then leaves the disk out
-  and says so, and `blk` is unavailable when there is no other. (zram, bcache
-  and drbd count whatever `queue/iostats` is, as does the device mapper before
-  Linux 6.5.) `blk` is also unavailable for
-  one sample when a disk goes away. `cgroup_io_throughput` counts once what a
-  cgroup does on an LVM or LUKS volume or an md array, which the kernel adds
-  to the line of that device and to those of the disks below it. It can be too
-  low, by up to half, while the cgroup uses another partition of the same disk
-  and also writes to a volume whose writes are in its own line only. Such are
-  the volumes of dm-integrity with a journal, and those of LUKS on some
-  kernels (not on Linux 7.0, nor on the latest updates of 6.1, 6.6, 6.12, 6.18
-  and 6.19). The same goes for what a bcache device in `writethrough` mode
-  does not put in its cache. The root cgroup has no lines of its own, but the
-  counters of the disks, so without eBPF its `blk` is `io_ticks_util`.
-  `svctm_busy_fraction` leaves out loop devices and multipath ones (`dm-0`),
-  whose I/O is in the requests of the disks below them. For a cgroup the
-  kernel does not charge all that is written to a loop device to the disk that
-  holds its file, so with both models the larger of the two counts. `blk` can
-  then be too low, by up to half, while the cgroup uses another disk and also
-  writes to a loop device, or reads from one whose file is in memory. It is
-  twice as high for a loop device whose file is on another one, and up to
-  twice as high without eBPF for what is written to one without direct I/O,
-  the default of `losetup`: this counts when it is written and again when the
-  kernel brings it to the disk. (Without the `io` controller nothing that the
-  disk does for a loop device is charged to the cgroup, and
-  `svctm_busy_fraction` adds up the two.) The first model stops at 100 % and
-  the other two at 99 %, so none of them tells a full device from an
-  overloaded one. The campaign behind this split is in across-intp
-  `METRICS-ALIGNMENT.md`.
+  partition of an NVMe disk with several paths, and none for a RAM disk
+  whatever that flag is. intp then leaves the disk out and says so, and `blk`
+  is unavailable when there is no other. (zram, bcache and drbd count whatever
+  `queue/iostats` is, as does the device mapper before Linux 6.5.) `blk` is
+  also unavailable for one sample when a disk goes away.
+  `cgroup_io_throughput` counts once what a cgroup does on an LVM or LUKS
+  volume or an md array, which the kernel adds to the line of that device and
+  to those of the disks below it. It can be too low, by up to half, while the
+  cgroup uses another partition of the same disk and also writes to a volume
+  whose writes are in its own line only. Such are the volumes of dm-integrity
+  with a journal, and those of LUKS on some kernels (not on Linux 7.0, nor on
+  the latest updates of 6.1, 6.6, 6.12, 6.18 and 6.19). The same goes for what
+  a bcache device in `writethrough` mode does not put in its cache. The root
+  cgroup has no lines of its own, but the counters of the disks, so without
+  eBPF its `blk` is `io_ticks_util`. `svctm_busy_fraction` leaves out loop
+  devices and multipath ones (`dm-0`), whose I/O is in the requests of the
+  disks below them. It has nothing of `pmem0`, `zram0` and `ram0`, whose I/O
+  does not come as requests, nor of a volume on one of them. With
+  `--engine=stable` the whole host counts `pmem0` once its `queue/iostats` is
+  1, and `zram0` only with `--disk`. A cgroup then counts what it does on
+  `pmem0` and on a volume on `zram0` or `ram0`, but not on these two
+  themselves. No backend counts the files of a file system mounted with `dax`,
+  which are read and written as memory. For a cgroup the kernel does not
+  charge all that is written to a loop device to the disk that holds its file,
+  so with both models the larger of the two counts. `blk` can then be too low,
+  by up to half, while the cgroup uses another disk and also writes to a loop
+  device, or reads from one whose file is in memory. It is twice as high for a
+  loop device whose file is on another one, and up to twice as high without
+  eBPF for what is written to one without direct I/O, the default of
+  `losetup`: this counts when it is written and again when the kernel brings
+  it to the disk. (Without the `io` controller nothing that the disk does for
+  a loop device is charged to the cgroup, and `svctm_busy_fraction` adds up
+  the two.) The first model stops at 100 % and the other two at 99 %, so none
+  of them tells a full device from an overloaded one. The campaign behind this
+  split is in across-intp `METRICS-ALIGNMENT.md`.
 - **nets** per-cgroup exists only as the eBPF byte-share proxy
   (`softirq_byteshare_proxy`) — divergent **by design** from the
   system-wide softirq figure; parity tooling exempts it. It is that figure
@@ -418,8 +424,9 @@ sample or to serve, intp therefore says on stderr which values
   although `--disk` or `--iface` names one;
 - are of less: `netp` and `nets` of the sockets that were made in the
   cgroup, `blk` with eBPF without what the kernel writes back later, for a
-  cgroup without the `io` controller, and `blk` from `sysfs` of one disk only,
-  although no `--disk` is given;
+  cgroup without the `io` controller, `blk` with eBPF without the `pmem` disks
+  of the host, and `blk` from `sysfs` of one disk only, although no `--disk` is
+  given;
 - are not what the metric stands for: `llcmr` from other events than those
   for the last-level cache, `llcocc` that repeats it, and `schedlat` from
   PSI, the share of the time in which a task waited;
