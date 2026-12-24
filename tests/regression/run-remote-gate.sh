@@ -29,7 +29,11 @@
 #                    seconds before they stop the gate
 #     2 build        meson setup + compile + unit/integration suites
 #     3 live         root live suite (eBPF load-attach, threads of a
-#                    process target, ctxsw amplification gate <= 1.10)
+#                    process target, a shared PMU, a stopped intp, a target
+#                    cgroup that is created again, a target in a resctrl
+#                    control group, two intp for one target, a long
+#                    interface name, a loop device, ctxsw amplification
+#                    gate <= 1.10)
 #     4 smoke        7/7-metric smoke + multi-domain resctrl sanity +
 #                    RMID crash-reap check
 #     5 parity       cross-variant parity vs the in-repo v2.1 / v3.3
@@ -46,9 +50,8 @@
 #                    guest, mbw must read unavailable, llcocc must be the
 #                    miss-ratio proxy or unavailable (never an RDT
 #                    reading, never a bare 0), and llcmr must name its
-#                    event family (ADR-0012); AUTO must not pick the
-#                    eBPF llcmr, and the proxy must repeat llcmr in every
-#                    sample (ADR-0019)
+#                    event family (ADR-0012), and the proxy must repeat
+#                    llcmr in every sample (ADR-0019)
 #
 # Steps 1-6 (and 9 with a guest) green => the release may be tagged.
 # Any red => fix in intp first (the fix is then ported to the affected
@@ -466,8 +469,6 @@ if occ.get('available') and occ.get('backend') != 'proxy_from_miss_ratio':
 mr = m('llcmr')
 if mr.get('available') and mr.get('event_family') not in ('arch_cache_refs', 'll_read', 'vendor_raw'):
     bad.append('llcmr without event_family')
-if mr.get('backend') == 'ebpf_perf':
-    bad.append('AUTO picked the eBPF llcmr in a guest (ADR-0019 defers it)')
 for r in rows:
     vals = r.get('metrics', {})
     if 'system.interference.mbw' in vals:

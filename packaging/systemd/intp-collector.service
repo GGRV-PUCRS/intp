@@ -41,7 +41,9 @@ NoNewPrivileges=true
 # --- filesystem -----------------------------------------------------------
 ProtectHome=true
 ProtectSystem=strict
-ReadWritePaths=/sys/fs/resctrl
+# Without the "-" systemd does not start the service on a host without RDT,
+# which does not have this directory.
+ReadWritePaths=-/sys/fs/resctrl
 PrivateTmp=true
 ProtectKernelTunables=true
 ProtectKernelModules=true

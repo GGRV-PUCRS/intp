@@ -186,7 +186,7 @@ sample_cs "$B1" "$TMPD/base1"
 
 echo "[2/3] with $BIN ${INTP_ARGS:-} running (${DUR} s, after ${WARMUP} s to settle)"
 # INTP_ARGS lets the bisect harness vary the backend selection
-# (e.g. --disable-backend ebpf_perf) without editing this script.
+# (e.g. --disable-backend ebpf_svctm) without editing this script.
 # shellcheck disable=SC2086
 "$BIN" ${INTP_ARGS:-} --interval 1s --duration "$((WARMUP + DUR + 10))s" \
        > /tmp/intp-amplification.jsonl 2>/tmp/intp-amplification.log &

@@ -28,11 +28,13 @@ subdir('integration')
 #     meson test -C build --setup= --suite live
 # (the empty --setup= bypasses the excluding default setup), or via
 # the remote RDT gate. INTP_AMPL_SECONDS shortens the amplification
-# window for local runs (default 90 s).
+# window for local runs (default 90 s). They run one at a time: each
+# loads the host for what it measures, and one counts the BPF programs.
 test('live/ebpf-load-attach',
      find_program('regression/test-load-attach.sh'),
      args: [meson.project_build_root() / 'src/cli/intp'],
      suite: 'live',
+     is_parallel: false,
      timeout: 300,
 )
 
@@ -40,6 +42,63 @@ test('live/pid-threads',
      find_program('regression/test-pid-threads.sh'),
      args: [meson.project_build_root() / 'src/cli/intp'],
      suite: 'live',
+     is_parallel: false,
+     timeout: 120,
+)
+
+test('live/shared-pmu',
+     find_program('regression/test-shared-pmu.sh'),
+     args: [meson.project_build_root() / 'src/cli/intp'],
+     suite: 'live',
+     is_parallel: false,
+     timeout: 120,
+)
+
+test('live/held-up',
+     find_program('regression/test-held-up.sh'),
+     args: [meson.project_build_root() / 'src/cli/intp'],
+     suite: 'live',
+     is_parallel: false,
+     timeout: 120,
+)
+
+test('live/cgroup-restart',
+     find_program('regression/test-cgroup-restart.sh'),
+     args: [meson.project_build_root() / 'src/cli/intp'],
+     suite: 'live',
+     is_parallel: false,
+     timeout: 120,
+)
+
+test('live/control-group',
+     find_program('regression/test-control-group.sh'),
+     args: [meson.project_build_root() / 'src/cli/intp'],
+     suite: 'live',
+     is_parallel: false,
+     timeout: 120,
+)
+
+test('live/two-intps',
+     find_program('regression/test-two-intps.sh'),
+     args: [meson.project_build_root() / 'src/cli/intp'],
+     suite: 'live',
+     is_parallel: false,
+     timeout: 120,
+)
+
+test('live/altname',
+     find_program('regression/test-altname.sh'),
+     args: [meson.project_build_root() / 'src/cli/intp'],
+     suite: 'live',
+     is_parallel: false,
+     timeout: 120,
+)
+
+test('live/loop-device',
+     find_program('regression/test-loop.sh'),
+     args: [meson.project_build_root() / 'src/cli/intp'],
+     suite: 'live',
+     is_parallel: false,
      timeout: 120,
 )
 
@@ -47,5 +106,6 @@ test('live/ebpf-no-ctxsw-amplification',
      find_program('regression/test-no-ctxsw-amplification.sh'),
      args: [meson.project_build_root() / 'src/cli/intp'],
      suite: 'live',
+     is_parallel: false,
      timeout: 300,
 )

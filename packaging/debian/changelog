@@ -1,5 +1,5 @@
-intp (0.11.0-1) unstable; urgency=medium
+intp (0.12.0-1) unstable; urgency=medium
 
   * Initial release. (Closes: #1158791)
 
- -- André Sacilotto Santos <sacilotto.andre@gmail.com>  Wed, 23 Dec 2026 00:20:00 -0300
+ -- André Sacilotto Santos <sacilotto.andre@gmail.com>  Thu, 24 Dec 2026 13:09:47 -0300

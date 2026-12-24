@@ -102,8 +102,8 @@ exist today.)
   require a major-version bump and an ADR.
 - **`abi_min` / `abi_max`** lets a plugin built against e.g.
   ABI v3 declare it also works under v2; the loader accepts the plugin
-  when its range fits the ABI version of `libintp`. As of 0.11.0 it
-  compares `abi_min` only.
+  when its range includes the ABI version of `libintp`. Up to 0.11.0 it
+  compared `abi_min` only.
 
 CI runs `abidiff` against the latest release tag on pull requests that
 change the public headers or the library. Before 1.0 it only reports.

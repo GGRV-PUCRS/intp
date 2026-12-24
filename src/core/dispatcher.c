@@ -19,21 +19,63 @@
 
 #include <errno.h>
 #include <math.h>
+#include <signal.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
 
+#include "../backends/common/procutil.h"
 #include "../plugins/portable-metrics/portable.h"
 #include "core.h"
 #include "plugin_loader.h"
 
-static void timespec_add_ms(struct timespec *ts, uint32_t ms)
+static void timespec_add_ns(struct timespec *ts, int64_t ns)
 {
-	ts->tv_sec += ms / 1000u;
-	ts->tv_nsec += (long)(ms % 1000u) * 1000000L;
-	if (ts->tv_nsec >= 1000000000L) {
-		ts->tv_sec += ts->tv_nsec / 1000000000L;
-		ts->tv_nsec %= 1000000000L;
+	ns += ts->tv_nsec;
+	ts->tv_sec += ns / 1000000000;
+	ts->tv_nsec = ns % 1000000000;
+}
+
+/* Move the deadline that has just passed to the next one, a whole number of
+ * intervals later. Those that intp was held up past are left out: samples
+ * taken at once to make up for them would cover a few microseconds each.
+ * The next one covers half an interval at least. */
+static void advance_deadline(struct timespec *deadline, uint32_t interval_ms)
+{
+	struct timespec now;
+
+	clock_gettime(CLOCK_MONOTONIC, &now);
+
+	int64_t interval = (int64_t)interval_ms * 1000000;
+	int64_t late = (int64_t)(now.tv_sec - deadline->tv_sec) * 1000000000 +
+		       (now.tv_nsec - deadline->tv_nsec);
+
+	timespec_add_ns(deadline,
+			((late + interval / 2) / interval + 1) * interval);
+}
+
+/* A metric that was opened again, or a reading that was held up, has its
+ * baseline at the end of this sample, whose readings started at `began`.
+ * Leave at least half an interval until the next one: over next to no time a
+ * metric reads 0 or its maximum. Readings that always take long are no reason
+ * to: those of the next sample come as late. */
+static void leave_time(struct intp_ctx *ctx, double began)
+{
+	struct timespec now, *deadline = &ctx->next_deadline;
+	double before = intp_core_reopened() ? 0.0 : ctx->readings_sec;
+
+	ctx->readings_sec = intp_core_now() - began;
+	clock_gettime(CLOCK_MONOTONIC, &now);
+
+	int64_t interval = (int64_t)ctx->opts.interval_ms * 1000000;
+	int64_t left = (int64_t)(deadline->tv_sec - now.tv_sec) * 1000000000 +
+		       (deadline->tv_nsec - now.tv_nsec);
+
+	if (left <= 0 || left + (int64_t)(before * 1e9) < interval / 2) {
+		int64_t skipped = (interval / 2 - left) / interval + 1;
+
+		timespec_add_ns(deadline, skipped * interval);
 	}
 }
 
@@ -89,6 +131,38 @@ int intp_core_buf_append(struct intp_sample_buffer *buf, const char *name,
 	return 0;
 }
 
+/* See which processes of the target have ended, and say when none is left,
+ * once: what intp measures from then on is nothing. */
+static void look_at_target(struct intp_ctx *ctx)
+{
+	struct intp_core_target *t = &ctx->target;
+	bool gone = false;
+
+	if (t->cgroup_path)
+		return;
+	/* Another program can get the ID of one that is gone. The backends get
+	 * one that no process has. */
+	for (int i = 0; i < t->n_pids; i++) {
+		if (t->pids[i] == INTP_CORE_NO_PID ||
+		    kill(t->pids[i], 0) == 0 || errno != ESRCH)
+			continue;
+		t->pids[i] = INTP_CORE_NO_PID;
+		gone = true;
+	}
+	if (gone)
+		intp_core_target_set(t);
+	if (ctx->n_ended == t->n_pids)
+		return;
+	while (ctx->n_ended < t->n_pids &&
+	       procutil_process_has_ended(t->pids[ctx->n_ended]))
+		ctx->n_ended++;
+	if (ctx->n_ended == t->n_pids)
+		fprintf(stderr,
+			"intp: the target has ended; what starts later is not "
+			"measured (--cgroup follows a service that "
+			"restarts)\n");
+}
+
 /* Start the first interval now, for every metric at once. A backend takes
  * its baseline when it starts, but opening the counters of a process with
  * many threads takes a while, and a program may open the context long
@@ -96,18 +170,22 @@ int intp_core_buf_append(struct intp_sample_buffer *buf, const char *name,
  * and read high. The values read here are discarded. */
 static void start_first_interval(struct intp_ctx *ctx)
 {
-	double interval_sec = (double)ctx->opts.interval_ms / 1000.0;
 	struct intp_core_sample s;
+	double began = intp_core_now();
 
-	clock_gettime(CLOCK_MONOTONIC, &ctx->next_deadline);
-	timespec_add_ms(&ctx->next_deadline, ctx->opts.interval_ms);
-	ctx->deadline_armed = true;
-
+	intp_core_next_tick();
 	for (size_t m = 0; m < INTP_CORE_METRICS_COUNT; m++)
-		intp_core_read_metric(&ctx->sel[m], &s, interval_sec);
+		intp_core_read_metric(&ctx->sel[m], &s);
 	if (ctx->portable_enabled)
 		for (size_t i = 0; i < intp_portable_count(); i++)
-			intp_portable_read(i, &s, interval_sec);
+			intp_portable_read(i, &s);
+
+	/* The readings can take a while themselves. */
+	ctx->readings_sec = intp_core_now() - began;
+	clock_gettime(CLOCK_MONOTONIC, &ctx->next_deadline);
+	timespec_add_ns(&ctx->next_deadline,
+			(int64_t)ctx->opts.interval_ms * 1000000);
+	ctx->deadline_armed = true;
 }
 
 /**
@@ -131,15 +209,16 @@ int intp_core_sample(struct intp_ctx *ctx, struct intp_sample *out)
 		return -EINTR;
 	if (rc != 0)
 		return -rc;
-	timespec_add_ms(&ctx->next_deadline, ctx->opts.interval_ms);
+	advance_deadline(&ctx->next_deadline, ctx->opts.interval_ms);
+	intp_core_next_tick();
 
-	double interval_sec = (double)ctx->opts.interval_ms / 1000.0;
+	double began = intp_core_now();
 
 	ctx->buf.len = 0;
 	for (size_t m = 0; m < INTP_CORE_METRICS_COUNT; m++) {
 		struct intp_core_sample s;
 
-		intp_core_read_metric(&ctx->sel[m], &s, interval_sec);
+		intp_core_read_metric(&ctx->sel[m], &s);
 
 		if (s.status == INTP_CORE_UNAVAILABLE || isnan(s.value)) {
 			intp_core_buf_append(&ctx->buf,
@@ -164,7 +243,7 @@ int intp_core_sample(struct intp_ctx *ctx, struct intp_sample *out)
 			enum intp_unit unit = intp_portable_unit(i);
 			const char *name = intp_portable_name(i);
 
-			intp_portable_read(i, &s, interval_sec);
+			intp_portable_read(i, &s);
 
 			if (s.status == INTP_CORE_UNAVAILABLE ||
 			    isnan(s.value)) {
@@ -188,6 +267,8 @@ int intp_core_sample(struct intp_ctx *ctx, struct intp_sample *out)
 	/* Plugin metric-providers append last, under their own namespaces
 	 * (never system.interference.*; enforced at load). */
 	intp_plugin_sample_providers(ctx, &ctx->buf);
+	look_at_target(ctx);
+	leave_time(ctx, began);
 
 	clock_gettime(CLOCK_REALTIME, &ctx->sample.ts);
 	ctx->sample.host = ctx->host;

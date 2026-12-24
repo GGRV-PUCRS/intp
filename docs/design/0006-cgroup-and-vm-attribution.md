@@ -4,6 +4,7 @@
 - **Date:** 2026-06-10
 - **Deciders:** Lead maintainer
 - **As built:** the last section says where 0.11.0 differs
+- **Amended by:** [ADR-0021](0021-count-llc-events.md): `llcmr` counts with perf under eBPF too
 - **Related:** [ADR-0001](0001-backend-registry.md), [ADR-0010](0010-metric-semantic-models.md), across-intp `docs/DECISIONS-container.md` (C1–C15), `variants/v2.1-c-abi-cgroup/DESIGN.md`, `variants/v3.3-ebpf-core-cgroup/DESIGN.md`
 
 ## Context

@@ -45,7 +45,12 @@ changes unless the option is given.
   cgroup's own allotment, so a pinned container and a guest of the same
   size report on the same scale. Without a cgroup target the option has
   no effect.
-- The basis is read once when the backend starts, as in both variants.
+- The basis is read once when the backend starts, as in both variants. As
+  built in 0.12.0, it is read at every sample: through 0.11.0 a limit that
+  changed while intp ran did not count. The CPUs are those of the nearest
+  ancestor that has a `cpuset.cpus.effective`, the root of a cgroup namespace
+  counts too, and there is no value for a cgroup v1 directory, or while
+  cgroup v1 has the `cpu` or the `cpuset` controller.
 - Validation at this ADR (release/0.10.0-beta2, kernel 7.0, eBPF build
   with `-Dwerror=true`): 26 tests pass, including the unit cases on a
   fake cgroup tree and two CLI tests (a bad mode exits 2; the schema

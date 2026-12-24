@@ -13,14 +13,17 @@
 
 #include "core.h"
 
+#include <sys/stat.h>
+
+#include <dirent.h>
 #include <errno.h>
-#include <net/if.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
 
 #include "../backends/common/procutil.h"
+#include "../output/output.h"
 #include "../plugins/portable-metrics/portable.h"
 #include "detect.h"
 #include "plugin_loader.h"
@@ -87,6 +90,11 @@ static int add_process(struct intp_core_target *t, pid_t id)
 	return 0;
 }
 
+_Static_assert(sizeof(((struct intp_ctx *)0)->cgroup_path_buf) +
+			       sizeof("/cpuset.cpus.effective") <=
+		       PROCUTIL_CGROUP_FILE_LEN,
+	       "the files of the longest cgroup path need more room");
+
 /* Bind a cgroup and the processes of its whole subtree: under the cgroup v2
  * no-internal-processes rule a container cgroup (incus ".lxc", systemd
  * init.scope) lists no PIDs at its top, and an empty set sends per-task
@@ -97,13 +105,15 @@ static int bind_cgroup(struct intp_ctx *ctx, const char *path)
 	struct intp_core_target *t = &ctx->target;
 	char procs[sizeof(ctx->cgroup_path_buf) + 16];
 	size_t len = strlen(path);
+	struct stat sb;
 
 	if (len >= sizeof(ctx->cgroup_path_buf))
 		return -ENAMETOOLONG;
 	memcpy(ctx->cgroup_path_buf, path, len + 1);
 	snprintf(procs, sizeof(procs), "%s/cgroup.procs", ctx->cgroup_path_buf);
-	if (access(procs, F_OK) != 0)
+	if (stat(path, &sb) != 0 || access(procs, F_OK) != 0)
 		return -ENOENT;
+	ctx->cgroup = sb.st_ino;
 	t->cgroup_path = ctx->cgroup_path_buf;
 	t->n_pids = procutil_read_cgroup_procs_rec(t->cgroup_path, t->pids,
 						   INTP_CORE_MAX_PIDS);
@@ -143,11 +153,8 @@ static int resolve_target(struct intp_ctx *ctx, const struct intp_options *opts)
 		 * (ported v2.1 --target-vm semantics). */
 		if (!opts->target.tap_iface || !opts->target.tap_iface[0])
 			return -EINVAL;
-		/* Its name in sysfs: an alternative name is valid too. musl
-		 * cuts a longer one, which may be another's. */
-		if (strlen(opts->target.tap_iface) >= IF_NAMESIZE ||
-		    !if_indextoname(if_nametoindex(opts->target.tap_iface),
-				    ctx->tap_iface_buf))
+		if (procutil_iface_name(opts->target.tap_iface,
+					ctx->tap_iface_buf) != 0)
 			return -ENODEV;
 		t->tap_iface = ctx->tap_iface_buf;
 		t->kind = INTP_CORE_TARGET_VM;
@@ -163,9 +170,65 @@ static int resolve_target(struct intp_ctx *ctx, const struct intp_options *opts)
 	return 0;
 }
 
-int intp_core_open_ex(const struct intp_options *opts,
-		      const struct intp_core_extras *extras,
-		      struct intp_ctx **out)
+/* The operator's choices, for a core metric or for one of the portable
+ * provider, which has its own chains. A name that does not exist changes
+ * nothing, so say it. */
+static void disable_metric(struct intp_ctx *ctx, const char *name)
+{
+	if (intp_core_disable_metric(ctx, name) &&
+	    intp_portable_disable_metric(name))
+		fprintf(stderr,
+			"intp: --disable-metric %s: no such metric (see "
+			"--list-backends)\n",
+			name);
+}
+
+static void disable_backend(struct intp_ctx *ctx, const char *name)
+{
+	bool known = intp_portable_disable_backend(name) == 0;
+
+	/* intp_core_select() reads those of the core metrics from opts. */
+	for (size_t m = 0; m < INTP_CORE_METRICS_COUNT; m++) {
+		const struct intp_core_selection *sel = &ctx->sel[m];
+
+		for (int i = 0; i < sel->n_candidates; i++)
+			known |=
+				intp_core_names_backend(name, sel->metric,
+							sel->candidates[i]->id);
+	}
+	if (!known)
+		fprintf(stderr,
+			"intp: --disable-backend %s: no such backend in this "
+			"build (see --list-backends)\n",
+			name);
+}
+
+static void force_backend(struct intp_ctx *ctx, const struct intp_core_force *f)
+{
+	int rc = intp_core_force_backend(ctx, f->metric, f->backend_id);
+	const char *why = NULL;
+
+	if (rc == -ENOENT) {
+		rc = intp_portable_force(f->metric, f->backend_id);
+		if (rc == 0 && !ctx->portable_enabled)
+			why = " needs --experimental --portable-metrics";
+	}
+	if (rc == -ENOENT)
+		why = ": no such metric or backend (see --list-backends)";
+	else if (rc == -ECANCELED)
+		why = ": left out by --disable-metric or --disable-backend";
+	else if (rc)
+		why = " failed (probe rejected); keeping the selected backend";
+	if (why)
+		fprintf(stderr, "intp: --force-backend %s:%s%s\n", f->metric,
+			f->backend_id, why);
+}
+
+/* intp_core_open_ex(), or -ESTALE when the cgroup of the target went away
+ * meanwhile. */
+static int open_target(const struct intp_options *opts,
+		       const struct intp_core_extras *extras,
+		       struct intp_ctx **out)
 {
 	static const struct intp_options defaults;
 
@@ -183,11 +246,19 @@ int intp_core_open_ex(const struct intp_options *opts,
 	if (extras && extras->portable_metrics && !opts->experimental)
 		return -EPERM;
 
+	/* What a target is made of are processes, which intp looks up there. */
+	if ((opts->target.kind != INTP_TARGET_SYSTEM ||
+	     (extras && extras->n_pids > 0)) &&
+	    procutil_is_foreign())
+		return -EREMOTE;
+
 	struct intp_ctx *ctx = calloc(1, sizeof(*ctx));
 
 	if (!ctx)
 		return -ENOMEM;
 
+	/* What failed in the last sample of another context is tried again. */
+	intp_core_next_tick();
 	ctx->opts = *opts;
 	if (ctx->opts.interval_ms == 0)
 		ctx->opts.interval_ms = 1000;
@@ -278,12 +349,11 @@ int intp_core_open_ex(const struct intp_options *opts,
 		return rc;
 	}
 
-	if (extras && extras->disabled_metrics) {
-		const char *const *p;
-
-		for (p = extras->disabled_metrics; *p; p++)
-			intp_core_disable_metric(ctx, *p);
-	}
+	for (const char *const *p = extras ? extras->disabled_metrics : NULL;
+	     p && *p; p++)
+		disable_metric(ctx, *p);
+	for (const char *const *p = ctx->opts.disabled_backends; p && *p; p++)
+		disable_backend(ctx, *p);
 
 	/* Selection or init binding nothing is not an open() failure:
 	 * the context stays introspectable (--print-schema explains why
@@ -293,50 +363,23 @@ int intp_core_open_ex(const struct intp_options *opts,
 	/* Operator forcing overrides the selection before init (the
 	 * v2.1 flow: --force-backend falls back to normal selection
 	 * when the forced backend's probe rejects). */
-	if (extras) {
-		for (size_t i = 0; i < extras->n_forces; i++) {
-			const struct intp_core_force *fc = &extras->forces[i];
-
-			int frc = intp_core_force_backend(ctx, fc->metric,
-							  fc->backend_id);
-
-			/* A system.portable.* metric is forced in its
-			 * own provider, below. */
-			if (frc == -ENOENT &&
-			    intp_portable_force(fc->metric, fc->backend_id) ==
-				    0) {
-				if (!ctx->portable_enabled)
-					fprintf(stderr,
-						"intp: --force-backend %s:%s "
-						"needs --experimental "
-						"--portable-metrics\n",
-						fc->metric, fc->backend_id);
-				continue;
-			}
-			if (frc == -ENOENT)
-				fprintf(stderr,
-					"intp: --force-backend %s:%s: no such "
-					"metric or backend (see "
-					"--list-backends)\n",
-					fc->metric, fc->backend_id);
-			else if (frc != 0)
-				fprintf(stderr,
-					"intp: --force-backend %s:%s failed "
-					"(probe rejected); keeping the "
-					"selected backend\n",
-					fc->metric, fc->backend_id);
-		}
-	}
+	for (size_t i = 0; extras && i < extras->n_forces; i++)
+		force_backend(ctx, &extras->forces[i]);
 
 	(void)intp_core_init_backends(ctx);
 
 	/* Portable-metrics provider (ADR-0009): probe + init its own
 	 * fallback chains after the core backends, only when enabled.
 	 * Metrics that bind nothing read as unavailable, never zero. */
-	if (ctx->portable_enabled)
-		(void)intp_portable_select_and_init();
-	else
-		intp_portable_force_clear();
+	if (!ctx->portable_enabled)
+		intp_portable_forget_choices();
+	else if (intp_portable_select_and_init() == 0)
+		ctx->n_active++; /* one or more */
+
+	if (intp_core_target_cgroup() != ctx->cgroup) {
+		intp_core_close(ctx);
+		return -ESTALE;
+	}
 
 	for (size_t m = 0; m < INTP_CORE_METRICS_COUNT; m++) {
 		ctx->schema[m].name = intp_core_metric_names[m];
@@ -364,11 +407,31 @@ int intp_core_open_ex(const struct intp_options *opts,
 	intp_plugin_load_all(ctx, ctx->opts.plugin_dirs,
 			     extras ? extras->enabled_plugins : NULL,
 			     ctx->opts.disabled_plugins);
+
+	size_t own = ctx->schema_len;
+
 	intp_plugin_merge_schema(ctx);
+	if (ctx->schema_len > own)
+		ctx->n_active++; /* the metrics of plugins */
 
 	g_open_ctx = ctx;
 	*out = ctx;
 	return 0;
+}
+
+int intp_core_open_ex(const struct intp_options *opts,
+		      const struct intp_core_extras *extras,
+		      struct intp_ctx **out)
+{
+	int rc = -ESTALE;
+
+	/* To open takes a while, and a service may restart just then. What was
+	 * opened is of the old cgroup, or was chosen while there was none, for
+	 * the whole host: start over with the new one. Not without end: one
+	 * that cannot start may be restarted all the time. */
+	for (int i = 0; rc == -ESTALE && i < 5; i++)
+		rc = open_target(opts, extras, out);
+	return rc;
 }
 
 int intp_core_open(const struct intp_options *opts, struct intp_ctx **out)
@@ -394,34 +457,11 @@ void intp_core_close(struct intp_ctx *ctx)
 /* JSON schema dump                                                          */
 /* ------------------------------------------------------------------------ */
 
-static void json_escape(FILE *f, const char *s)
-{
-	for (; s && *s; s++) {
-		switch (*s) {
-		case '"':
-			fputs("\\\"", f);
-			break;
-		case '\\':
-			fputs("\\\\", f);
-			break;
-		case '\n':
-			fputs("\\n", f);
-			break;
-		case '\t':
-			fputs("\\t", f);
-			break;
-		default:
-			fputc(*s, f);
-			break;
-		}
-	}
-}
-
 /* Defined in the mbw backend: "imc_sysfs_alias", "imc_fixed_skx", or NULL
  * when the uncore IMC backend is not active (ADR-0016). */
 extern const char *intp_mbw_event_encoding(void);
 
-/* --print-schema: what a backend without a scope of its own measures. */
+/* What a backend without a scope of its own measures. */
 static const char *target_scope(const struct intp_core_target *t)
 {
 	if (t->cgroup_path)
@@ -443,7 +483,7 @@ static void print_mbw_ceiling(FILE *f, const struct intp_ctx *ctx)
 	fprintf(f, "      \"ceiling_bps\": %ld,\n",
 		detect_memory_bandwidth_max_bps());
 	fprintf(f, "      \"ceiling_source\": \"");
-	json_escape(f, detect_memory_bandwidth_source());
+	intp_json_text(f, detect_memory_bandwidth_source());
 	fprintf(f, "\",\n");
 	fprintf(f, "      \"ceiling_fallback\": %s,\n",
 		detect_memory_bandwidth_is_fallback() ? "true" : "false");
@@ -466,27 +506,353 @@ static void print_cpu_norm(FILE *f, const struct intp_ctx *ctx,
 		fprintf(f, "      \"normalization_cpus\": %.2f,\n", cap);
 		return;
 	}
-	long n = sysconf(_SC_NPROCESSORS_ONLN);
-
 	fprintf(f, "      \"normalization\": \"online\",\n");
-	fprintf(f, "      \"normalization_cpus\": %ld,\n", n > 0 ? n : 1);
+	fprintf(f, "      \"normalization_cpus\": %d,\n",
+		procutil_online_cpus());
 }
 
-/* --print-schema: how the eBPF blk backend decides that a request is the
- * cgroup target's (ADR-0015). The request owner (bio blkcg) when the target
- * has its own io controller, else the submitting task; the loader reads the
- * same file once at attach. */
-static void print_blk_attribution(FILE *f, const struct intp_ctx *ctx,
-				  const struct intp_core_backend *b)
+/* Whether b is one of the BPF programs and measures the target cgroup. */
+static bool is_ebpf_of_cgroup(const struct intp_core_backend *b, const char *id)
+{
+	return strcmp(b->id, id) == 0 && b->scope &&
+	       strcmp(b->scope, "cgroup") == 0;
+}
+
+/* How the eBPF blk backend decides that a request is the cgroup target's
+ * (ADR-0015). The request owner (bio blkcg) when the target has its own io
+ * controller, else the submitting task; the loader reads the same file once
+ * at attach. NULL for another backend. */
+static const char *blk_attribution(const struct intp_ctx *ctx,
+				   const struct intp_core_backend *b)
 {
 	const char *cg = ctx->target.cgroup_path;
 
-	if (!cg || strcmp(b->id, "ebpf_svctm") != 0 || !b->scope ||
-	    strcmp(b->scope, "cgroup") != 0)
+	if (!cg || !is_ebpf_of_cgroup(b, "ebpf_svctm"))
+		return NULL;
+	return procutil_cgroup_has_controller(cg, "io") == 1 ? "request_owner"
+							     : "submitter";
+}
+
+/* The metrics that a backend of the whole host serves although intp has a
+ * target. The root cgroup has all processes. */
+static void print_host_metrics(FILE *f, const struct intp_ctx *ctx)
+{
+	const char *cgroup = ctx->target.cgroup_path;
+	bool any = false;
+
+	if (ctx->opts.target.kind == INTP_TARGET_SYSTEM ||
+	    (cgroup && procutil_cgroup_is_root(cgroup)))
 		return;
-	fprintf(f, "      \"attribution\": \"%s\",\n",
-		procutil_cgroup_has_controller(cg, "io") == 1 ? "request_owner"
-							      : "submitter");
+	for (size_t m = 0; m < INTP_CORE_METRICS_COUNT; m++) {
+		const struct intp_core_backend *b = ctx->sel[m].active;
+		const char *scope =
+			b && b->scope ? b->scope : target_scope(&ctx->target);
+
+		if (!b || strcmp(scope, "system") != 0)
+			continue;
+		fprintf(f, "%s%s",
+			any ? ", " : "intp: ", intp_core_metric_short_names[m]);
+		any = true;
+	}
+	for (size_t i = 0; ctx->portable_enabled && i < intp_portable_count();
+	     i++) {
+		if (!intp_portable_of_host(i))
+			continue;
+		fprintf(f, "%s%s", any ? ", " : "intp: ",
+			strrchr(intp_portable_name(i), '.') + 1);
+		any = true;
+	}
+	if (any)
+		fprintf(f, ": of the whole host, not only of the target\n");
+}
+
+/* What 100 % of the metric is, when that is a guess. */
+static void print_guess(FILE *f, const struct intp_core_target *t,
+			const char *metric, const char *backend)
+{
+	if (strcmp(metric, "netp") == 0 && t->nic_speed_bps_override <= 0) {
+		const char *iface = t->iface && t->iface[0]
+					    ? t->iface
+					    : detect_default_iface();
+
+		if (detect_nic_speed_bps(iface) <= 0)
+			fprintf(f,
+				"intp: netp: 100 %% is a guess, 1 Gbit/s: the "
+				"speed of %s is not known (--nic-speed-bps "
+				"sets it)\n",
+				iface[0] ? iface : "the network");
+	}
+	if (strcmp(metric, "blk") == 0 && strcmp(backend, "cgroup") == 0 &&
+	    t->disk_bw_max_bps_override <= 0) {
+		long bps = detect_disk_max_bps(t->disk);
+
+		fprintf(f,
+			"intp: blk: 100 %% is a guess, %ld MB/s%s "
+			"(--disk-bw-max-bps sets it)\n",
+			bps > 0 ? bps / 1000000 : 500,
+			bps > 0 ? " for this kind of disk" : "");
+	}
+	if (strcmp(metric, "mbw") == 0 && t->mem_bw_max_bps_override <= 0 &&
+	    detect_memory_bandwidth_is_fallback())
+		fprintf(f,
+			"intp: mbw: 100 %% is a guess, %s (--mem-bw-max-bps "
+			"sets it)\n",
+			detect_memory_bandwidth_source());
+}
+
+/* While a CPU has counters of a cgroup, the kernel does extra work at each
+ * change of cgroup there, and with those of a process at each change to or
+ * from one of its threads. This changes a load that goes idle very often
+ * (ADR-0021). Counters of the whole host do not. */
+static void print_target_counters(FILE *f, const struct intp_ctx *ctx)
+{
+	bool any = false;
+
+	if (strcmp(target_scope(&ctx->target), "system") == 0)
+		return;
+	for (size_t m = 0; m < INTP_CORE_METRICS_COUNT; m++) {
+		if (!ctx->sel[m].active ||
+		    strcmp(intp_core_metric_short_names[m], "llcmr") != 0)
+			continue;
+		fprintf(f, "intp: llcmr");
+		any = true;
+	}
+	for (size_t i = 0; ctx->portable_enabled && i < intp_portable_count();
+	     i++) {
+		if (!intp_portable_backend(i) ||
+		    !strstr(intp_portable_name(i), "membw_est"))
+			continue;
+		fprintf(f, "%smembw_est", any ? ", " : "intp: ");
+		any = true;
+	}
+	if (any)
+		fprintf(f, ": the counters can change a network load, and then "
+			   "read too low\n");
+}
+
+static bool is_blk_by_kernel(const struct intp_core_backend *b)
+{
+	return strcmp(b->metric, "blk") == 0 &&
+	       (strcmp(b->id, "diskstats") == 0 || strcmp(b->id, "sysfs") == 0);
+}
+
+static bool disk_has(const char *disk, const char *file)
+{
+	char path[128];
+
+	return detect_disk_path(path, sizeof(path), disk, file) == 0 &&
+	       procutil_access(path, F_OK) == 0;
+}
+
+/* Where the busy time that the kernel has of a disk is wrong. */
+static void print_disk_time(FILE *f, const char *disk)
+{
+	if (detect_disk_time_old()) {
+		fprintf(f, "intp: blk: can be far too high or far too low on "
+			   "Linux before 5.0\n");
+		return;
+	}
+	if (detect_disk_time_late()) {
+		fprintf(f, "intp: blk: can be too high for short requests that "
+			   "come several at a time, too low for long ones, and "
+			   "too high when these end\n");
+		return;
+	}
+	if (!detect_kernel_before(5, 18) && detect_kernel_before(6, 10))
+		fprintf(f, "intp: blk: can be far too high or far too low on "
+			   "Linux 5.18 to 6.9 without the stable updates of "
+			   "mid-2024\n");
+	if (disk && disk[0] && disk_has(disk, "partition"))
+		fprintf(f, "intp: blk: too high when several requests start at "
+			   "the same moment after a pause\n");
+	else
+		fprintf(f, "intp: blk: too low while several partitions of a "
+			   "disk are in use at a time, and too high or too low "
+			   "when several requests start at the same moment "
+			   "after a pause\n");
+}
+
+/* What the kernel knows only by its clock tick: the time in softirqs, how
+ * long a disk was busy, and with nohz=off how long a CPU was idle. Where blk
+ * goes by the time of the requests, the kernel counts only that of what has no
+ * queue of its own so, such as a volume or an array. */
+static bool is_by_tick(const struct intp_ctx *ctx,
+		       const struct intp_core_backend *b)
+{
+	const char *disk = ctx->target.disk;
+
+	if (strcmp(b->id, "procfs_system") == 0)
+		return detect_nohz_off();
+	return strcmp(b->id, "procfs_softirq") == 0 ||
+	       (is_blk_by_kernel(b) &&
+		(!detect_disk_time_late() ||
+		 (disk && disk[0] && !disk_has(disk, "mq") &&
+		  !disk_has(disk, "../mq"))));
+}
+
+/* When b counts all disks or interfaces although one is given, or only one
+ * disk although none is. */
+static void print_all_counted(FILE *f, const struct intp_ctx *ctx,
+			      const struct intp_core_selection *sel)
+{
+	static const char stable[] = " (it does with --engine=stable)";
+	const struct intp_core_backend *b = sel->active;
+	const char *scope = b->scope ? b->scope : "";
+	bool blk = strcmp(b->metric, "blk") == 0;
+	bool netp = strcmp(b->metric, "netp") == 0;
+	bool disk = ctx->target.disk && ctx->target.disk[0];
+	bool iface = ctx->target.iface && ctx->target.iface[0];
+	/* --force-backend goes before --engine. */
+	bool host = strcmp(scope, "system") == 0 && sel->forced != b;
+	/* A backend that counts all disks leaves these out, and none counts a
+	 * RAM disk. */
+	bool ram = disk && strncmp(ctx->target.disk, "ram", 3) == 0;
+	bool zram = disk && strncmp(ctx->target.disk, "zram", 4) == 0;
+	char first[64];
+
+	if (blk && disk && !is_blk_by_kernel(b))
+		fprintf(f,
+			"intp: blk: of all disks%s, --disk does not pick "
+			"one%s\n",
+			ram || zram ? " but zram and RAM disks" : "",
+			host && !ram ? stable : "");
+	if (blk && !disk && strcmp(b->id, "sysfs") == 0 &&
+	    detect_default_disk(first, sizeof(first)) == 0)
+		fprintf(f, "intp: blk: only of %s (--disk picks another one)\n",
+			first);
+	/* A process can have a network namespace of its own. Of that the other
+	 * engine counts all interfaces, too. */
+	if (netp && iface &&
+	    (strcmp(b->id, "cgroup") == 0 ||
+	     (strcmp(b->id, "ebpf_bytes") == 0 && strcmp(scope, "vm") != 0)))
+		fprintf(f,
+			"intp: netp: of all interfaces, --iface does not "
+			"pick one%s\n",
+			host && ctx->opts.target.kind == INTP_TARGET_SYSTEM
+				? stable
+				: "");
+}
+
+/* The BPF programs count requests, which a pmem disk does not have. Nor do
+ * zram and RAM disks, but without --disk no backend counts these. */
+static void print_pmem(FILE *f, const struct intp_core_backend *b)
+{
+	DIR *d = strcmp(b->id, "ebpf_svctm") == 0
+			 ? procutil_opendir("/sys/block")
+			 : NULL;
+	bool any = false;
+
+	for (struct dirent *e; d && !any && (e = readdir(d));)
+		any = strncmp(e->d_name, "pmem", 4) == 0;
+	if (d)
+		closedir(d);
+	if (any)
+		fprintf(f, "intp: blk: without the pmem disks, whose I/O the "
+			   "BPF programs do not see\n");
+}
+
+static void print_by_tick(FILE *f, const struct intp_ctx *ctx)
+{
+	const char *disk = ctx->target.disk, *but = "";
+	bool any = false;
+
+	for (size_t m = 0; m < INTP_CORE_METRICS_COUNT; m++) {
+		const struct intp_core_backend *b = ctx->sel[m].active;
+
+		if (!b || !is_by_tick(ctx, b))
+			continue;
+		fprintf(f, "%s%s",
+			any ? ", " : "intp: ", intp_core_metric_short_names[m]);
+		any = true;
+		if (is_blk_by_kernel(b) && disk && disk[0])
+			but = strncmp(disk, "zram", 4) == 0 ||
+					      strncmp(disk, "pmem", 4) == 0 ||
+					      strncmp(disk, "ram", 3) == 0
+				      ? ", but not the I/O of zram, pmem and "
+					"RAM disks"
+				      : ", but blk only of all disks";
+	}
+	if (any)
+		fprintf(f,
+			": by the clock tick of the kernel: short work in step "
+			"with it can read 0 or far too much (eBPF measures "
+			"it%s)\n",
+			but);
+}
+
+/* When the kernel does not bring the CPU time of all tasks up to date in time
+ * for a sample. That of the whole host goes by the idle time instead. */
+static void print_cpu_time(FILE *f, const char *backend)
+{
+	if (strcmp(backend, "ebpf_sched") == 0 && detect_kernel_before(5, 16))
+		fprintf(f, "intp: cpu: without real-time tasks, which Linux "
+			   "reports from 5.16 on\n");
+	if (strcmp(backend, "procfs_system") != 0 && detect_nohz_full())
+		fprintf(f, "intp: cpu: brought up to date only about once a "
+			   "second on the CPUs with nohz_full\n");
+}
+
+void intp_core_print_caveats(FILE *f, const struct intp_ctx *ctx)
+{
+	const char *family = intp_llcmr_event_family();
+
+	print_host_metrics(f, ctx);
+	print_target_counters(f, ctx);
+	print_by_tick(f, ctx);
+	for (size_t m = 0; m < INTP_CORE_METRICS_COUNT; m++) {
+		const struct intp_core_backend *b = ctx->sel[m].active;
+		const char *metric = intp_core_metric_short_names[m];
+
+		if (!b)
+			continue;
+		print_guess(f, &ctx->target, metric, b->id);
+		print_all_counted(f, ctx, &ctx->sel[m]);
+		print_pmem(f, b);
+		/* The raw codes, which are for Intel, count the same. */
+		if (strcmp(metric, "llcmr") == 0 && family &&
+		    strcmp(family, "ll_read") != 0)
+			fprintf(f, "intp: llcmr: %s\n",
+				detect_cached()->vendor == VENDOR_INTEL
+					? "from the generic cache events, not "
+					  "comparable with other hosts"
+					: "not of the last-level cache, which "
+					  "the cores of this CPU do not count");
+		if (strcmp(b->id, "procfs_throughput") == 0)
+			fprintf(f, "intp: nets: a guess by the number of "
+				   "packets, 1 us for each\n");
+		if (b->model &&
+		    strcmp(b->model, "softirq_byteshare_proxy") == 0)
+			fprintf(f, "intp: nets: a guess by the bytes of the "
+				   "sockets that were made in the cgroup\n");
+		if (strcmp(metric, "netp") == 0 && strcmp(b->id, "cgroup") == 0)
+			fprintf(f, "intp: netp: of all processes in the "
+				   "network namespace of the target\n");
+		if (is_ebpf_of_cgroup(b, "ebpf_bytes"))
+			fprintf(f, "intp: netp: only of the sockets that were "
+				   "made in the cgroup\n");
+
+		const char *by = blk_attribution(ctx, b);
+
+		if (by && strcmp(by, "submitter") == 0)
+			fprintf(f, "intp: blk: without what the kernel writes "
+				   "back later, since the cgroup has no io "
+				   "controller\n");
+		if (is_blk_by_kernel(b))
+			print_disk_time(f, ctx->target.disk);
+		if (strcmp(b->id, "proxy_from_miss_ratio") == 0)
+			fprintf(f, "intp: llcocc: repeats llcmr, it is not the "
+				   "occupancy of the cache\n");
+		if (strcmp(metric, "cpu") == 0)
+			print_cpu_time(f, b->id);
+	}
+	for (size_t i = 0; ctx->portable_enabled && i < intp_portable_count();
+	     i++) {
+		const char *note = intp_portable_note(i);
+
+		if (note)
+			fprintf(f, "intp: %s: %s\n",
+				strrchr(intp_portable_name(i), '.') + 1, note);
+	}
 }
 
 static const char *target_kind_str(const struct intp_ctx *ctx)
@@ -533,6 +899,21 @@ const char *intp_core_metric_help(const char *name)
 	return (s && s->description) ? s->description : "";
 }
 
+/* Begin the entry of a metric that is not one of the seven. intp has
+ * nothing to say about the stability (NULL) of those of a plugin. */
+static void print_metric(FILE *f, const struct intp_metric_schema *s,
+			 const char *stability)
+{
+	fprintf(f, ",\n    \"");
+	intp_json_text(f, s->name);
+	fprintf(f, "\": {\n      \"unit\": \"%s\",\n", intp_unit_name(s->unit));
+	if (stability)
+		fprintf(f, "      \"stability\": \"%s\",\n", stability);
+	fprintf(f, "      \"description\": \"");
+	intp_json_text(f, s->description);
+	fprintf(f, "\",\n");
+}
+
 int intp_core_print_schema(struct intp_ctx *ctx, int fd)
 {
 	if (!ctx || fd < 0)
@@ -556,7 +937,7 @@ int intp_core_print_schema(struct intp_ctx *ctx, int fd)
 	fprintf(f, "  \"intp_version\": \"%s\",\n", intp_version_string());
 	fprintf(f, "  \"schema_version\": \"%s\",\n", INTP_SCHEMA_VERSION_STR);
 	fprintf(f, "  \"host\": \"");
-	json_escape(f, ctx->host);
+	intp_json_text(f, ctx->host);
 	fprintf(f, "\",\n");
 
 	fprintf(f, "  \"target\": { \"kind\": \"%s\"", target_kind_str(ctx));
@@ -565,7 +946,7 @@ int intp_core_print_schema(struct intp_ctx *ctx, int fd)
 		fprintf(f, ", \"pid\": %d", (int)ctx->opts.target.pid);
 	if (ctx->opts.target.kind == INTP_TARGET_CGROUP) {
 		fprintf(f, ", \"cgroup\": \"");
-		json_escape(f, ctx->cgroup_path_buf);
+		intp_json_text(f, ctx->cgroup_path_buf);
 		fprintf(f, "\"");
 	}
 	fprintf(f, " },\n");
@@ -579,7 +960,7 @@ int intp_core_print_schema(struct intp_ctx *ctx, int fd)
 		const struct intp_core_selection *sel = &ctx->sel[m];
 		const struct intp_core_backend *b = sel->active;
 
-		fprintf(f, "    \"%s\": {\n", sel->full_name);
+		fprintf(f, "%s    \"%s\": {\n", m ? ",\n" : "", sel->full_name);
 		fprintf(f, "      \"unit\": \"%s\",\n",
 			intp_unit_name(INTP_UNIT_RATIO));
 		/* Stability per ADR-0008, sourced internally: the seven
@@ -587,7 +968,7 @@ int intp_core_print_schema(struct intp_ctx *ctx, int fd)
 		 * experimental until its validation campaign passes. */
 		fprintf(f, "      \"stability\": \"stable\",\n");
 		fprintf(f, "      \"description\": \"");
-		json_escape(f, metric_descriptions[m]);
+		intp_json_text(f, metric_descriptions[m]);
 		fprintf(f, "\",\n");
 		fprintf(f, "      \"available\": %s,\n", b ? "true" : "false");
 		if (sel->disabled)
@@ -615,56 +996,66 @@ int intp_core_print_schema(struct intp_ctx *ctx, int fd)
 				print_mbw_ceiling(f, ctx);
 			if (strcmp(metric, "cpu") == 0)
 				print_cpu_norm(f, ctx, b);
-			if (strcmp(metric, "blk") == 0)
-				print_blk_attribution(f, ctx, b);
+
+			const char *by = blk_attribution(ctx, b);
+
+			if (by)
+				fprintf(f, "      \"attribution\": \"%s\",\n",
+					by);
 		}
 		fprintf(f, "      \"rejected\": [");
-		for (int r = 0; r < sel->n_rejected; r++) {
+		int n = 0;
+
+		for (int i = 0; i < sel->n_candidates; i++) {
+			if (!sel->rejected[i])
+				continue;
 			fprintf(f,
 				"%s\n        { \"backend\": \"%s\", "
 				"\"reason\": \"",
-				r ? "," : "", sel->rejected[r].backend->id);
-			json_escape(f, sel->rejected[r].reason);
+				n++ ? "," : "", sel->candidates[i]->id);
+			intp_json_text(f, sel->rejected[i]);
 			fprintf(f, "\" }");
 		}
-		fprintf(f, "%s]\n", sel->n_rejected ? "\n      " : "");
-		fprintf(f, "    }%s\n",
-			(m + 1 < INTP_CORE_METRICS_COUNT ||
-			 ctx->portable_enabled)
-				? ","
-				: "");
+		fprintf(f, "%s]\n    }", n ? "\n      " : "");
 	}
 
 	/* system.portable.* (ADR-0009): present only when the provider
 	 * is enabled; every entry is marked experimental (ADR-0008). */
-	if (ctx->portable_enabled) {
-		size_t n = intp_portable_count();
+	for (size_t i = 0; ctx->portable_enabled && i < intp_portable_count();
+	     i++) {
+		const char *backend = intp_portable_backend(i);
 
-		for (size_t i = 0; i < n; i++) {
-			const struct intp_metric_schema *s =
-				&ctx->schema[INTP_CORE_METRICS_COUNT + i];
+		print_metric(f, &ctx->schema[INTP_CORE_METRICS_COUNT + i],
+			     "experimental");
+		fprintf(f, "      \"available\": %s",
+			backend ? "true" : "false");
+		if (intp_portable_disabled(i))
+			fprintf(f, ",\n      \"disabled\": true");
+		if (backend)
+			fprintf(f, ",\n      \"backend\": \"%s\"", backend);
+		fprintf(f, "\n    }");
+	}
 
-			fprintf(f, "    \"%s\": {\n", s->name);
-			fprintf(f, "      \"unit\": \"%s\",\n",
-				intp_unit_name(s->unit));
-			fprintf(f, "      \"stability\": \"experimental\",\n");
-			fprintf(f, "      \"description\": \"");
-			json_escape(f, s->description);
-			fprintf(f, "\",\n");
+	const struct intp_plugin_set *set = ctx->plugins;
 
-			const char *pb = intp_portable_backend(i);
+	for (size_t i = 0; set && i < set->n_providers; i++) {
+		const struct intp_plugin_descriptor *plugin =
+			set->providers[i].desc;
 
-			fprintf(f, "      \"available\": %s",
-				pb ? "true" : "false");
-			if (pb)
-				fprintf(f, ",\n      \"backend\": \"%s\"", pb);
-			fprintf(f, "\n    }%s\n", (i + 1 < n) ? "," : "");
+		for (const struct intp_metric_schema *s = plugin->metrics;
+		     s && s->name; s++) {
+			print_metric(f, s, NULL);
+			fprintf(f, "      \"available\": true,\n"
+				   "      \"plugin\": \"");
+			intp_json_text(f, plugin->name);
+			fprintf(f, "\"\n    }");
 		}
 	}
 
-	fprintf(f, "  }\n");
-	fprintf(f, "}\n");
+	fprintf(f, "\n  }\n}\n");
+
+	int rc = intp_output_flush(f) == 0 ? 0 : -errno;
 
 	fclose(f);
-	return 0;
+	return rc;
 }

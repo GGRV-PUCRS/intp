@@ -39,13 +39,7 @@ command -v "$BPFTOOL" >/dev/null 2>&1 || BPFTOOL=/usr/sbin/bpftool
 # programs went 0 -> 15 -> 0 across the run. These are the program
 # function names from intp_agg.bpf.c, truncated to the kernel's 15-char
 # BPF_OBJ_NAME_LEN where longer.
-INTP_PROG_RE='cg_skb_egress|cg_skb_ingress|tp_net_dev_xmit|tp_netif_receiv|tp_block_rq|tp_block_bio|tp_cpu_runtime|tp_sched_wakeup|tp_schedlat|tp_softirq_|perf_llc_'
-
-# IDs of the cache counter programs, those of another running intp included.
-llc_progs() {
-    "$BPFTOOL" prog show 2>/dev/null |
-        awk '/ name perf_llc_/ { sub(":", "", $1); print $1 }'
-}
+INTP_PROG_RE='cg_skb_egress|cg_skb_ingress|tp_net_dev_xmit|tp_netif_receiv|tp_block_rq|tp_block_bio|tp_cpu_runtime|tp_sched_wakeup|tp_schedlat|tp_softirq_'
 
 count_intp_progs() {
     "$BPFTOOL" prog show 2>/dev/null | grep -cE "name ($INTP_PROG_RE)" |
@@ -102,43 +96,28 @@ if ! echo "$schema" | grep -q 'ebpf_'; then
     exit 1
 fi
 
-# With a PID target llcmr comes from its per-PID backend, so the loader
-# must leave its two cache counters closed. Open on every CPU and read by
-# nobody, they took PMU counters from membw_est, which read 34 % low.
-# The same count for the whole host, where they are read, must not be 0:
-# bpftool lists no perf links before Linux 5.15.
-open_counters() {
-    before="$(llc_progs)"
-    "$BIN" "$@" --interval 1s --duration 4s > /dev/null 2>&1 &
-    pid=$!
-    progs=""
-    counters=0
-    for _ in $(seq 30); do
-        sleep 0.1
-        progs="$(llc_progs | grep -vxF "${before:-none}" | paste -sd'|' || true)"
-        [ -n "$progs" ] && break
-    done
-    if [ -n "$progs" ]; then
-        sleep 1 # the counters open right after the programs load
-        counters="$("$BPFTOOL" link show 2>/dev/null |
-            grep -cE " prog ($progs)( |$)" || true)"
+# A group of programs that cannot attach says why. Those of a cgroup need
+# CAP_NET_ADMIN.
+caps=-sys_admin,-net_admin
+schema="$(setpriv --bounding-set="$caps" --inh-caps="$caps" "$BIN" \
+    -c "/sys/fs/cgroup$(sed -n 's/^0:://p' /proc/self/cgroup)" \
+    --print-schema 2>/dev/null || true)"
+if ! echo "$schema" | grep -q 'init failed: Operation not permitted'; then
+    echo "FAIL: no reason for the programs that did not attach (schema follows)"
+    echo "$schema"
+    exit 1
+fi
+
+# The programs know the tasks of a cgroup, not those of a process. intp says
+# which metrics are of the whole host then.
+said="$("$BIN" -p $$ --engine=ebpf --experimental --portable-metrics \
+    -i 100ms -d 100ms 2>&1 > /dev/null || true)"
+for metric in cpu schedlat psp idle_preempt; do
+    if ! echo "$said" | grep -qE "^intp: (.*, )?$metric(, .*)?: of the whole host"; then
+        echo "FAIL: not said that $metric is of the whole host for a process (messages follow)"
+        echo "$said"
+        exit 1
     fi
-    wait "$pid" || true
-}
+done
 
-open_counters
-listed=$counters
-open_counters -p $$
-if [ -z "$progs" ]; then
-    echo "FAIL: the eBPF object was not loaded for a PID target"
-    exit 1
-fi
-if [ "$counters" -ne 0 ]; then
-    echo "FAIL: $counters cache counters open for a PID target, read by nobody"
-    exit 1
-fi
-unread="no unread cache counters"
-[ "$listed" -gt 0 ] || unread="unread cache counters not checked (none listed for the whole host)"
-
-echo "OK: produced $lines JSONL samples, ebpf_* backends bound, no leaked programs," \
-    "$unread"
+echo "OK: produced $lines JSONL samples, ebpf_* backends bound, no leaked programs"

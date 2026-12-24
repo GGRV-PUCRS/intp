@@ -1,15 +1,14 @@
 /* SPDX-License-Identifier: MIT */
 /*
  * ebpf_loader.h — refcounted singleton around the intp_agg BPF
- * skeleton shared by the five eBPF backend shims.
+ * skeleton shared by the eBPF backend shims.
  *
  * Ported from across-intp:
  *   variants/v3.3-ebpf-core-cgroup/src/intp_agg.c @ 2e87b30fc762
- * (skeleton lifecycle, cgroup-identity resolution, perf-event LLC
- * counter attach, per-interval map snapshot + counters_diff), reshaped
- * from the standalone main() into an acquire/release singleton so the
- * five per-metric shims (ADR-0003) can share ONE loaded BPF object and
- * ONE map snapshot per dispatcher tick.
+ * (skeleton lifecycle, cgroup-identity resolution, per-interval map
+ * snapshot + counters_diff), reshaped from the standalone main() into an
+ * acquire/release singleton so the per-metric shims (ADR-0003) can share
+ * ONE loaded BPF object and ONE map snapshot per dispatcher tick.
  *
  * Concurrency: file-scope singleton, same single-ctx-per-process rule
  * as every other backend (see core.h).
@@ -17,6 +16,8 @@
 
 #ifndef INTP_BACKEND_EBPF_LOADER_H
 #define INTP_BACKEND_EBPF_LOADER_H
+
+#include <stdbool.h>
 
 #include "intp_agg.bpf.h"
 
@@ -28,56 +29,30 @@ enum intp_ebpf_prog_bit {
 	INTP_EBPF_NETS = 1 << 2,     /* softirq entry+exit		   */
 	INTP_EBPF_BLK = 1 << 3,	     /* block_rq_issue + block_rq_complete */
 	INTP_EBPF_CPU = 1 << 4,	     /* sched_stat_runtime		   */
-	INTP_EBPF_LLC = 1 << 5,	     /* perf_event LLC refs+misses	   */
-	INTP_EBPF_SCHEDLAT = 1 << 6, /* sched_wakeup{,_new} + tp_schedlat */
-	INTP_EBPF_REGIME = 1 << 7,   /* tp_schedlat (psp + idle_preempt)  */
-};
-
-/* Shim identities for the once-per-tick snapshot consumer mask. */
-enum intp_ebpf_shim {
-	INTP_EBPF_SHIM_NETP = 0,
-	INTP_EBPF_SHIM_NETS,
-	INTP_EBPF_SHIM_BLK,
-	INTP_EBPF_SHIM_LLCMR,
-	INTP_EBPF_SHIM_CPU,
-	/* system.portable.* consumers (ADR-0013) */
-	INTP_EBPF_SHIM_SCHEDLAT,
-	INTP_EBPF_SHIM_PSP,
-	INTP_EBPF_SHIM_IDLE_PREEMPT,
-	INTP_EBPF_SHIM_MEMBW_EST,
-	INTP_EBPF_SHIM_COUNT
+	INTP_EBPF_SCHEDLAT = 1 << 5, /* sched_wakeup{,_new} + tp_schedlat */
+	INTP_EBPF_REGIME = 1 << 6,   /* tp_schedlat (psp + idle_preempt)  */
 };
 
 /* First acquire: open/load/attach the skeleton, resolve the cgroup
- * target, push struct intp_config, prime the snapshot baseline. The
- * cache counters are left out; see intp_ebpf_open_llc().
- * Subsequent acquires bump the refcount. Returns 0 on success. A
- * failed first acquire is cached: later acquires fail fast. */
+ * target, push struct intp_config, prime the snapshot baseline.
+ * Subsequent acquires bump the refcount, and at a later sample they attach
+ * what could not be before. Returns 0, or -1 with errno set. A failure is
+ * cached until the next sample: the other shims fail fast. */
 int intp_ebpf_acquire(void);
 
-/* Open the perf_event cache counters, once, for a shim that reads them.
- * Returns 1 if both are open (INTP_EBPF_LLC). They take two PMU counters
- * on every CPU. When llcmr comes from another backend, as for a PID
- * target or in a guest, that backend and membw_est need them: with a PID
- * target on a CPU that counts four such events, membw_est read 34 % low
- * while these two were open and unread. */
-int intp_ebpf_open_llc(void);
+/* For the cleanup() of a shim; `held` is whether its last acquire was
+ * successful, also when its init() failed after that. Once no shim holds the
+ * programs, detach/destroy everything, unless the core is opening the shim
+ * again. */
+void intp_ebpf_release(bool held);
 
-/* Refcount down; on zero detach/destroy everything. Safe to call only
- * after a successful acquire (shims guard with their own flag). */
-void intp_ebpf_release(void);
-
-/* 1 if every program in the group attached (bit = INTP_EBPF_*). */
+/* 1 if every program in the group attached (bit = INTP_EBPF_*), else 0
+ * with the reason in errno. */
 int intp_ebpf_program_ok(int bit);
 
 /* 1 when the loader resolved a cgroup target (shims pick the d_cg /
  * d_global operand exactly as v3.3 compute_sample does). */
 int intp_ebpf_have_cgroup(void);
-
-/* 1 when the llcmr counters are the architectural cache-references/misses
- * (the guest vPMU fallback, sampled every 100000 events per CPU) rather
- * than the LL read events. */
-int intp_ebpf_llc_arch(void);
 
 /* 1 when the target is a PID set (-p / --pids / --comm) with no cgroup.
  * The BPF programs attribute per cgroup or system-wide only (v3.3 has no
@@ -86,12 +61,12 @@ int intp_ebpf_llc_arch(void);
  * backend step aside (defer) so the PID attribution is kept. */
 int intp_ebpf_pid_target(void);
 
-/* Snapshot accessor: the dispatcher calls the shims sequentially each
- * tick; the loader snapshots the maps ONCE per tick (re-snapshot when a
- * shim_id repeats — consumer mask) and serves every shim the same
- * counters_diff. For system-wide runs *d_cg is all-zero. Returns 0 on
- * success. */
-int intp_ebpf_read(int shim_id, double interval_sec, struct intp_counters *d_cg,
+/* Snapshot accessor: the loader reads the maps ONCE per sample, for the
+ * first shim that asks (again for the next one when that fails), and serves
+ * every shim the same counters_diff. *sec is the time that it covers: the
+ * shims divide by it and not by the interval_sec that the core gives them.
+ * For system-wide runs *d_cg is all-zero. Returns 0 on success. */
+int intp_ebpf_read(double *sec, struct intp_counters *d_cg,
 		   struct intp_counters *d_global);
 
 /* safe_pct — ported VERBATIM from v3.3 intp_agg.c (compute_sample's

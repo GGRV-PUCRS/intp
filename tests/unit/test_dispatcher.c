@@ -2,14 +2,20 @@
 /*
  * test_dispatcher.c — sampling pipeline: ratio conversion, frozen
  * metric order, unavailable metrics carried as INTP_VALUE_NONE, the
- * first interval, and the sample-buffer append helpers.
+ * first interval, the end of a target process, and the sample-buffer
+ * append helpers.
  */
+
+#include <sys/wait.h>
 
 #include <errno.h>
 #include <math.h>
+#include <signal.h>
 #include <string.h>
 #include <time.h>
+#include <unistd.h>
 
+#include "../../src/backends/common/procutil.h"
 #include "../../src/core/core.h"
 #include "intp_test.h"
 
@@ -56,23 +62,46 @@ static const struct intp_core_backend fake_fifty = {
 INTP_BACKEND_REGISTER(fake_fifty);
 
 /* A backend for "llcocc" that works as the real ones do: it returns what
- * accrued since it was last read. Here that is time, 10% per interval. */
-static struct timespec accrual_prev;
+ * accrued since it last took its baseline. Here that is time, so the value
+ * is 10% whatever the sample covers. It can fail, or start over. */
+static double accrual_prev;
+static int accrual_fail;   /* so many readings from now on */
+static int accrual_rebase; /* at the next one */
+static int accrual_slow;   /* the next one takes so many ms */
+static int accrual_steady; /* and every other one so many */
+static double accrual_end; /* of the last one */
+
+static void pass_ms(int ms)
+{
+	struct timespec t = {.tv_nsec = ms * 1000000L};
+
+	nanosleep(&t, NULL);
+}
 
 static int accrual_init(void)
 {
-	return clock_gettime(CLOCK_MONOTONIC, &accrual_prev);
+	accrual_prev = intp_core_now();
+	return 0;
 }
 
 static int accrual_read(struct intp_core_sample *out, double interval_sec)
 {
-	struct timespec now;
+	if (accrual_fail > 0) {
+		accrual_fail--;
+		return -1;
+	}
 
-	clock_gettime(CLOCK_MONOTONIC, &now);
-	double sec = (double)(now.tv_sec - accrual_prev.tv_sec) +
-		     (double)(now.tv_nsec - accrual_prev.tv_nsec) / 1e9;
+	double now = intp_core_now();
+	double sec = now - accrual_prev;
 
 	accrual_prev = now;
+	if (accrual_rebase) {
+		accrual_rebase = 0;
+		return INTP_CORE_REBASED;
+	}
+	pass_ms(accrual_slow ? accrual_slow : accrual_steady);
+	accrual_slow = 0;
+	accrual_end = intp_core_now();
 	out->value = 10.0 * sec / interval_sec;
 	out->status = INTP_CORE_OK;
 	out->backend_id = "fake_accrual";
@@ -95,6 +124,113 @@ static const struct intp_core_backend fake_accrual = {
 };
 
 INTP_BACKEND_REGISTER(fake_accrual);
+
+/* Take a sample. The value of fake_accrual in it, 0 when it has none, or -1
+ * when there is no sample. */
+static double accrual_sample(struct intp_ctx *ctx)
+{
+	struct intp_sample s;
+
+	if (intp_sample(ctx, &s) != 0)
+		return -1;
+
+	const struct intp_metric_value *v =
+		intp_sample_find(&s, INTP_METRIC_LLCOCC);
+
+	return v && v->kind != INTP_VALUE_NONE ? v->d : 0;
+}
+
+/* When the next sample is due. */
+static double due(const struct intp_ctx *ctx)
+{
+	return (double)ctx->next_deadline.tv_sec +
+	       (double)ctx->next_deadline.tv_nsec / 1e9;
+}
+
+static int reads_ten_percent(struct intp_ctx *ctx)
+{
+	double v = accrual_sample(ctx);
+
+	return v > 0.05 && v < 0.2;
+}
+
+static int reads_nothing(struct intp_ctx *ctx, int samples)
+{
+	int ok = 1;
+
+	while (samples-- > 0)
+		ok &= accrual_sample(ctx) == 0;
+	return ok;
+}
+
+static pid_t sleeping_child(void)
+{
+	pid_t pid = fork();
+
+	if (pid == 0) {
+		pause();
+		_exit(0);
+	}
+	return pid;
+}
+
+/* No metric looks for the ID of a process that is gone, which another program
+ * can get. Nobody gets that of one that nobody has waited for. */
+static void test_target_ends(void)
+{
+	pid_t pids[] = {sleeping_child(), sleeping_child()};
+	struct intp_core_extras extras = {.pids = pids, .n_pids = 2};
+	struct intp_options opts = {.interval_ms = 20};
+	struct intp_ctx *ctx = NULL;
+	struct intp_sample s;
+
+	INTP_EXPECT_EQ(intp_core_open_ex(&opts, &extras, &ctx), 0);
+	INTP_EXPECT_EQ(intp_sample(ctx, &s), 0);
+
+	const pid_t *now = intp_core_target_get()->pids;
+
+	INTP_EXPECT(now[0] == pids[0] && now[1] == pids[1]);
+
+	siginfo_t ended;
+
+	kill(pids[1], SIGKILL);
+	waitid(P_PID, (id_t)pids[1], &ended, WEXITED | WNOWAIT);
+	INTP_EXPECT_EQ(intp_sample(ctx, &s), 0);
+	INTP_EXPECT(now[1] == pids[1]);
+	waitpid(pids[1], NULL, 0);
+
+	/* A cgroup goes on without the processes that it had at the start. */
+	ctx->target.cgroup_path = "/x";
+	INTP_EXPECT_EQ(intp_sample(ctx, &s), 0);
+	INTP_EXPECT(now[1] == pids[1]);
+	ctx->target.cgroup_path = NULL;
+	INTP_EXPECT_EQ(intp_sample(ctx, &s), 0);
+	INTP_EXPECT(now[0] == pids[0] && now[1] == INTP_CORE_NO_PID);
+	INTP_EXPECT_EQ(ctx->n_ended, 0);
+
+	/* No call of a backend takes it for another process. */
+	unsigned long long ns;
+
+	INTP_EXPECT_EQ(procutil_process_cpu_ns(now[0], &ns), 0);
+	INTP_EXPECT_EQ(procutil_process_cpu_ns(now[1], &ns), -1);
+	INTP_EXPECT_EQ(kill(now[1], 0), -1);
+
+	/* One of another user is there although it takes no signal. */
+	ctx->target.pids[1] = 1;
+	INTP_EXPECT_EQ(intp_sample(ctx, &s), 0);
+	INTP_EXPECT_EQ(ctx->target.pids[1], 1);
+	ctx->target.pids[1] = INTP_CORE_NO_PID;
+
+	/* Also when intp has said that none is left. */
+	kill(pids[0], SIGKILL);
+	waitid(P_PID, (id_t)pids[0], &ended, WEXITED | WNOWAIT);
+	INTP_EXPECT_EQ(intp_sample(ctx, &s), 0);
+	INTP_EXPECT(ctx->n_ended == 2 && now[0] == pids[0]);
+	waitpid(pids[0], NULL, 0);
+	INTP_EXPECT_EQ(intp_sample(ctx, &s), 0);
+	INTP_EXPECT(now[0] == INTP_CORE_NO_PID);
+	intp_close(ctx);
+}
 
 int main(void)
 {
@@ -128,10 +264,13 @@ int main(void)
 	 * matches no registered backend (a -Dwith_ebpf=disabled build) is
 	 * a harmless no-op. */
 	const char *nets_off[] = {
-		"nets:procfs_softirq", "nets:procfs_throughput",
-		"ebpf_bytes",	       "ebpf_softirq",
-		"ebpf_svctm",	       "ebpf_sched",
-		"ebpf_perf",	       NULL,
+		"nets:procfs_softirq",
+		"nets:procfs_throughput",
+		"ebpf_bytes",
+		"ebpf_softirq",
+		"ebpf_svctm",
+		"ebpf_sched",
+		NULL,
 	};
 	struct intp_options opts = {
 		.interval_ms = 100, /* keep the test fast */
@@ -156,7 +295,8 @@ int main(void)
 	INTP_EXPECT(acc->d > 0.09 && acc->d < 0.5);
 
 	/* All seven core metrics appear, in the frozen order. */
-	INTP_EXPECT_EQ((int)s.values_len, INTP_CORE_METRICS_COUNT);
+	/* A plugin that is installed here adds its own. */
+	INTP_EXPECT(s.values_len >= INTP_CORE_METRICS_COUNT);
 	for (size_t i = 0; i < INTP_CORE_METRICS_COUNT; i++)
 		INTP_EXPECT_STREQ(s.values[i].name, intp_core_metric_names[i]);
 
@@ -192,7 +332,68 @@ int main(void)
 	INTP_EXPECT_NOT_NULL(s.host);
 	INTP_EXPECT(strlen(s.host) > 0);
 
+	/* --- a value is the mean over the time it covers --- */
+	/* The one after samples without a reading covers them too. */
+	accrual_fail = 3;
+	INTP_EXPECT(reads_nothing(ctx, 3));
+	INTP_EXPECT(reads_ten_percent(ctx));
+
+	/* Unless the counter started over: that sample has no value, and
+	 * the next one covers one interval. */
+	accrual_fail = 3;
+	accrual_rebase = 1;
+	INTP_EXPECT(reads_nothing(ctx, 4));
+	INTP_EXPECT(reads_ten_percent(ctx));
+
+	/* A program that is held up, or calls late, gets the mean as well.
+	 * The next sample does not follow at once, to make up for those that
+	 * it missed: it covers half an interval at least. */
+	late = (struct timespec){.tv_nsec = 450 * 1000 * 1000};
+	nanosleep(&late, NULL);
+
+	double from = intp_core_now();
+
+	INTP_EXPECT(reads_ten_percent(ctx));
+	INTP_EXPECT(reads_ten_percent(ctx));
+	INTP_EXPECT(intp_core_now() - from >= 0.05);
+
+	/* Nor does it follow at once when a reading takes that long: the
+	 * metrics read after it would cover next to no time. */
+	accrual_slow = 150;
+	INTP_EXPECT(reads_ten_percent(ctx));
+	from = intp_core_now();
+	INTP_EXPECT(reads_ten_percent(ctx));
+	INTP_EXPECT(intp_core_now() - from >= 0.05);
+
+	/* Or most of it. A busy machine can hold up the sample before that
+	 * one as well, and then this says nothing. */
+	for (int i = 0; i < 3; i++) {
+		double at = due(ctx);
+
+		(void)accrual_sample(ctx);
+
+		int in_time = intp_core_now() - at < 0.02;
+
+		accrual_slow = 80;
+		(void)accrual_sample(ctx);
+		INTP_EXPECT(!in_time || due(ctx) - accrual_end >= 0.05);
+	}
+
+	/* Where every sample takes more than half of it, none is left out:
+	 * one that ends in time is followed by the next one. */
+	accrual_steady = 60;
+	(void)accrual_sample(ctx);
+	for (int i = 0; i < 3; i++) {
+		double at = due(ctx);
+
+		(void)accrual_sample(ctx);
+		INTP_EXPECT(intp_core_now() - at >= 0.1 ||
+			    due(ctx) - at < 0.15);
+	}
+	accrual_steady = 0;
+
 	intp_close(ctx);
+	test_target_ends();
 
 	return INTP_TEST_END();
 }

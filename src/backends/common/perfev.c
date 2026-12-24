@@ -26,6 +26,7 @@
 #include <sys/syscall.h>
 #include <sys/types.h>
 
+#include <linux/capability.h>
 #include <linux/perf_event.h>
 
 #include <ctype.h>
@@ -34,13 +35,34 @@
 #include <fcntl.h>
 #include <limits.h>
 #include <math.h>
+#include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 #include <unistd.h>
 
 #include "procutil.h"
+
+#ifndef CAP_PERFMON
+#define CAP_PERFMON 38 /* Linux 5.8 */
+#endif
+
+bool perfev_privileged(void)
+{
+	struct __user_cap_header_struct h = {
+		.version = _LINUX_CAPABILITY_VERSION_3,
+	};
+	struct __user_cap_data_struct d[_LINUX_CAPABILITY_U32S_3] = {{0}};
+
+	if (syscall(__NR_capget, &h, d) != 0)
+		return geteuid() == 0;
+	return (d[CAP_TO_INDEX(CAP_SYS_ADMIN)].effective &
+		CAP_TO_MASK(CAP_SYS_ADMIN)) ||
+	       (d[CAP_TO_INDEX(CAP_PERFMON)].effective &
+		CAP_TO_MASK(CAP_PERFMON));
+}
 
 static long sys_perf_event_open(struct perf_event_attr *attr, pid_t pid,
 				int cpu, int group_fd, unsigned long flags)
@@ -117,58 +139,292 @@ static int perfev_open_uncore_cfg(uint32_t type, const uint64_t config[3],
 	return fd;
 }
 
-/* Open a system-wide uncore PMU event that needs attr.config only. */
-static int perfev_open_uncore(uint32_t type, uint64_t config, int cpu)
+int perfev_set_alloc(struct perfev_set *s, int n)
 {
-	const uint64_t cfg[3] = {config, 0, 0};
-
-	return perfev_open_uncore_cfg(type, cfg, cpu);
+	memset(s, 0, sizeof(*s));
+	s->v = n > 0 ? calloc((size_t)n, sizeof(*s->v)) : NULL;
+	s->n = s->v ? n : 0;
+	for (int i = 0; i < s->n; i++)
+		s->v[i].fd = s->v[i].clock_fd = -1;
+	return s->v ? 0 : -1;
 }
 
-int perfev_read(int fd, uint64_t *value)
+void perfev_set_free(struct perfev_set *s)
 {
-	if (fd < 0 || !value)
-		return -1;
+	int saved = errno;
 
-	struct {
-		uint64_t val;
-		uint64_t enabled;
-		uint64_t running;
-	} r;
-	ssize_t n = read(fd, &r, sizeof(r));
-
-	if (n != (ssize_t)sizeof(r))
-		return -1;
-	*value = r.val;
-	return 0;
-}
-
-int perfev_read_scaled(int fd, uint64_t *value, uint64_t *enabled,
-		       uint64_t *running)
-{
-	if (fd < 0 || !value)
-		return -1;
-
-	struct {
-		uint64_t val;
-		uint64_t enabled;
-		uint64_t running;
-	} r;
-	ssize_t n = read(fd, &r, sizeof(r));
-
-	if (n != (ssize_t)sizeof(r))
-		return -1;
-	if (r.running > 0 && r.running < r.enabled) {
-		*value = (uint64_t)((double)r.val * (double)r.enabled /
-				    (double)r.running);
-	} else {
-		*value = r.val;
+	for (int i = 0; i < s->n; i++) {
+		perfev_close(s->v[i].fd);
+		if (!s->other_clocks)
+			perfev_close(s->v[i].clock_fd);
 	}
-	if (enabled)
-		*enabled = r.enabled;
-	if (running)
-		*running = r.running;
+	free(s->v);
+	free(s->online);
+	memset(s, 0, sizeof(*s));
+	errno = saved;
+}
+
+static double seconds(clockid_t clock)
+{
+	struct timespec t;
+
+	clock_gettime(clock, &t);
+	return (double)t.tv_sec + (double)t.tv_nsec / 1e9;
+}
+
+static struct perfev_time time_now(void)
+{
+	return (struct perfev_time){.mono = seconds(CLOCK_MONOTONIC),
+				    .raw = seconds(CLOCK_MONOTONIC_RAW)};
+}
+
+/* How long it was, at least, by the clock of the counters: that is the raw one
+ * or, where the TSC is not stable, CLOCK_MONOTONIC. */
+static double passed(struct perfev_time from, struct perfev_time to)
+{
+	double mono = to.mono - from.mono, raw = to.raw - from.raw;
+
+	return mono < raw ? mono : raw;
+}
+
+static double since(uint64_t now, uint64_t base)
+{
+	return now > base ? (double)(now - base) : 0.0;
+}
+
+/* The three words are those of the read_format that every event here has. */
+static bool read_count(int fd, struct perfev_count *c)
+{
+	return read(fd, c, sizeof(*c)) == (ssize_t)sizeof(*c);
+}
+
+/* The CPU time of the cgroup, and how much of it the counters did not see since
+ * they were opened. They never see the end of a process and the switch from
+ * one to the next: a tenth may be that. */
+static struct perfev_cpu cgroup_cpu(const struct perfev_set *s)
+{
+	struct perfev_cpu cpu = {.used = -1.0, .missed = INFINITY};
+	unsigned long long usec;
+	double seen = 0.0;
+
+	if (procutil_cgroup_cpu_usec(s->cgroup, &usec) != 0)
+		return cpu;
+	cpu.used = (double)usec / 1e6;
+	for (int i = 0; i < s->n; i++)
+		seen += since(s->v[i].now.enabled, s->v[i].base.enabled) / 1e9;
+	if (s->cpu_base.used >= 0.0)
+		cpu.missed = s->cpu_base.missed - seen +
+			     0.9 * (cpu.used - s->cpu_base.used);
+	if (cpu.missed < 0.0)
+		cpu.missed = 0.0;
+	return cpu;
+}
+
+/* t: the time, which goes on. */
+static bool read_counter(struct perfev_counter *c, struct perfev_time *t)
+{
+	struct perfev_count clock = {0};
+
+	if (c->fd < 0)
+		return true;
+	c->now_from = *t;
+	if (!read_count(c->fd, &c->now) ||
+	    (c->clock_fd >= 0 && !read_count(c->clock_fd, &clock)))
+		return false;
+	if (clock.enabled > c->now.enabled)
+		c->now.enabled = clock.enabled;
+	c->now_at = *t = time_now();
+	c->stood = passed(c->base_at, c->now_from) -
+		   since(c->now.enabled, c->base.enabled) / 1e9;
+	return true;
+}
+
+/* with: the other set of a pair, or NULL. The two counters of a thread or a
+ * CPU are read one right after the other. */
+static int read_counters(struct perfev_set *s, struct perfev_set *with)
+{
+	struct perfev_time t = time_now();
+	bool all = true;
+
+	for (int i = 0; i < s->n; i++) {
+		all &= read_counter(&s->v[i], &t);
+		if (with)
+			all &= read_counter(&with->v[i], &t);
+	}
+	if (!all)
+		return -1;
+	if (s->cgroup)
+		s->cpu_now = cgroup_cpu(s);
+	if (with && with->cgroup)
+		with->cpu_now = cgroup_cpu(with);
 	return 0;
+}
+
+static void start(struct perfev_set *s)
+{
+	if (s->cpu_now.used >= 0.0)
+		s->cpu_now.missed = 0.0;
+	perfev_set_advance(s);
+}
+
+int perfev_set_start(struct perfev_set *s)
+{
+	if (read_counters(s, NULL) != 0)
+		return -1;
+	start(s);
+	return 0;
+}
+
+int perfev_pair_start(struct perfev_set *loads, struct perfev_set *misses)
+{
+	if (read_counters(loads, misses) != 0)
+		return -1;
+	start(loads);
+	start(misses);
+	return 0;
+}
+
+void perfev_set_advance(struct perfev_set *s)
+{
+	for (int i = 0; i < s->n; i++) {
+		s->v[i].base = s->v[i].now;
+		s->v[i].base_from = s->v[i].now_from;
+		s->v[i].base_at = s->v[i].now_at;
+		s->v[i].stood = 0.0;
+	}
+	s->cpu_base = s->cpu_now;
+}
+
+static int add_up(const struct perfev_set *s, double interval, double *events)
+{
+	double sum = 0.0, untimed = 0.0;
+	double enabled = 0.0, running = 0.0, counted = 0.0;
+
+	for (int i = 0; i < s->n; i++) {
+		const struct perfev_counter *c = &s->v[i];
+		double took = c->now_from.raw - c->base_from.raw;
+		double scale =
+			interval > 0.0 && took > 0.0 ? interval / took : 1.0;
+		double n = scale * since(c->now.value, c->base.value);
+		double on = scale * since(c->now.enabled, c->base.enabled);
+		double ran = scale * since(c->now.running, c->base.running);
+
+		/* Since Linux 6.12, the counter of a cgroup on a CPU that is
+		 * busy with it counts at once, but its times stand still until
+		 * a task of another cgroup runs there. */
+		if (on <= 0.0) {
+			untimed += n;
+			continue;
+		}
+		enabled += on;
+		running += ran;
+		if (ran <= 0.0)
+			continue;
+		counted += on;
+		sum += n * (ran < on ? on / ran : 1.0);
+	}
+	if (counted <= 0.0 && enabled > 0.0)
+		return -1;
+	if (counted > 0.0)
+		sum *= enabled / counted;
+	*events = sum + untimed * (running < enabled ? enabled / running : 1.0);
+	return 0;
+}
+
+int perfev_set_read(struct perfev_set *s, double interval, double *events)
+{
+	return read_counters(s, NULL) != 0 ? -1 : add_up(s, interval, events);
+}
+
+int perfev_pair_read(struct perfev_set *loads, struct perfev_set *misses,
+		     double *n_loads, double *n_misses)
+{
+	if (read_counters(loads, misses) != 0 || add_up(loads, 0, n_loads) != 0)
+		return -1;
+	return add_up(misses, 0, n_misses);
+}
+
+/* The CPUs that are online, as the kernel lists them, or NULL. The caller
+ * frees it. */
+static char *online_list(void)
+{
+	char buf[4096], *list = NULL;
+	FILE *f = procutil_open("/sys/devices/system/cpu/online");
+
+	if (!f)
+		return NULL;
+	if (fgets(buf, sizeof(buf), f))
+		list = strdup(buf);
+	fclose(f);
+	return list;
+}
+
+/* How long the machine has been suspended since its boot, sec. */
+static double slept_sec(void)
+{
+	double awake = seconds(CLOCK_MONOTONIC);
+
+	return seconds(CLOCK_BOOTTIME) - awake;
+}
+
+static void watch_cpus(struct perfev_set *s, bool steady, const char *online)
+{
+	s->per_cpu = true;
+	s->steady = steady;
+	s->online = online ? strdup(online) : NULL;
+	s->slept = slept_sec();
+}
+
+void perfev_set_watch_cpus(struct perfev_set *s, bool steady)
+{
+	char *online = online_list();
+
+	watch_cpus(s, steady, online);
+	free(online);
+}
+
+static bool cpus_changed(const struct perfev_set *s)
+{
+	char *online = online_list();
+	bool other = online && s->online && strcmp(online, s->online) != 0;
+
+	free(online);
+	/* intp may be held up between the two clocks. */
+	if (other || slept_sec() - s->slept > 0.1)
+		return true;
+	/* A CPU can be back before the next sample. It takes some
+	 * milliseconds to go and to come, and the clocks of the kernel do not
+	 * run at quite the same rate. */
+	for (int i = 0; s->steady && i < s->n; i++) {
+		const struct perfev_counter *c = &s->v[i];
+
+		if (c->fd >= 0 &&
+		    (c->now.value < c->base.value || /* it was set to 0 */
+		     c->stood > 0.002 + 0.002 * passed(c->base_at, c->now_at)))
+			return true;
+	}
+	return false;
+}
+
+/* sec: the kernel brings the CPU time of a cgroup up to date at each tick. */
+#define MISSED_ENOUGH 0.02
+
+bool perfev_set_outdated(const struct perfev_set *s)
+{
+	pid_t *tids;
+
+	if (s->per_cpu)
+		return cpus_changed(s);
+	if (!s->cgroup || s->n == 0 || s->cpu_now.missed <= MISSED_ENOUGH)
+		return false;
+	for (int i = 0; i < s->n; i++)
+		if (s->v[i].fd >= 0 && !procutil_has_ended(s->v[i].tid))
+			return false;
+
+	int n = procutil_read_all_cgroup_threads(s->cgroup, &tids);
+
+	free(tids);
+	return n > 0;
 }
 
 int perfev_open_llc_cache(pid_t pid, int cpu, int *fd_loads, int *fd_misses)
@@ -206,9 +462,10 @@ int perfev_open_llc_cache(pid_t pid, int cpu, int *fd_loads, int *fd_misses)
 	 * (LLC-loads/LLC-load-misses) are <not supported> under a KVM vPMU even
 	 * with pmu=on, whereas the ARCHITECTURAL
 	 * PERF_COUNT_HW_CACHE_REFERENCES/_MISSES ARE virtualized and count --
-	 * and they match the W4 ground-truth's cache-references/misses. On
-	 * bare/host the LL events succeed, so this fallback engages only in the
-	 * vm-guest (directional llcmr, same event family as the GT). */
+	 * and they match the W4 ground-truth's cache-references/misses. On an
+	 * Intel host the LL events succeed, so there this fallback engages only
+	 * in the vm-guest (directional llcmr, same event family as the GT). On
+	 * AMD and ARM hosts it counts a lower cache level. */
 	*fd_loads =
 		perfev_open(PERF_TYPE_HARDWARE,
 			    (uint64_t)PERF_COUNT_HW_CACHE_REFERENCES, pid, cpu);
@@ -362,29 +619,17 @@ int perfev_parse_cpulist(const char *list, int *cpus, int max)
 	return n;
 }
 
-int perfev_online_cpus(int **cpus_out)
+/* The CPUs of a kernel list, or as many as there are when it is unknown. */
+static int listed_cpus(const char *online, int **cpus_out)
 {
-	if (!cpus_out)
-		return -1;
-	*cpus_out = NULL;
-
-	char buf[4096];
-	int n = -1;
-	FILE *f = fopen("/sys/devices/system/cpu/online", "r");
-
-	if (f) {
-		if (fgets(buf, sizeof(buf), f))
-			n = perfev_parse_cpulist(buf, NULL, 0);
-		fclose(f);
-	}
-
+	int n = online ? perfev_parse_cpulist(online, NULL, 0) : -1;
 	int *cpus;
 
 	if (n > 0) {
 		cpus = malloc(sizeof(int) * (size_t)n);
 		if (!cpus)
 			return -1;
-		(void)perfev_parse_cpulist(buf, cpus, n);
+		(void)perfev_parse_cpulist(online, cpus, n);
 	} else {
 		long c = sysconf(_SC_NPROCESSORS_ONLN);
 
@@ -396,6 +641,19 @@ int perfev_online_cpus(int **cpus_out)
 			cpus[i] = i;
 	}
 	*cpus_out = cpus;
+	return n;
+}
+
+int perfev_online_cpus(int **cpus_out)
+{
+	if (!cpus_out)
+		return -1;
+	*cpus_out = NULL;
+
+	char *online = online_list();
+	int n = listed_cpus(online, cpus_out);
+
+	free(online);
 	return n;
 }
 
@@ -420,11 +678,14 @@ int perfev_target_threads(const pid_t *pids, int n_pids, pid_t **tids_out)
 	if (!tids)
 		return -1;
 	for (int i = 0; i < n_pids;) {
-		size_t got = (size_t)procutil_read_proc_tasks(pids[i], tids + n,
-							      cap - n);
+		int got = procutil_read_proc_tasks(pids[i], tids + n, cap - n);
 
-		if (got < cap - n) {
-			n += got;
+		if (got < 0) {
+			free(tids);
+			return -1;
+		}
+		if ((size_t)got < cap - n) {
+			n += (size_t)got;
 			i++;
 			continue;
 		}
@@ -449,20 +710,208 @@ int perfev_target_threads(const pid_t *pids, int n_pids, pid_t **tids_out)
 			tids[kept++] = tids[i];
 	if (kept == 0) {
 		free(tids);
+		errno = ESRCH;
 		return -1;
 	}
 	*tids_out = tids;
 	return (int)kept;
 }
 
-/* Read /sys/devices/<pmu>/type as an integer (perf event type for that PMU). */
+/* When a child of a thread ends while its counter waits for a turn on the PMU,
+ * the kernel leaves out how long it had been waiting, so that the counter
+ * seems to have had more turns than it did (perf_event_exit_event(), at least
+ * from Linux 5.15 to 7.3). An event of the kernel's own never waits: this one
+ * counts nothing, but has the right time.
+ *
+ * The clocks are the first to go without when there are too many threads for
+ * the descriptors that intp may have. */
+static void open_clocks(struct perfev_set *loads, struct perfev_set *misses)
+{
+	struct perfev_set *own = loads ? loads : misses;
+	long max = sysconf(_SC_OPEN_MAX);
+	static bool told;
+	/* With them, llcmr and membw_est take five for each thread. */
+	int why = max > 0 && own->n > max / 8 ? EMFILE : 0;
+
+	for (int i = 0; i < own->n && !why; i++) {
+		struct perfev_counter *c = &own->v[i];
+
+		if (c->fd < 0)
+			continue;
+		c->clock_fd = perfev_open(PERF_TYPE_SOFTWARE,
+					  PERF_COUNT_SW_DUMMY, c->tid, -1);
+		if (c->clock_fd < 0 &&
+		    (errno == EMFILE || errno == ENFILE || errno == ENOMEM))
+			why = errno;
+	}
+	if (why) {
+		for (int i = 0; i < own->n; i++) {
+			perfev_close(own->v[i].clock_fd);
+			own->v[i].clock_fd = -1;
+		}
+		if (!told)
+			fprintf(stderr,
+				"intp: %s: llcmr and membw_est can be too low "
+				"when other profilers use the PMU while "
+				"processes of the target end\n",
+				why == ENOMEM ? strerror(why)
+					      : "too few file descriptors "
+						"(ulimit -n)");
+		told = true;
+	}
+	if (own == misses)
+		return;
+	misses->other_clocks = true;
+	for (int i = 0; i < own->n; i++)
+		misses->v[i].clock_fd = own->v[i].clock_fd;
+}
+
+/* A pair in each of the n places: the threads of tids or, without them, pid on
+ * each of cpus. */
+static int open_pairs(const pid_t *tids, pid_t pid, const int *cpus, int n,
+		      perfev_open_fn open_pair, struct perfev_set *loads,
+		      struct perfev_set *misses)
+{
+	int opened = 0, family = PERFEV_LLC_LL;
+	int bad = perfev_set_alloc(misses, n);
+
+	if (loads)
+		bad |= perfev_set_alloc(loads, n);
+	if (bad)
+		goto fail;
+	for (int i = 0; i < n; i++) {
+		int fd_loads, fd_misses;
+		int rc = open_pair(tids ? tids[i] : pid, tids ? -1 : cpus[i],
+				   &fd_loads, &fd_misses);
+
+		if (rc < 0) {
+			if (errno == (tids ? ESRCH : ENODEV))
+				continue;
+			goto fail;
+		}
+		if (loads)
+			loads->v[i].fd = fd_loads;
+		else
+			perfev_close(fd_loads);
+		misses->v[i].fd = fd_misses;
+		if (tids) {
+			misses->v[i].tid = tids[i];
+			if (loads)
+				loads->v[i].tid = tids[i];
+		}
+		if (rc == PERFEV_LLC_ARCH)
+			family = PERFEV_LLC_ARCH;
+		opened++;
+	}
+	if (tids && opened > 0)
+		open_clocks(loads, misses);
+	if (opened > 0)
+		return family;
+fail:
+	if (loads)
+		perfev_set_free(loads);
+	perfev_set_free(misses);
+	return -1;
+}
+
+int perfev_open_cpus(pid_t pid, perfev_open_fn open_pair,
+		     struct perfev_set *loads, struct perfev_set *misses)
+{
+	char *online = online_list();
+	int *cpus = NULL;
+	int n = listed_cpus(online, &cpus);
+	int rc =
+		n > 0 ? open_pairs(NULL, pid, cpus, n, open_pair, loads, misses)
+		      : -1;
+
+	if (rc >= 0) {
+		if (loads)
+			watch_cpus(loads, pid < 0, online);
+		watch_cpus(misses, pid < 0, online);
+	}
+	free(cpus);
+	free(online);
+	return rc;
+}
+
+static int target_threads(const pid_t *pids, int n_pids,
+			  const char *cgroup_path, pid_t **tids)
+{
+	return cgroup_path ? procutil_read_all_cgroup_threads(cgroup_path, tids)
+			   : perfev_target_threads(pids, n_pids, tids);
+}
+
+#define OPEN_TRIES 8
+
+int perfev_open_target(const pid_t *pids, int n_pids, const char *cgroup_path,
+		       perfev_open_fn open_pair, struct perfev_set *loads,
+		       struct perfev_set *misses)
+{
+	if (!cgroup_path && n_pids <= 0)
+		return perfev_open_cpus(-1, open_pair, loads, misses);
+
+	for (int tries = 1;; tries++) {
+		pid_t *tids, *later, one;
+		int n = target_threads(pids, n_pids, cgroup_path, &tids);
+		int rc = -1;
+
+		if (n > 0)
+			rc = open_pairs(tids, 0, NULL, n, open_pair, loads,
+					misses);
+		else if (n == 0)
+			errno = ESRCH;
+		if (rc < 0) {
+			free(tids);
+			return -1;
+		}
+
+		/* The pair of a thread counts the threads that it starts from
+		 * now on. Nothing counts one that it started before, after
+		 * the list was read, and nothing tells the two apart. */
+		int m = target_threads(pids, n_pids, cgroup_path, &later);
+		bool born =
+			m > 0 && procutil_ids_missing(tids, (size_t)n, later,
+						      (size_t)m, &one, 1) > 0;
+
+		free(later);
+		free(tids);
+		if (loads)
+			loads->cgroup = cgroup_path;
+		misses->cgroup = cgroup_path;
+		if (!born)
+			return rc;
+		if (tries == OPEN_TRIES) {
+			static bool told;
+
+			if (!told)
+				fprintf(stderr,
+					"intp: the target kept starting "
+					"threads while intp opened their "
+					"counters; llcmr and membw_est can "
+					"leave some of them out\n");
+			told = true;
+			return rc;
+		}
+		if (loads)
+			perfev_set_free(loads);
+		perfev_set_free(misses);
+		nanosleep(&(struct timespec){.tv_nsec = 1000000L << tries},
+			  NULL);
+	}
+}
+
+/* Every PMU of the kernel. In /sys/devices itself, those with a parent device
+ * are missing, such as arm_cmn since Linux 6.10. */
+#define PMU_DIR "/sys/bus/event_source/devices"
+
+/* Read <pmu>/type as an integer (perf event type for that PMU). */
 static int pmu_type(const char *pmu_dir)
 {
-	char path[288]; /* "/sys/devices/" + a 255-byte name + "/type" */
+	char path[sizeof(PMU_DIR) + 272]; /* + a 255-byte name + "/type" */
 
-	snprintf(path, sizeof(path), "/sys/devices/%s/type", pmu_dir);
+	snprintf(path, sizeof(path), PMU_DIR "/%s/type", pmu_dir);
 
-	FILE *f = fopen(path, "r");
+	FILE *f = procutil_open(path);
 
 	if (!f)
 		return -1;
@@ -475,117 +924,82 @@ static int pmu_type(const char *pmu_dir)
 	return t;
 }
 
-/* CPUs listed in /sys/devices/<pmu>/cpumask: one per socket or die for
- * uncore PMUs. Falls back to CPU 0 when the file is missing. */
+/* The CPUs in <pmu>/cpumask, one per socket or die for uncore PMUs. Returns how
+ * many there are, or -1 with errno. */
 static int pmu_cpus(const char *pmu_dir, int *cpus, int max)
 {
-	char path[288]; /* "/sys/devices/" + a 255-byte name + "/cpumask" */
-	char buf[1024];
+	char path[sizeof(PMU_DIR) + 272]; /* + a 255-byte name + "/cpumask" */
+	char list[1024];
 
-	snprintf(path, sizeof(path), "/sys/devices/%s/cpumask", pmu_dir);
+	snprintf(path, sizeof(path), PMU_DIR "/%s/cpumask", pmu_dir);
+	if (procutil_read_file(path, list, sizeof(list)) < 0)
+		return -1;
 
-	FILE *f = fopen(path, "r");
-	int n = 0;
+	int n = perfev_parse_cpulist(list, cpus, max);
 
-	if (f) {
-		if (fgets(buf, sizeof(buf), f)) {
-			const char *p = buf;
-
-			while (*p && n < max) {
-				char *end;
-				long a = strtol(p, &end, 10);
-
-				if (end == p)
-					break;
-
-				long b = a;
-
-				if (*end == '-')
-					b = strtol(end + 1, &end, 10);
-				for (long c = a; c <= b && n < max; c++)
-					cpus[n++] = (int)c;
-				p = end;
-				if (*p == ',')
-					p++;
-			}
-		}
-		fclose(f);
-	}
-	if (n == 0)
-		cpus[n++] = 0;
-	return n;
+	errno = n > max ? E2BIG : EINVAL;
+	return n > 0 && n <= max ? n : -1;
 }
 
-/* For each PMU directory matching `prefix`, open one fd per (event,umask)
- * pair using the PMU's type. The encoding event|umask<<8 matches the kernel
- * default sysfs format described in
- * /sys/devices/<pmu>/format/{event,umask}. Each event is opened on every
- * CPU of the PMU's cpumask: an uncore PMU opened on CPU 0 alone counts
- * the first socket only. Free-running pseudo PMUs are skipped. */
-static int open_pmus_by_prefix(const char *prefix, const uint64_t *configs,
-			       int n_configs, int **fds_out)
+/* The counters of the memory controllers, all of them or none: without one the
+ * bandwidth would be too low. */
+struct uncore_fds {
+	int *v;
+	int n, cap;
+	int err; /* why one of them is missing */
+};
+
+static void uncore_add(struct uncore_fds *l, int fd)
 {
-	DIR *d = opendir("/sys/devices");
+	if (fd >= 0 && l->n == l->cap) {
+		int cap = l->cap ? 2 * l->cap : 16;
+		int *v = realloc(l->v, (size_t)cap * sizeof(*v));
 
-	if (!d)
-		return -1;
-
-	int cap = 16;
-	int *fds = malloc(sizeof(int) * (size_t)cap);
-
-	if (!fds) {
-		closedir(d);
-		return -1;
-	}
-
-	int n = 0;
-	struct dirent *e;
-
-	while ((e = readdir(d)) != NULL) {
-		if (strncmp(e->d_name, prefix, strlen(prefix)) != 0)
-			continue;
-
-		if (strstr(e->d_name, "free_running"))
-			continue;
-
-		int t = pmu_type(e->d_name);
-
-		if (t < 0)
-			continue;
-
-		int cpus[64];
-		int n_cpus = pmu_cpus(e->d_name, cpus, 64);
-
-		for (int i = 0; i < n_configs * n_cpus; i++) {
-			int fd = perfev_open_uncore((uint32_t)t,
-						    configs[i % n_configs],
-						    cpus[i / n_configs]);
-
-			if (fd < 0)
-				continue;
-			if (n == cap) {
-				cap *= 2;
-
-				int *nfds =
-					realloc(fds, sizeof(int) * (size_t)cap);
-
-				if (!nfds) {
-					close(fd);
-					break;
-				}
-				fds = nfds;
-			}
-			fds[n++] = fd;
+		if (v) {
+			l->v = v;
+			l->cap = cap;
 		}
 	}
-	closedir(d);
-	if (n == 0) {
-		free(fds);
-		*fds_out = NULL;
-		return -1;
+	if (fd >= 0 && l->n < l->cap) {
+		l->v[l->n++] = fd;
+		return;
 	}
-	*fds_out = fds;
-	return n;
+	l->err = errno ? errno : EIO;
+	perfev_close(fd);
+}
+
+/* Returns how many there are, or -1 with errno. */
+static int uncore_give(struct uncore_fds *l, int **fds_out)
+{
+	*fds_out = l->v;
+	if (l->err == 0 && l->n > 0)
+		return l->n;
+	for (int i = 0; i < l->n; i++)
+		close(l->v[i]);
+	free(l->v);
+	*fds_out = NULL;
+	errno = l->err ? l->err : ENOENT;
+	return -1;
+}
+
+/* Open the n events of the PMU `name` on every CPU of its cpumask: an uncore
+ * PMU opened on CPU 0 alone counts the first socket only. */
+static void uncore_open(struct uncore_fds *l, const char *name,
+			const struct perfev_alias *ev, int n)
+{
+	int cpus[64];
+	int n_cpus = pmu_cpus(name, cpus, 64);
+
+	if (n_cpus < 0)
+		uncore_add(l, -1);
+
+	int t = pmu_type(name);
+
+	for (int i = 0; l->err == 0 && i < n * n_cpus; i++)
+		uncore_add(l, t < 0 ? -1
+				    : perfev_open_uncore_cfg((uint32_t)t,
+							     ev[i % n].config,
+							     cpus[i / n]));
 }
 
 /* ---- sysfs event aliases ------------------------------------------------ */
@@ -595,7 +1009,7 @@ static int open_pmus_by_prefix(const char *prefix, const uint64_t *configs,
  * file is absent) or EINVAL when it is empty or does not fit. */
 static int read_sysfs_text(const char *path, char *buf, size_t len)
 {
-	FILE *f = fopen(path, "r");
+	FILE *f = procutil_open(path);
 
 	if (!f)
 		return -1;
@@ -861,7 +1275,7 @@ static int imc_has_cas_alias(const char *pmu_dir)
 	    sizeof(path))
 		return 0;
 
-	DIR *d = opendir(path);
+	DIR *d = procutil_opendir(path);
 
 	if (!d)
 		return 0;
@@ -937,28 +1351,14 @@ int perfev_imc_events(const char *pmu_dir, struct perfev_imc_events *ev)
 	return 0;
 }
 
-static int fds_push(int **fds, int *n, int *cap, int fd)
-{
-	if (*n == *cap) {
-		int ncap = *cap ? *cap * 2 : 16;
-		int *nfds = realloc(*fds, sizeof(int) * (size_t)ncap);
-
-		if (!nfds)
-			return -1;
-		*fds = nfds;
-		*cap = ncap;
-	}
-	(*fds)[(*n)++] = fd;
-	return 0;
-}
-
 /* Every uncore_imc* PMU except the free-running pseudo PMUs, each event
- * on every CPU of the PMU's cpumask (one per socket or die), as
- * open_pmus_by_prefix() does; the events (2, or 4 with per-sub-channel
- * aliases) and their configs come from perfev_imc_events() per PMU. */
+ * on every CPU of the PMU's cpumask (one per socket or die); the events (2,
+ * or 4 with per-sub-channel aliases) and their configs come from
+ * perfev_imc_events() per PMU. */
 int perfev_open_uncore_imc_intel(int **fds_out, struct perfev_imc_encoding *enc)
 {
 	struct perfev_imc_encoding local;
+	struct uncore_fds l = {0};
 
 	if (!enc)
 		enc = &local;
@@ -966,92 +1366,91 @@ int perfev_open_uncore_imc_intel(int **fds_out, struct perfev_imc_encoding *enc)
 	enc->source = PERFEV_IMC_SYSFS_ALIAS;
 	*fds_out = NULL;
 
-	DIR *d = opendir("/sys/devices");
+	DIR *d = procutil_opendir(PMU_DIR);
+	struct dirent *e;
 
 	if (!d)
 		return -1;
-
-	int *fds = NULL;
-	int n = 0, cap = 0, bad = 0;
-	struct dirent *e;
-
-	while (!bad && (e = readdir(d)) != NULL) {
+	while (l.err == 0 && (e = readdir(d)) != NULL) {
 		if (strncmp(e->d_name, "uncore_imc", 10) != 0 ||
 		    strstr(e->d_name, "free_running"))
 			continue;
 
-		int t = pmu_type(e->d_name);
-
-		if (t < 0)
-			continue;
-
-		char dir[300];
+		char dir[sizeof(PMU_DIR) + 272];
 		struct perfev_imc_events ev;
 
-		snprintf(dir, sizeof(dir), "/sys/devices/%s", e->d_name);
+		snprintf(dir, sizeof(dir), PMU_DIR "/%s", e->d_name);
 		if (perfev_imc_events(dir, &ev) != 0 ||
 		    (enc->bytes_per_count > 0.0 &&
 		     fabs(enc->bytes_per_count - ev.bytes_per_count) >
 			     1e-9 * ev.bytes_per_count)) {
 			snprintf(enc->bad_pmu, sizeof(enc->bad_pmu), "%.63s",
 				 e->d_name);
-			bad = 1;
+			l.err = EINVAL;
 			break;
 		}
 		enc->bytes_per_count = ev.bytes_per_count;
 		if (ev.source == PERFEV_IMC_FIXED_SKX)
 			enc->source = PERFEV_IMC_FIXED_SKX;
-
-		int cpus[64];
-		int n_cpus = pmu_cpus(e->d_name, cpus, 64);
-
-		for (int c = 0; c < n_cpus; c++) {
-			for (int k = 0; k < ev.n_events; k++) {
-				int fd = perfev_open_uncore_cfg((uint32_t)t,
-								ev.ev[k].config,
-								cpus[c]);
-
-				if (fd < 0)
-					continue;
-				if (fds_push(&fds, &n, &cap, fd) != 0) {
-					close(fd);
-					break;
-				}
-			}
-		}
+		uncore_open(&l, e->d_name, ev.ev, ev.n_events);
 	}
 	closedir(d);
-	if (bad) {
-		for (int i = 0; i < n; i++)
-			close(fds[i]);
-		free(fds);
-		errno = EINVAL;
-		return -1;
-	}
-	if (n == 0) {
-		free(fds);
-		return -1;
-	}
-	*fds_out = fds;
-	return n;
+	return uncore_give(&l, fds_out);
 }
 
+void perfev_amd_df_events(struct perfev_alias ev[PERFEV_AMD_DF_EVENTS])
+{
+	memset(ev, 0, PERFEV_AMD_DF_EVENTS * sizeof(*ev));
+	for (uint64_t i = 0; i < PERFEV_AMD_DF_EVENTS; i++) {
+		uint64_t event = 0x07 | i << 6;
+
+		/* Bits 8 to 11 of an event are the bits 32 to 35. */
+		ev[i].config[0] = (event & 0xff) | (event >> 8) << 32;
+		ev[i].config[0] |= 0x38 << 8; /* umask */
+	}
+}
+
+/* The PMU has four counters, so the events take turns. */
 int perfev_open_amd_df(int **fds_out)
 {
-	/* AMD Data Fabric Zen2+: event 0x07, umask 0x38 = DRAM read+write data.
-	 */
-	uint64_t configs[1] = {0x07ULL | (0x38ULL << 8)};
+	struct perfev_alias ev[PERFEV_AMD_DF_EVENTS];
+	struct uncore_fds l = {0};
 
-	return open_pmus_by_prefix("amd_df", configs, 1, fds_out);
+	perfev_amd_df_events(ev);
+	uncore_open(&l, "amd_df", ev, PERFEV_AMD_DF_EVENTS);
+	return uncore_give(&l, fds_out);
+}
+
+int perfev_arm_cmn_event(const char *pmu_dir, struct perfev_alias *ev)
+{
+	return perfev_resolve_alias(pmu_dir, "hnf_mc_reqs", ev) ==
+			       PERFEV_ALIAS_OK
+		       ? 0
+		       : -1;
 }
 
 int perfev_open_arm_cmn(int **fds_out)
 {
-	/* ARM CMN HN-F: event 0x4 (rdata) is a stable proxy for memory traffic.
-	 * Real-world deployments may want to override this per-SoC. */
-	uint64_t configs[1] = {0x04ULL};
+	struct uncore_fds l = {0};
+	DIR *d = procutil_opendir(PMU_DIR);
+	struct dirent *e;
 
-	return open_pmus_by_prefix("arm_cmn", configs, 1, fds_out);
+	if (!d)
+		return -1;
+	while (l.err == 0 && (e = readdir(d)) != NULL) {
+		if (strncmp(e->d_name, "arm_cmn", 7) != 0)
+			continue;
+
+		char dir[sizeof(PMU_DIR) + 272];
+		struct perfev_alias ev;
+
+		snprintf(dir, sizeof(dir), PMU_DIR "/%s", e->d_name);
+		if (perfev_arm_cmn_event(dir, &ev) != 0)
+			l.err = ENOENT;
+		uncore_open(&l, e->d_name, &ev, 1);
+	}
+	closedir(d);
+	return uncore_give(&l, fds_out);
 }
 
 void perfev_close(int fd)

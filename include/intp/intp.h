@@ -125,7 +125,9 @@ struct intp_options {
 	/** Optional list of explicitly disabled backends (by name). */
 	const char *const *disabled_backends;
 
-	/** Verbosity: 0 = silent, 1 = warnings, 2 = info, 3 = debug. */
+	/** Verbosity: 0 = only what fails, such as an entry in one of the
+	 *  lists above that has no effect; 1 = warnings, 2 = info, 3 = debug.
+	 *  All of it goes to standard error. */
 	int log_level;
 
 	/** Opt in to experimental features (ADR-0008). Experimental
@@ -150,18 +152,21 @@ struct intp_ctx;
  * available for each metric. The result is recorded and visible via
  * intp_print_schema().
  *
- * The cache counters take file descriptors until intp_close(): two for
+ * The cache counters take file descriptors until intp_close(): three for
  * each thread of a process target, or of a cgroup read without root, and
  * up to four for each CPU otherwise. When the process runs out of them,
- * llcmr is unavailable. The library does not change RLIMIT_NOFILE. intp(1)
- * raises the soft limit first, and a program that profiles processes with
- * hundreds of threads, or runs on hundreds of CPUs, should too.
+ * llcmr is unavailable; it can do without the third one. The library does
+ * not change RLIMIT_NOFILE. intp(1) raises the soft limit first, and a
+ * program that profiles processes with hundreds of threads, or runs on
+ * hundreds of CPUs, should too.
  *
  * Returns 0 on success; a negative errno-style code on failure, among
  * them -ESRCH, -ENOENT and -ENODEV when the process, the cgroup or the
  * tap interface of the target does not exist, -EACCES when /proc hides the
- * process from the user, and -EBUSY when the program already has a context
- * open.
+ * process from the user, -EREMOTE when /proc is that of another PID namespace
+ * than the program is in and there is a target, -ESTALE when the cgroup was
+ * created again each time that intp opened its backends, and -EBUSY when the
+ * program already has a context open.
  */
 int intp_open(const struct intp_options *opts, struct intp_ctx **out);
 
@@ -180,11 +185,16 @@ void intp_close(struct intp_ctx *ctx);
  * intp_sample — collect one sample.
  *
  * Blocks until the next sample is ready (subject to opts.interval_ms).
+ * Each value is the mean since the metric was last read: over one
+ * interval, or over more after a sample in which it could not be read, or
+ * when the call comes late. llcocc is the occupancy of the cache at the
+ * time of the call.
+ *
  * The returned struct's lifetime is tied to ctx; do not free its
  * fields. Subsequent calls overwrite the buffer.
  *
- * Returns 0 on success, -EINTR on signal, other negative errno on
- * failure.
+ * Returns 0 on success, -EINTR on signal, -ENODEV when no metric can be
+ * measured, other negative errno on failure.
  */
 int intp_sample(struct intp_ctx *ctx, struct intp_sample *out);
 
@@ -220,8 +230,8 @@ int intp_subscribe(struct intp_ctx *ctx, intp_sample_callback cb, void *user);
  * intp_print_schema — write a JSON description of the metrics to fd.
  *
  * Includes the unit and the selected backend of each core metric and, when
- * they are on, of each portable metric. It is not a JSON Schema and does
- * not list the metrics of plugins.
+ * they are on, of each portable metric, and the unit and the plugin of each
+ * metric of a loaded plugin. It is not a JSON Schema.
  *
  * Returns 0 on success, negative errno on failure.
  */
@@ -288,8 +298,9 @@ enum intp_probe_result intp_probe_ebpf(void);
  * different cadence open their own context and drive the CLI's
  * --serve path instead.
  *
- * Returns 0 on clean shutdown, negative errno on bind/start failure, and
- * -ENOSYS if libintp was built with -Dwith_prometheus=false.
+ * Returns 0 on clean shutdown, negative errno on bind/start failure,
+ * -ENODEV when no metric can be measured, and -ENOSYS if libintp was built
+ * with -Dwith_prometheus=false.
  */
 int intp_serve_prometheus(uint16_t port);
 

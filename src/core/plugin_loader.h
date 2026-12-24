@@ -45,10 +45,14 @@ struct intp_plugin_set {
  * plugin is skipped (and logged at -v). extra_dirs (--plugin-dir / opts.
  * plugin_dirs), enabled (--enable-plugin allowlist) and disabled
  * (--disable-plugin / opts.disabled_plugins) are NULL-terminated; any may
- * be NULL. */
+ * be NULL. A name in the last two that no plugin has is told on stderr. */
 void intp_plugin_load_all(struct intp_ctx *ctx, const char *const *extra_dirs,
 			  const char *const *enabled,
 			  const char *const *disabled);
+
+/* Whether a plugin that supports the ABI versions min to max works with the
+ * version host. */
+bool intp_plugin_abi_fits(uint32_t min, uint32_t max, uint32_t host);
 
 /* Append loaded metric-provider schema fragments into ctx->schema,
  * bounded by the schema array (excess is logged and dropped). */

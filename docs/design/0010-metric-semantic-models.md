@@ -141,5 +141,8 @@ measure; both are now selection-time properties in `--print-schema`:
   `scope`, `attribution`, `normalization`, `event_family`,
   `event_encoding` and the ceiling of `mbw` with its source.
 - `svctm_busy_fraction` is limited to 1.
+- In 0.12.0 `arch_cache_refs` is also the family of `llcmr` on AMD hosts,
+  whose cores count no last-level cache, and on ARM ones where Linux has no
+  event for it.
 - The ceiling of `cgroup_io_throughput` is a fixed value for the kind of
   disk, or `--disk-bw-max-bps`.

@@ -38,3 +38,8 @@ const struct intp_output_vtable *const *intp_output_list(void)
 {
 	return sinks;
 }
+
+int intp_output_flush(FILE *f)
+{
+	return fflush(f) == 0 && !ferror(f) ? 0 : -1;
+}

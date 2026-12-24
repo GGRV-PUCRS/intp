@@ -43,26 +43,6 @@ static int jsonl_open(struct intp_plugin_ctx *ctx, int fd)
 	return 0;
 }
 
-static void jsonl_escape(FILE *f, const char *s)
-{
-	for (; s && *s; s++) {
-		switch (*s) {
-		case '"':
-			fputs("\\\"", f);
-			break;
-		case '\\':
-			fputs("\\\\", f);
-			break;
-		case '\n':
-			fputs("\\n", f);
-			break;
-		default:
-			fputc(*s, f);
-			break;
-		}
-	}
-}
-
 static int jsonl_emit(struct intp_plugin_ctx *ctx,
 		      const struct intp_sample *sample)
 {
@@ -83,7 +63,7 @@ static int jsonl_emit(struct intp_plugin_ctx *ctx,
 	fprintf(f,
 		"{\"schema_version\":\"%s\",\"ts\":\"%s.%03ldZ\",\"host\":\"",
 		INTP_SCHEMA_VERSION_STR, tsbuf, sample->ts.tv_nsec / 1000000L);
-	jsonl_escape(f, sample->host ? sample->host : "");
+	intp_json_text(f, sample->host ? sample->host : "");
 	fprintf(f, "\",");
 
 	struct intp_output_target ot;
@@ -94,7 +74,7 @@ static int jsonl_emit(struct intp_plugin_ctx *ctx,
 		fprintf(f, ",\"pid\":%ld", ot.pid);
 	if (ot.cgroup) {
 		fprintf(f, ",\"cgroup\":\"");
-		jsonl_escape(f, ot.cgroup);
+		intp_json_text(f, ot.cgroup);
 		fprintf(f, "\"");
 	}
 	fprintf(f, "},\"metrics\":{");
@@ -107,14 +87,14 @@ static int jsonl_emit(struct intp_plugin_ctx *ctx,
 		if (v->kind == INTP_VALUE_NONE)
 			continue; /* unavailable = omitted */
 		fprintf(f, "%s\"", first ? "" : ",");
-		jsonl_escape(f, v->name);
+		intp_json_text(f, v->name);
 		fprintf(f, "\":");
 		switch (v->kind) {
 		case INTP_VALUE_DOUBLE:
-			if (isnan(v->d))
-				fputs("null", f);
-			else
+			if (isfinite(v->d))
 				fprintf(f, "%.6g", v->d);
+			else
+				fputs("null", f);
 			break;
 		case INTP_VALUE_INT64:
 			fprintf(f, "%lld", (long long)v->i64);
@@ -129,7 +109,7 @@ static int jsonl_emit(struct intp_plugin_ctx *ctx,
 		first = false;
 	}
 	fprintf(f, "}}\n");
-	return 0;
+	return intp_output_flush(f);
 }
 
 static void jsonl_close(struct intp_plugin_ctx *ctx)

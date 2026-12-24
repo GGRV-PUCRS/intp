@@ -9,7 +9,7 @@ License: Expat
 Comment: Code marked as ported from across-intp comes from the upstream
  author's research repository, https://github.com/GGRV-PUCRS/across-intp. It
  has the same copyright holder and license; the LICENSE file of its releases
- up to v0.2.7 names only the GitHub organization (ggrv-intp, later
+ up to v0.2.8 names only the GitHub organization (ggrv-intp, later
  GGRV-PUCRS). No code of the original IntP (Xavier et al., 2022) is included.
 
 Files: CODE_OF_CONDUCT.md

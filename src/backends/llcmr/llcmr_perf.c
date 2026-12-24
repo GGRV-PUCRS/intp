@@ -17,8 +17,11 @@
  *			opened one per PID, which counts the main thread
  *			only); otherwise system-wide, one pair per online
  *			CPU (the origin opened CPU 0 only).
- *   perf_raw		raw vendor codes (Skylake/EPYC fallback table),
- *			with the same per-thread or per-CPU slots.
+ *   perf_raw		raw codes of Intel, with the same per-thread or
+ *			per-CPU slots.
+ *
+ * The first two serve the eBPF engine too: v3.3's BPF programs took one
+ * interrupt per 1000 events and the kernel limits those (ADR-0021).
  */
 
 #include <linux/perf_event.h>
@@ -27,24 +30,19 @@
 #include <fcntl.h>
 #include <math.h>
 #include <stdint.h>
-#include <stdio.h>
-#include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
 
 #include "../../core/core.h"
 #include "../../core/detect.h"
 #include "../common/perfev.h"
-#include "../common/procutil.h"
 
 typedef struct {
-	int *fd_loads;
-	int *fd_misses;
-	int n;
-	uint64_t *prev_loads;
-	uint64_t *prev_misses;
+	struct perfev_set loads;
+	struct perfev_set misses;
 	int valid;
-	int arch_fallback; /* PERFEV_LLC_ARCH on any counter (guest vPMU) */
+	int arch_fallback; /* not events of the last level: see generic_read()
+			    */
 	const char *backend_id;
 } llcmr_state_t;
 
@@ -52,37 +50,42 @@ static llcmr_state_t st;
 
 static void set_valid(void);
 
-static int alloc_state(int n)
-{
-	st.fd_loads = calloc((size_t)n, sizeof(int));
-	st.fd_misses = calloc((size_t)n, sizeof(int));
-	st.prev_loads = calloc((size_t)n, sizeof(uint64_t));
-	st.prev_misses = calloc((size_t)n, sizeof(uint64_t));
-	if (!st.fd_loads || !st.fd_misses || !st.prev_loads || !st.prev_misses)
-		return -1;
-	for (int i = 0; i < n; i++) {
-		st.fd_loads[i] = -1;
-		st.fd_misses[i] = -1;
-	}
-	st.n = n;
-	return 0;
-}
-
 static void free_state(void)
 {
 	if (st.valid)
 		intp_core_set_llcmr_family(NULL);
-	if (st.fd_loads)
-		for (int i = 0; i < st.n; i++)
-			perfev_close(st.fd_loads[i]);
-	if (st.fd_misses)
-		for (int i = 0; i < st.n; i++)
-			perfev_close(st.fd_misses[i]);
-	free(st.fd_loads);
-	free(st.fd_misses);
-	free(st.prev_loads);
-	free(st.prev_misses);
+	perfev_set_free(&st.loads);
+	perfev_set_free(&st.misses);
 	memset(&st, 0, sizeof(st));
+}
+
+/* Take the baseline of the counters that perfev_open_target() or
+ * perfev_open_cpus() opened with the result `family`. */
+static int start(const char *backend_id, int family)
+{
+	if (family < 0 || perfev_pair_start(&st.loads, &st.misses) != 0) {
+		free_state();
+		return -1;
+	}
+	/* On AMD the last-level events of Linux, where it has them, count the
+	 * L2 as the generic ones do. */
+	st.arch_fallback = family == PERFEV_LLC_ARCH ||
+			   detect_cached()->vendor == VENDOR_AMD;
+	st.backend_id = backend_id;
+	set_valid();
+	return 0;
+}
+
+/* A pair for each thread of the target. The origin opened one on CPU 0 for
+ * the whole system, so llcmr, and the llcocc proxy built on it, saw CPU 0
+ * alone; now it is one per online CPU. */
+static int start_target(const char *backend_id, perfev_open_fn open_pair)
+{
+	const struct intp_core_target *t = intp_core_target_get();
+
+	return start(backend_id,
+		     perfev_open_target(t->pids, t->n_pids, t->cgroup_path,
+					open_pair, &st.loads, &st.misses));
 }
 
 /* ---- backend 1: PERF_TYPE_HW_CACHE generic ----------------------------- */
@@ -104,79 +107,14 @@ static int hwcache_probe(void)
 	const struct intp_core_target *t = intp_core_target_get();
 	int needs_sys = t->n_pids == 0 && !t->cgroup_path;
 
-	if (needs_sys && c->perf_paranoid > 0 && geteuid() != 0)
-		return -1;
-	if (!needs_sys && c->perf_paranoid > 1 && geteuid() != 0)
+	if (c->perf_paranoid > (needs_sys ? 0 : 1) && !perfev_privileged())
 		return -1;
 	return 0;
-}
-
-/* The perf slots that cover the target: one per thread of its processes,
- * on any CPU (*tids set), or, system-wide, one per online CPU (*cpus set,
- * pid -1 in every slot). A system-wide perf event counts a single CPU: the
- * origin opened one on CPU 0, so llcmr, and the llcocc proxy built on it,
- * saw CPU 0 alone. Returns the slot count, or -1. */
-static int target_slots(const struct intp_core_target *t, int **cpus,
-			pid_t **tids)
-{
-	*cpus = NULL;
-	*tids = NULL;
-	if (t->cgroup_path)
-		return procutil_read_all_cgroup_threads(t->cgroup_path, tids);
-	if (t->n_pids > 0)
-		return perfev_target_threads(t->pids, t->n_pids, tids);
-	return perfev_online_cpus(cpus);
-}
-
-/* A slot whose CPU went offline, or whose thread ended, after the list was
- * read is left empty (-1 fds, read as 0); any other open failure rejects
- * the backend rather than report a subset of the target. */
-static int slot_skippable(const int *cpus)
-{
-	return errno == (cpus ? ENODEV : ESRCH);
 }
 
 static int hwcache_init(void)
 {
-	const struct intp_core_target *t = intp_core_target_get();
-	int *cpus, opened = 0;
-	pid_t *tids;
-	int n = target_slots(t, &cpus, &tids);
-
-	if (n <= 0 || alloc_state(n) != 0)
-		goto fail;
-	st.backend_id = "perf_hwcache";
-
-	for (int i = 0; i < n; i++) {
-		pid_t pid = cpus ? -1 : tids[i];
-		int cpu = cpus ? cpus[i] : -1;
-
-		int rc = perfev_open_llc_cache(pid, cpu, &st.fd_loads[i],
-					       &st.fd_misses[i]);
-
-		if (rc < 0) {
-			if (slot_skippable(cpus))
-				continue;
-			goto fail;
-		}
-		if (rc == PERFEV_LLC_ARCH)
-			st.arch_fallback = 1;
-		perfev_read(st.fd_loads[i], &st.prev_loads[i]);
-		perfev_read(st.fd_misses[i], &st.prev_misses[i]);
-		opened++;
-	}
-	if (opened == 0)
-		goto fail;
-	free(cpus);
-	free(tids);
-	set_valid();
-	return 0;
-
-fail:
-	free(cpus);
-	free(tids);
-	free_state();
-	return -1;
+	return start_target("perf_hwcache", perfev_open_llc_cache);
 }
 
 static int generic_read(struct intp_core_sample *out, double interval_sec)
@@ -185,29 +123,21 @@ static int generic_read(struct intp_core_sample *out, double interval_sec)
 	if (!st.valid)
 		return -1;
 
-	uint64_t loads_d = 0, miss_d = 0;
+	double loads, misses, v;
+	int rc = perfev_pair_read(&st.loads, &st.misses, &loads, &misses);
 
-	for (int i = 0; i < st.n; i++) {
-		uint64_t l = 0, m = 0;
+	if (perfev_set_outdated(&st.misses))
+		return INTP_CORE_REOPEN;
+	if (rc != 0)
+		return -1;
+	perfev_set_advance(&st.loads);
+	perfev_set_advance(&st.misses);
 
-		/* Skip an empty slot, and a failed read: subtracting its 0
-		 * would wrap. */
-		if (perfev_read(st.fd_loads[i], &l) != 0 ||
-		    perfev_read(st.fd_misses[i], &m) != 0)
-			continue;
-		loads_d += (l - st.prev_loads[i]);
-		miss_d += (m - st.prev_misses[i]);
-		st.prev_loads[i] = l;
-		st.prev_misses[i] = m;
-	}
-
-	double v;
-
-	if (loads_d == 0) {
+	if (loads <= 0.0) {
 		v = 0.0;
 		out->note = "no_cache_activity";
 	} else {
-		v = ((double)miss_d / (double)loads_d) * 100.0;
+		v = misses / loads * 100.0;
 		out->note = NULL;
 	}
 	if (v < 0.0)
@@ -217,9 +147,10 @@ static int generic_read(struct intp_core_sample *out, double interval_sec)
 	out->value = v;
 	out->status = INTP_CORE_OK;
 	out->backend_id = st.backend_id;
-	/* Guest vPMU fallback: architectural cache-references/misses, a
-	 * different event family from the host LL-read events. Directional
-	 * only; never compare it with a host llcmr value (ADR-0010). */
+	/* The generic cache-references/misses, a different event family from
+	 * the LL-read events: a guest vPMU has no others, and on AMD and ARM
+	 * they are of a lower cache level. Directional only; never compare it
+	 * with a host llcmr value (ADR-0010). */
 	if (st.arch_fallback) {
 		out->status = INTP_CORE_DEGRADED;
 		if (!out->note)
@@ -229,7 +160,7 @@ static int generic_read(struct intp_core_sample *out, double interval_sec)
 }
 
 /* Mark the state valid and publish its event family (for --print-schema
- * and the llcocc proxy, ADR-0019): "arch_cache_refs" under a guest vPMU,
+ * and the llcocc proxy, ADR-0019): "arch_cache_refs" for the generic events,
  * "vendor_raw" for the perf_raw codes, "ll_read" otherwise. */
 static void set_valid(void)
 {
@@ -247,94 +178,48 @@ static void hwcache_cleanup(void)
 	free_state();
 }
 
-/* ---- backend 2: raw event codes (vendor table) ------------------------- */
+/* ---- backend 2: raw event codes ---------------------------------------- */
 
-typedef struct {
-	cpu_vendor_t vendor;
-	uint64_t loads_config;
-	uint64_t misses_config;
-} raw_codes_t;
-
-/* Conservative defaults known to work on common CPUs; users can override
- * via --force-backend if their SoC needs different codes. */
-static const raw_codes_t raw_table[] = {
-	/* Intel: LONGEST_LAT_CACHE.REFERENCE 0x4F2E,
-	 * LONGEST_LAT_CACHE.MISS 0x412E */
-	{VENDOR_INTEL, 0x4F2E, 0x412E},
-	/* AMD Zen: L3_LOOKUP_STATE = 0x04, L3_MISS = 0x06 (PMCx0F4 family) */
-	{VENDOR_AMD, 0x04, 0x06},
-	/* ARMv8 LL_CACHE 0x32, LL_CACHE_MISS_RD 0x37 */
-	{VENDOR_ARM, 0x32, 0x37},
-};
+/* LONGEST_LAT_CACHE.REFERENCE and .MISS are the same on all CPUs of Intel. The
+ * origin has codes for the others, too. Those for AMD are of the PMU of the
+ * L3, and something else in that of a core. On ARM perf_hwcache has the same
+ * events, but only where the CPU has them: with a raw code Linux opens them on
+ * all, and they stay at 0. */
+#define RAW_LOADS  0x4F2E
+#define RAW_MISSES 0x412E
 
 static int raw_probe(void)
 {
 	const system_capabilities_t *c = detect_cached();
 
-	if (!c->perf_usable)
+	if (c->vendor != VENDOR_INTEL || !c->perf_usable)
 		return -1;
 	if (c->env == ENV_VM && !c->pmu_passthrough)
 		return -1;
 	return 0;
 }
 
+static int raw_open(pid_t pid, int cpu, int *fd_loads, int *fd_misses)
+{
+	*fd_misses = -1;
+	*fd_loads = perfev_open(PERF_TYPE_RAW, RAW_LOADS, pid, cpu);
+	if (*fd_loads < 0)
+		return -1;
+	*fd_misses = perfev_open(PERF_TYPE_RAW, RAW_MISSES, pid, cpu);
+	if (*fd_misses < 0) {
+		int saved = errno;
+
+		perfev_close(*fd_loads);
+		*fd_loads = -1;
+		errno = saved;
+		return -1;
+	}
+	return PERFEV_LLC_LL;
+}
+
 static int raw_init(void)
 {
-	const system_capabilities_t *c = detect_cached();
-	const raw_codes_t *codes = NULL;
-
-	for (size_t i = 0; i < sizeof(raw_table) / sizeof(raw_table[0]); i++) {
-		if (raw_table[i].vendor == c->vendor) {
-			codes = &raw_table[i];
-			break;
-		}
-	}
-	if (!codes)
-		return -1;
-
-	const struct intp_core_target *t = intp_core_target_get();
-	int *cpus, opened = 0;
-	pid_t *tids;
-	int n = target_slots(t, &cpus, &tids);
-
-	if (n <= 0 || alloc_state(n) != 0)
-		goto fail;
-	st.backend_id = "perf_raw";
-
-	for (int i = 0; i < n; i++) {
-		pid_t pid = cpus ? -1 : tids[i];
-		int cpu = cpus ? cpus[i] : -1;
-
-		st.fd_loads[i] = perfev_open(PERF_TYPE_RAW, codes->loads_config,
-					     pid, cpu);
-		if (st.fd_loads[i] >= 0)
-			st.fd_misses[i] =
-				perfev_open(PERF_TYPE_RAW, codes->misses_config,
-					    pid, cpu);
-		if (st.fd_loads[i] < 0 || st.fd_misses[i] < 0) {
-			if (slot_skippable(cpus)) {
-				perfev_close(st.fd_loads[i]);
-				st.fd_loads[i] = -1;
-				continue;
-			}
-			goto fail;
-		}
-		perfev_read(st.fd_loads[i], &st.prev_loads[i]);
-		perfev_read(st.fd_misses[i], &st.prev_misses[i]);
-		opened++;
-	}
-	if (opened == 0)
-		goto fail;
-	free(cpus);
-	free(tids);
-	set_valid();
-	return 0;
-
-fail:
-	free(cpus);
-	free(tids);
-	free_state();
-	return -1;
+	return start_target("perf_raw", raw_open);
 }
 
 static void raw_cleanup(void)
@@ -364,7 +249,7 @@ static int cgroup_probe(void)
 		return -1;
 	/* cgroup-scope monitoring observes other tasks -> system-wide
 	 * privilege. */
-	if (c->perf_paranoid > 0 && geteuid() != 0)
+	if (c->perf_paranoid > 0 && !perfev_privileged())
 		return -1;
 
 	int fd = open(t->cgroup_path, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
@@ -383,43 +268,11 @@ static int cgroup_init(void)
 	if (cgfd < 0)
 		return -1;
 
-	/* The origin opened CPUs 0 to n-1, which misses the last ones when a
-	 * CPU in the middle is offline, and skipped any that failed. */
-	int *cpus, opened = 0;
-	int n = perfev_online_cpus(&cpus);
+	int family = perfev_open_cpus(cgfd, perfev_open_llc_cache_cgroup,
+				      &st.loads, &st.misses);
 
-	if (n <= 0 || alloc_state(n) != 0)
-		goto fail;
-	st.backend_id = "cgroup";
-
-	for (int i = 0; i < n; i++) {
-		int rc = perfev_open_llc_cache_cgroup(cgfd, cpus[i],
-						      &st.fd_loads[i],
-						      &st.fd_misses[i]);
-
-		if (rc < 0) {
-			if (slot_skippable(cpus))
-				continue;
-			goto fail;
-		}
-		if (rc == PERFEV_LLC_ARCH)
-			st.arch_fallback = 1;
-		perfev_read(st.fd_loads[i], &st.prev_loads[i]);
-		perfev_read(st.fd_misses[i], &st.prev_misses[i]);
-		opened++;
-	}
-	if (opened == 0)
-		goto fail;
-	free(cpus);
 	close(cgfd);
-	set_valid();
-	return 0;
-
-fail:
-	free(cpus);
-	close(cgfd);
-	free_state();
-	return -1;
+	return start("cgroup", family);
 }
 
 static void cgroup_cleanup(void)
@@ -435,8 +288,9 @@ static const struct intp_core_backend b_cgroup = {
 	.model = "miss_per_reference",
 	.scope = "cgroup",
 	.requires = "requires a cgroup target, PMU-backed perf, and "
-		    "perf_event_paranoid <= 0 (or root)",
+		    "perf_event_paranoid <= 0 (or root, or CAP_PERFMON)",
 	.priority = INTP_PRIORITY_MEDIUM,
+	.lineage = INTP_LINEAGE_STABLE | INTP_LINEAGE_EBPF,
 	.probe = cgroup_probe,
 	.init = cgroup_init,
 	.read = generic_read,
@@ -449,8 +303,9 @@ static const struct intp_core_backend b_hwcache = {
 	.description = "perf_event_open PERF_TYPE_HW_CACHE LL access/miss",
 	.model = "miss_per_reference",
 	.requires = "requires PMU-backed perf within perf_event_paranoid "
-		    "limits (or root)",
+		    "limits (or root, or CAP_PERFMON)",
 	.priority = INTP_PRIORITY_LOW,
+	.lineage = INTP_LINEAGE_STABLE | INTP_LINEAGE_EBPF,
 	.probe = hwcache_probe,
 	.init = hwcache_init,
 	.read = generic_read,
@@ -462,7 +317,8 @@ static const struct intp_core_backend b_raw = {
 	.id = "perf_raw",
 	.description = "perf_event_open vendor raw codes (fallback)",
 	.model = "miss_per_reference",
-	.requires = "requires PMU-backed perf (in a VM, PMU passthrough)",
+	.requires = "requires PMU-backed perf (in a VM, PMU passthrough) of "
+		    "Intel",
 	.priority = INTP_PRIORITY_LOWEST,
 	.probe = raw_probe,
 	.init = raw_init,

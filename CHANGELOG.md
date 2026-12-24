@@ -9,7 +9,333 @@ Pre-1.0 releases (`0.x`) have no API or ABI stability guarantees. The
 plugin ABI freezes at `1.0.0`; before that, breaking changes can land
 in any minor release and will be flagged in the relevant section below.
 
-## [Unreleased]
+## [0.12.0] — 2026-12-24
+
+Corrects what 0.11.0 only documented or left open, and what a review of
+every backend found. The readings under Fixed were wrong without a warning:
+do not compare those with earlier releases. A metric that cannot be read
+right for a sample is now missing from it. This is a minor release because
+it removes two backends and refuses some options and values that intp
+ignored; both are marked **Breaking**. The pin stays at across-intp
+`v0.2.6`. Like every release it is gated on the RDT host
+(`tests/regression/run-remote-gate.sh`) before it is tagged.
+
+### Added
+
+- `mbw` and `llcocc` measure a target whose cache or memory bandwidth is
+  limited (CAT, MBA). intp makes a monitoring group in each control group
+  that has a thread of the target, which takes one RMID each, and adds them
+  up. `mbw` was unavailable for such a target, and `llcocc` was the `llcmr`
+  proxy.
+- When it starts to sample or to serve, intp says on stderr which values go by
+  a guess, such as `netp` where the kernel does not know the speed of the link
+  and `mbw` where the speed of the memory is not known. It also names those of
+  more or less than the target, such as those of the whole host, and those
+  that are not what the metric stands for, such as `llcmr` of a lower cache
+  level, `llcocc` where it repeats `llcmr`, and `schedlat` from PSI. For a
+  cgroup or processes it says that the counters of `llcmr` and `membw_est` can
+  change a network load. It says when `blk` is of all disks although `--disk`
+  names one, or `netp` of all interfaces with `--iface`, and when `blk` from
+  eBPF is without the `pmem` disks of the host. It names what the kernel does
+  not measure in time: `nets` and `blk` without eBPF, which go by its clock
+  tick, `cpu` of the whole host when it was started with `nohz=off`, `cpu` of
+  a process or a cgroup on CPUs with `nohz_full`, and that of real-time tasks
+  from BPF programs before Linux 5.16. And it warns that `schedlat` per thread
+  can be far too high from Linux 6.12 on, which counts some of the time that a
+  thread slept as waiting. This goes for earlier releases too. The status
+  `degraded` and the notes that earlier entries here speak of never reached
+  any output.
+- intp says when the last process of the target has ended.
+- `--print-schema` lists the metrics of plugins, each with its unit and the
+  name of the plugin.
+- `--iface` and `--target-vm` take an alternative name of an interface of
+  any length. They took up to 15 characters.
+
+### Changed
+
+- `--disable-metric` and `--disable-backend` reach the portable metrics
+  too. `--disable-backend perf_hwcache`, a name that `llcmr` and `membw_est`
+  share, now disables both; `llcmr:perf_hwcache` is the first one only.
+- intp says when no metric, backend or plugin has a name given to
+  `--disable-metric`, `--disable-backend`, `--disable-plugin` or
+  `--enable-plugin`, and when the directory of `--plugin-dir` cannot be
+  read. **Breaking:** more than 64 names, an empty one for a plugin, and an
+  empty `--plugin-dir` are usage errors.
+- **Breaking:** a cgroup and processes as the target of one run are a usage
+  error. intp measured only one of the two, and with `--pid` the one that came
+  last. `--pid` with `--target-vm` counts as `--pids` does. intp ignored it, so
+  `cpu` and the other metrics, except `netp`, were those of the whole host.
+- When a backend given to `--force-backend` is disabled or does not start,
+  intp says so and selects as usual. It tried only the backends after that
+  one, and it used a forced backend even when its metric was disabled.
+- With a process target, `--engine=ebpf` gives `llcmr` and `membw_est` of
+  the process. It gave those of the whole host.
+- The reason `init failed` in `--print-schema`, in `--list-backends` and in
+  the messages says why, such as `init failed: Too many open files`.
+- Without eBPF, `netp` of the whole host comes from the backend `procfs` and
+  not from `sysfs`. Both have the same counters, but only the first one is
+  always about the network namespace of intp (see under Fixed).
+- With a process target, `mbw` and `llcocc` look at every thread of the target
+  at each sample (see under Fixed). This takes about 0.1 s for 4000 threads, so
+  at a short interval intp takes fewer samples of such a target.
+- `intp_open()` returns `-ESTALE` when the target cgroup is removed and
+  created again each time that intp tries to open it.
+- intp names its resctrl groups `intp_v2_rdt_<PID>_ns<PID namespace>`, and
+  locks them as long as it runs. The next intp removes one that nobody has
+  locked. The name was `intp_v2_rdt_<PID>`.
+- METRICS says how much intp itself changed a network load: with its cgroup
+  as the target, `llcmr` read 3 to 5 percentage points lower by default, and
+  6 to 8 lower with `--engine=stable` and the portable metrics, than the 30
+  to 33 % of the load alone. METRICS said that `membw_est` reads several
+  times higher with the eBPF network hooks, and PLUGINS that the seven
+  canonical metrics are unaffected.
+- `debian/changelog` starts at 0.12.0-1, since 0.11.0-1 did not enter Debian.
+- The PPA follows the releases again. It stayed at 0.10.2 while 0.11.0 came
+  out. `sudo apt upgrade` upgrades from there, but keeps intp back where
+  `libintp1` or `intp-plugin-bpftrace` is installed, which later versions do
+  not have: `sudo apt install intp` removes them and upgrades.
+- README and `CITATION.cff` give the version DOI of 0.11.0,
+  10.5281/zenodo.25565286. Those of 0.10.2 and 0.10.1 stay listed.
+
+### Removed
+
+- **Breaking:** the backends `ebpf_perf` of `llcmr` and `ebpf_llc_misses`
+  of `membw_est`, which sampled (see the first item under Fixed). Both
+  engines now use the backends that count
+  ([ADR-0021](docs/design/0021-count-llc-events.md)). intp says so when
+  `--force-backend` or `--disable-backend` names one of them.
+
+### Fixed
+
+- `llcmr` with eBPF, the default for the whole host and for a cgroup on bare
+  metal, and `membw_est` with `--engine=ebpf` count every cache event. They
+  sampled one in 1000, and the kernel limits how often. Above that limit
+  `llcmr` read 100 % where `perf stat` read 26 %, and `membw_est` stopped at
+  5 GB/s for four CPUs. The sampling also took 3 to 5 % of the speed of the
+  load. Every release since 0.9.0 has this.
+- After a sample in which a metric could not be read, or when intp itself
+  had been stopped or had no CPU to run on, the next value covered several
+  intervals and was divided by one. `cpu`, `blk`, `mbw`, the packets
+  fallback of `nets`, the metrics from BPF programs and most portable ones
+  read too high, up to their limit. Each value is now divided by the time
+  that it covers. The samples that intp could not take in time are left out;
+  it took them all at once, over no time.
+- `cpu` of the whole host, of a process and of the root cgroup, and `steal` are
+  right for loads of short tasks. They were shares of the sum of all fields of
+  `/proc/stat`, most of which the kernel counts only at its clock tick. A host
+  that was 11 % busy could read 0, or up to 45 %, and a process that was 41 %
+  busy up to 69 %. `nets` without eBPF no longer goes by that sum either, but
+  still by the time in softirqs, which is one of those fields.
+- At intervals of a few milliseconds the mean of `cpu`, and that of `blk`
+  without eBPF, was far too low. The kernel can add more time at its clock tick
+  than such a sample has; intp dropped what was too much, and now keeps it for
+  the next one.
+  At 1 ms a process that was busy on each of 4 CPUs read 14 to 20 %, and a disk
+  that was always busy 25 %. Single samples of `cpu` still jump by 10 ms of CPU
+  time, the step of `/proc`.
+- `cpu` of a process target has no value for the sample in which a process
+  ended. It left out what that process had used in that time, so it read 0 for
+  a target of one process. Another program that gets the ID of a process that
+  has ended is no longer measured.
+- `membw_est` and `mbw` from the memory controllers are steady at short
+  intervals on a busy machine, where intp can lose its CPU between two of the
+  counters. With 28 GB/s on 64 CPUs, `membw_est` read 14 to 45 GB/s in samples
+  of 10 ms. Each counter now goes by the time between its own readings. So
+  does `mbw` from resctrl, which read too low or too high when the threads of
+  the target took longer to look at, or the groups of the host to read, than in
+  the sample before.
+- When the target cgroup is created again, as at the restart of a service or
+  a container, all metrics go on. With eBPF they read 0 until the end of the
+  run, and so did the cache counters without it.
+- `membw_est`, `llcmr` and `mbw` from the memory controllers are right when
+  other profilers use the same counters, also for a process whose children
+  live for a few milliseconds. With four intps on one load, `membw_est` read a
+  third of its value.
+- `llcmr`, `membw_est` and `mbw` from the memory controllers count every CPU
+  after one had been offline, as all but one are in a suspend. They left it
+  out to the end of the run. For a cgroup, `llcmr` and `membw_est` still do
+  when it was back before the next sample.
+- `llcmr`, `membw_est` and `mbw` from the memory controllers work with the
+  capability `CAP_PERFMON`. intp asked for root, so `intp-collector.service`,
+  which has a user of its own with that capability, went without the memory
+  controllers, and without `llcmr` where eBPF did not give it.
+- `intp-collector.service` also starts on a host without RDT. It asked for
+  `/sys/fs/resctrl`, which is not there, so systemd ended it with the status
+  226/NAMESPACE.
+- `mbw` of the whole host counts every memory channel on AMD, from Zen to
+  Zen 3. It counted one, which is an eighth on an EPYC. From Zen 4 on it
+  comes from resctrl; intp counted the same event there, which is another one
+  on these processors, even with resctrl at hand. On ARM `mbw` was always 0; it
+  now counts the requests to the memory.
+- On AMD, where a core counts nothing beyond its L2, and on ARM where the
+  kernel has no event for the last-level cache, intp says that `llcmr` is that
+  of a lower level, and `membw_est` is unavailable. They were given as those
+  of the last-level cache. The
+  backend `perf_raw` of `llcmr` is now for Intel only: its codes for AMD were
+  those of another counter, and on ARM it read 0 where the CPU does not have
+  the events; where it has them, `perf_hwcache` counts the same.
+- `mbw` on AMD from Zen to Zen 3 is a share of the channels that the
+  processor has, also when each of them has two DIMMs and there is no EDAC. It
+  read half. On other hosts without EDAC, intp says that 100 % is a guess where
+  it does not know how many channels a socket has, and where only the names of
+  the DIMMs in dmidecode show that some share a channel: it goes by those then,
+  and `mbw` reads higher than in 0.11.0. Where nothing shows that two share
+  one, `mbw` still reads half.
+- None of the corrections for AMD and ARM has been tried on such a host yet.
+- `llcmr` and `membw_est` of a process target also count a thread that starts
+  while intp opens the counters. So do those of a cgroup without root or
+  `CAP_PERFMON`, which also go on when all the threads that were there have
+  ended and others took their place; they read 0 to the end of the run.
+- `mbw` from the memory controllers is unavailable when intp cannot open one
+  of them. It left that one out.
+- `cpu`, `nets` and `steal` count the time of KVM guests once. With guests on
+  half of the CPUs, `cpu` read 67 % for the whole host, and 33 % for the
+  process that ran them.
+- `cpu` with `--cpu-norm=cgroup` follows a limit that changes while intp
+  runs. It kept the one that it had read at the start. It also finds the
+  limit in a container, whose cgroup looks like the root there, and that of a
+  cgroup without the `cpuset` controller. For a cgroup v1 directory, whose
+  limits intp does not read, and while cgroup v1 has the `cpu` or the
+  `cpuset` controller, it is unavailable; it was a share of all CPUs.
+- `cpu` of a cgroup or with eBPF and `schedlat` (not from PSI) use the number
+  of CPUs that are online at the sample. They took it at the start, as `nets`
+  without eBPF did: when a virtual machine got twice the CPUs, `cpu` read
+  twice its value from then on, and `nets` half. With musl it was the number
+  of CPUs that intp itself may run on.
+- `cpu` of a cgroup v1 directory is its CPU time. It read the CPU time of the
+  processes that were in it at the start.
+- `blk` of a cgroup without eBPF counts the I/O on an LVM or LUKS volume, an
+  md array or a loop device with direct I/O once. The kernel shows it for the
+  volume and for
+  the disks below, so `blk` read two to four times too high. With eBPF this
+  went for loop devices and multipath, also for the whole host. RAM disks and
+  zram no longer count for a cgroup either. The root
+  cgroup has the counters of the disks in both places, so without eBPF its
+  `blk` is now the busy time of the disks, as it is without a target.
+- `blk` with eBPF finds a target cgroup without the `io` controller that is
+  given through a cgroup namespace, a bind mount or the hybrid hierarchy. It
+  read 0.
+- With `--engine=ebpf`, `cpu` counts the tasks that are more than 16 levels
+  below the target cgroup, and so do `schedlat`, `psp` and `idle_preempt`
+  from BPF programs. They left those tasks out.
+- `blk` without eBPF read 0, and then 99 %, when `/proc/diskstats` could not
+  be read, and 0 when the disk was gone or when the kernel counts nothing for it
+  (`queue/iostats` is 0, or it is a RAM disk). It is now unavailable, with a
+  message in the last case. Without `--disk` it also counts disks whose name
+  ends in a digit, such as `rbd0` and `nbd0`, and it counts an NVMe disk with
+  several paths once.
+- On Linux 5.0 to 5.17 and Red Hat Enterprise Linux 8, but not on the newest
+  kernels of 8 and 9, `blk` without eBPF is no higher than the time that the
+  requests took. These kernels count every clock tick in which one starts, so a
+  disk that was busy for 5 % of the time read 99 %. They count the rest of the
+  time when a request ends, or not at all: `blk` read next to nothing while one
+  took longer than the interval, and now reads 99 % from the next sample on. It
+  can still be too high when several short requests are at the disk at a time or
+  when a long one ends, and too low for long ones that overlap.
+- From Linux 6.10 on, and before with the stable updates of mid-2024, the
+  kernel counts too little for a disk when several requests at a time go to one
+  of its partitions: a disk that was busy for 94 % of the time read 50 %. `blk`
+  without eBPF is now at least that of each partition. These kernels can also
+  take a pause for busy time when several requests start at the same moment
+  after it: from Linux 6.10 on `blk` leaves that out where the other counters of
+  the disk show it. It can still be too low while several partitions of a disk
+  are in use at a time, and too high after such a pause, and intp says so when
+  it starts.
+- On Linux 4.17 to 4.20 `blk` without eBPF read up to 99 % for a disk that was
+  hardly busy, when it had no I/O scheduler and the requests went to a
+  partition. It now goes by the partitions, and intp says when it starts that
+  the time is not reliable on Linux before 5.0.
+- The `sysfs` backend of `blk` reads the busy time of the disk. It read the
+  number of requests in flight, so it was near 0.
+- `mbw` and `llcocc` for the whole host count what runs in every resctrl
+  control group (`mbw` only where it comes from resctrl). They counted the
+  default one, and `mbw` read too low when another program removed a
+  monitoring group.
+- When a second intp starts for a target that another one measures, or for a
+  part of it, the first one stays right. The second one took its threads:
+  `mbw` of the first one read about 0 for a process, and for a cgroup each of
+  the two read a part. `llcocc` read too little. Now the second one says that
+  another intp has them, and has no `mbw` and no `llcocc` until that one has
+  ended. An intp in a container no longer removes or shares the resctrl groups
+  of the others, unless the other one is an older version.
+- `mbw` and `llcocc` have no value for a sample in which intp sees that a thread
+  of the target was not in its resctrl group all the time: when another
+  tool took it, when the kernel refuses it, when it entered the cgroup or
+  left it, when its parent started it while intp put that one into the
+  group, or when threads start and end faster than intp can look. They
+  left out what it did, for a process target until the end, or counted what
+  it did after it had left. METRICS says what intp cannot see.
+- `mbw` from resctrl has no value for the sample in which an L3 cache gets
+  its first count, loses it or has one again, as on AMD when the target moves
+  to other cores. The first value after that could be 99 %, or much too low.
+- `mbw` of the whole host, where it comes from resctrl, is unavailable while
+  the kernel has no counter for one of the groups. It left that group out. On
+  AMD without assigned counters, as before Zen 5 or on an older kernel, nothing
+  tells this, so there it is unavailable while a control group other than the
+  default one has monitoring groups.
+- `netp` without eBPF, and of `--target-vm`, reads the interfaces of the
+  network namespace of intp. After `nsenter -n`, or in a container with the
+  `/sys` of the host, it read those of another namespace.
+- `nets` compares each interface on its own, and has no value for a sample in
+  which a softirq counter started over. It read 0 or too high then, and when
+  an interface went away.
+- `cpu`, `steal`, `schedlat` and `psp` have no value for a sample in which a
+  process, a thread or the clock could not be read. What was missing there
+  came back in the next one as if it were new, or the value was 0. This
+  includes a process that `/proc` hides from intp once it runs.
+- `psi_mem` and `psi_io` of a cgroup whose path is longer than 280
+  characters, such as that of a pod in a cluster whose nodes are containers,
+  are those of the cgroup. They were those of the whole host, and `schedthr`
+  was missing.
+- `schedlat` and `psp` leave out what a thread did before it joined the
+  target. From `/proc`, which is also the default for a process target, they
+  have no value while the target has 16384 threads or more. They were those of
+  the first 16384. Nor have they one for a sample in which a thread of the
+  target ended, joined or left, since `/proc` keeps nothing of what it did
+  last. At an interval of 1 s they read about a quarter of the right value with
+  threads that live for 0.5 s, and a tenth to less than a hundredth of it with
+  5 ms.
+- `schedlat` and `psp` without eBPF count the threads of a cgroup that was
+  empty when intp started. `psp` was unavailable to the end of the run, and
+  `schedlat` came from PSI.
+- `netp` of a cgroup with eBPF leaves out loopback traffic, as that of the
+  whole host does.
+- `nets` of a cgroup with eBPF, which is a part of that of the host by the
+  bytes, counts loopback traffic. It read 0 for a cgroup that had no other, and
+  up to the value of the whole host once a packet came in elsewhere. It is
+  also a part of all the time that the host spent on packets, not of 100 %,
+  where that takes more than one CPU.
+- intp refuses a target while `/proc` is that of another PID namespace, as
+  after `unshare --pid` without `--mount-proc` (`-EREMOTE` from
+  `intp_open()`). It measured one process for some metrics and another one,
+  with the same ID, for others.
+- While a cgroup has a thread of another PID namespace, which has no ID for
+  intp, `psp` is unavailable without eBPF and `schedlat` is not read per
+  thread. In cgroup v1 both have no value while such a thread runs. They left
+  those threads out.
+- When the BPF programs could not be loaded, as without memory or descriptors,
+  the next `intp_open()` of the same process tries again. They stayed out until
+  the process ended.
+- `--portable-metrics` and plugins work with every core metric disabled, and
+  without any metric that can be measured intp says so, also with `--serve`.
+  It ended with `No such device`, and `--serve` served no metric.
+- `--print-schema` gives the right reasons under `rejected` after
+  `--force-backend`, which can be given 64 times. intp called the 17th one a
+  bad spec.
+- A plugin is loaded only if the ABI version is within its range. intp did
+  not look at `abi_max`.
+- `--serve` says that it serves once it answers, and why when it cannot, as
+  when the port is taken. It ends at the first SIGINT or SIGTERM; one that
+  came right after the start could be lost.
+- When intp cannot write its output, as on a full disk, it says so and ends
+  with exit status 1. It lost the samples without a word and ended with 0.
+- The JSON and Prometheus outputs are valid whatever a path or a plugin
+  has in its text: U+FFFD stands for a byte that is not UTF-8, and `_` for
+  what the name of a Prometheus metric cannot have. An infinite value of a
+  plugin does not break the JSON either.
+- intp does not open a plugin whose file has a name given to
+  `--disable-plugin`. It left the plugin out, but only after opening it, which
+  runs its constructors.
 
 ## [0.11.0] — 2026-12-23
 

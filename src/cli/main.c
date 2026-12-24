@@ -30,6 +30,7 @@
 #include <time.h>
 #include <unistd.h>
 
+#include "../backends/common/procutil.h"
 #include "../core/core.h"
 #include "../core/detect.h"
 #include "../output/output.h"
@@ -49,8 +50,9 @@ static const char usage_text[] =
 	"Targeting:\n"
 	"  -p, --pid PID              profile a specific process\n"
 	"      --pids LIST            profile a comma-separated PID list\n"
-	"      --comm NAME            profile every process with this comm "
-	"name\n"
+	"      --comm NAME            profile the processes that have this "
+	"comm\n"
+	"                             name when intp starts\n"
 	"  -c, --cgroup PATH          profile a cgroup-v2 path\n"
 	"      --target-container P   alias of --cgroup (container tenant)\n"
 	"      --target-vm IFACE      (experimental) profile a KVM/QEMU VM "
@@ -114,14 +116,14 @@ static const char usage_text[] =
 	"(only the\n"
 	"                             eBPF lineage, across-intp v3.3; alias "
 	"v3.3)\n"
-	"      --disable-backend NAME force a core backend off (NAME or "
+	"      --disable-backend NAME force a backend off (NAME or "
 	"metric:NAME)\n"
 	"      --force-backend M:ID   force a backend, e.g. mbw:resctrl_mbm "
 	"or\n"
 	"                             schedlat:ebpf_schedlat (repeatable; "
 	"overrides\n"
 	"                             --engine for that metric)\n"
-	"      --disable-metric M     skip core metric M entirely\n"
+	"      --disable-metric M     skip metric M entirely\n"
 	"\n"
 	"Hardware overrides (0/absent = autodetect):\n"
 	"      --nic-speed-bps N      link capacity for netp, in bytes/s\n"
@@ -308,29 +310,16 @@ static int parse_engine(const char *s, int *out)
 	return 0;
 }
 
-/* Parse "metric:backend_id" for --force-backend (ported parse_force
- * from across-intp intp-hybrid.c @ 2e87b30fc762). */
-static int parse_force(const char *spec, struct intp_core_force *out)
+/* Split "metric:backend_id", the argument of --force-backend, in place
+ * (ported parse_force from across-intp intp-hybrid.c @ 2e87b30fc762). */
+static int parse_force(char *spec, struct intp_core_force *out)
 {
-	const char *colon = strchr(spec, ':');
+	char *colon = strchr(spec, ':');
 
 	if (!colon || colon == spec || !colon[1])
 		return -1;
-	static char metric_bufs[16][16];
-	static int n_used;
-
-	if (n_used >= 16)
-		return -1;
-
-	char *mbuf = metric_bufs[n_used];
-	size_t mlen = (size_t)(colon - spec);
-
-	if (mlen >= 16)
-		return -1;
-	memcpy(mbuf, spec, mlen);
-	mbuf[mlen] = '\0';
-	n_used++;
-	out->metric = mbuf;
+	*colon = '\0';
+	out->metric = spec;
 	out->backend_id = colon + 1;
 	return 0;
 }
@@ -353,9 +342,10 @@ static int run_list_backends(struct intp_ctx *ctx)
 	for (size_t m = 0; m < INTP_CORE_METRICS_COUNT; m++) {
 		const struct intp_core_selection *sel = &ctx->sel[m];
 		const char *bid = sel->active ? sel->active->id : "none";
-		const char *desc = sel->active
-					   ? sel->active->description
-					   : "no backend probed successfully";
+		const char *desc = sel->active	   ? sel->active->description
+				   : sel->disabled ? "disabled by operator"
+						   : "no backend probed "
+						     "successfully";
 
 		printf("  %-7s %-22s %s\n", sel->metric, bid, desc);
 	}
@@ -371,10 +361,9 @@ static int run_list_backends(struct intp_ctx *ctx)
 			printf("  %s %-22s %-6s %s\n", mark, b->id,
 			       lineage_tag(b->lineage),
 			       b->description ? b->description : "");
-			for (int r = 0; r < sel->n_rejected; r++)
-				if (sel->rejected[r].backend == b)
-					printf("      %-22s rejected: %s\n", "",
-					       sel->rejected[r].reason);
+			if (sel->rejected[j])
+				printf("      %-22s rejected: %s\n", "",
+				       sel->rejected[j]);
 		}
 	}
 	if (ctx->portable_enabled) {
@@ -399,7 +388,7 @@ static int run_list_backends(struct intp_ctx *ctx)
 	printf("\n# engine: %s  (lineage: stable = across-intp v2.1, ebpf = "
 	       "v3.3, both = shared)\n",
 	       intp_core_engine_name(intp_core_engine_get()));
-	return 0;
+	return intp_output_flush(stdout) == 0 ? 0 : -errno;
 }
 
 /* Run intp_probe_ebpf() and write a one-line human-readable status.
@@ -489,8 +478,17 @@ static void print_open_error(const struct intp_options *o, int rc)
 	else if (rc == -EACCES)
 		fprintf(stderr, "intp: /proc hides a target process from "
 				"this user\n");
+	else if (rc == -EREMOTE)
+		fprintf(stderr, "intp: /proc is that of another PID namespace, "
+				"where the same IDs are other processes: use "
+				"unshare(1) with --mount-proc, and nsenter(1) "
+				"with both -m and -p\n");
 	else if (rc == -ENOENT)
 		fprintf(stderr, "intp: no such cgroup: %s\n",
+			o->target.cgroup_path);
+	else if (rc == -ESTALE)
+		fprintf(stderr,
+			"intp: the cgroup is created again all the time: %s\n",
 			o->target.cgroup_path);
 	else if (rc == -ENODEV)
 		fprintf(stderr, "intp: no such network interface: %s\n",
@@ -499,24 +497,63 @@ static void print_open_error(const struct intp_options *o, int rc)
 		fprintf(stderr, "intp: open failed: %s\n", intp_strerror(rc));
 }
 
-#define MAX_DISABLED 32
-
-/* Split a comma-separated list (e.g. --enable-plugin a,b) into arr from
- * index n. Tokens are strdup'd (process-lifetime; never freed). */
-static size_t add_csv(const char *spec, const char **arr, size_t n, size_t max)
+static void print_no_metric(void)
 {
-	char *copy = strdup(spec);
+	fprintf(stderr, "intp: no metric can be measured: --list-backends says "
+			"why\n");
+}
 
-	if (!copy)
-		return n;
+static void print_write_error(int err)
+{
+	fprintf(stderr, "intp: cannot write the output: %s\n", strerror(err));
+}
 
-	char *save = NULL;
+#define MAX_NAMES 64
 
-	for (char *t = strtok_r(copy, ",", &save); t && n < max;
-	     t = strtok_r(NULL, ",", &save))
-		arr[n++] = strdup(t);
-	free(copy);
-	return n;
+/* A list that has n names takes at most MAX_NAMES. */
+static void expect_room(size_t n, const char *name)
+{
+	if (n < MAX_NAMES)
+		return;
+	fprintf(stderr, "intp: more than %d names: %s\n", MAX_NAMES, name);
+	exit(2);
+}
+
+/* Append a name to a list that NULL ends. */
+static void add_name(const char **list, const char *name)
+{
+	size_t n = 0;
+
+	while (list[n])
+		n++;
+	expect_room(n, name);
+	list[n] = name;
+}
+
+/* The same for each name of a comma-separated list (e.g. --enable-plugin
+ * a,b). The copy of the option is never freed, so the list is static: else a
+ * leak sanitizer reports the copy when main() returns. */
+static void add_names(const char **list, const char *option)
+{
+	char *save = NULL, *copy = strdup(option);
+	char *name = copy ? strtok_r(copy, ",", &save) : NULL;
+
+	if (!name) {
+		fprintf(stderr, "intp: expected the name of a plugin\n");
+		exit(2);
+	}
+	for (; name; name = strtok_r(NULL, ",", &save))
+		add_name(list, name);
+}
+
+static void announce_server(const struct intp_ctx *ctx, const char *host,
+			    uint16_t port)
+{
+	fprintf(stderr,
+		"intp: serving Prometheus exposition on %s:%u (live values, "
+		"%ums cadence).\n"
+		"intp: scrape http://%s:%u/metrics ; SIGINT to stop.\n",
+		host, port, ctx->opts.interval_ms, host, port);
 }
 
 static int run_sampling(const struct intp_options *opts,
@@ -536,34 +573,23 @@ static int run_sampling(const struct intp_options *opts,
 		return 1;
 	}
 
-	if (list_backends) {
-		rc = run_list_backends(ctx);
+	if (list_backends || print_schema_only) {
+		rc = list_backends ? run_list_backends(ctx)
+				   : intp_print_schema(ctx, STDOUT_FILENO);
 		intp_close(ctx);
-		return rc ? 1 : 0;
-	}
-
-	if (print_schema_only) {
-		rc = intp_print_schema(ctx, STDOUT_FILENO);
-		intp_close(ctx);
+		if (rc)
+			print_write_error(-rc);
 		return rc ? 1 : 0;
 	}
 
 	if (do_serve) {
-		const char *bind =
-			serve_tgt->host[0] ? serve_tgt->host : "127.0.0.1";
 		struct intp_serve_opts so = {
-			.bind_host =
-				serve_tgt->host[0] ? serve_tgt->host : NULL,
+			.bind_host = serve_tgt->host,
 			.port = serve_tgt->port,
+			.ready = announce_server,
 		};
 
-		fprintf(stderr,
-			"intp: serving Prometheus exposition on %s:%u (live "
-			"values, %ums cadence).\n"
-			"intp: scrape http://%s:%u/metrics ; SIGINT to stop.\n",
-			bind, serve_tgt->port,
-			opts->interval_ms ? opts->interval_ms : 1000, bind,
-			serve_tgt->port);
+		intp_core_print_caveats(stderr, ctx);
 		rc = intp_core_serve_prometheus_ex(ctx, &so);
 		intp_close(ctx);
 		if (rc == -ENOSYS) {
@@ -572,9 +598,15 @@ static int run_sampling(const struct intp_options *opts,
 				"with -Dwith_prometheus=false.\n");
 			return 4;
 		}
+		if (rc == -ENODEV) {
+			print_no_metric();
+			return 1;
+		}
 		if (rc < 0) {
-			fprintf(stderr, "intp: prometheus server failed: %s\n",
-				strerror(-rc));
+			fprintf(stderr, "intp: cannot serve on %s:%u: %s\n",
+				serve_tgt->host[0] ? serve_tgt->host
+						   : "127.0.0.1",
+				serve_tgt->port, strerror(-rc));
 			return 1;
 		}
 		return 0;
@@ -596,6 +628,9 @@ static int run_sampling(const struct intp_options *opts,
 		const struct intp_output_vtable *const *it = intp_output_list();
 		for (; *it; it++)
 			fprintf(stderr, " %s", (*it)->format_name);
+#if INTP_HAVE_OTEL
+		fprintf(stderr, " %s", intp_output_otlp.format_name);
+#endif
 		fprintf(stderr, "\n");
 		intp_close(ctx);
 		return 2;
@@ -606,6 +641,8 @@ static int run_sampling(const struct intp_options *opts,
 		intp_close(ctx);
 		return 1;
 	}
+
+	intp_core_print_caveats(stderr, ctx);
 
 	struct sigaction sigact = {.sa_handler = on_signal};
 
@@ -626,13 +663,19 @@ static int run_sampling(const struct intp_options *opts,
 		if (rc == -EINTR)
 			break;
 		if (rc) {
-			fprintf(stderr, "intp: sampling failed: %s\n",
-				intp_strerror(rc));
+			if (rc == -ENODEV)
+				print_no_metric();
+			else
+				fprintf(stderr, "intp: sampling failed: %s\n",
+					intp_strerror(rc));
 			exit_code = 1;
 			break;
 		}
-		if (sink->emit)
-			sink->emit(NULL, &s);
+		if (sink->emit && sink->emit(NULL, &s) != 0) {
+			print_write_error(errno);
+			exit_code = 1;
+			break;
+		}
 
 		if (duration_ms > 0) {
 			struct timespec now;
@@ -664,22 +707,18 @@ int main(int argc, char *argv[])
 	bool do_list_backends = false;
 	bool do_serve = false;
 	struct intp_serve_target serve_tgt = {.port = 9100};
-	const char *disabled_backends[MAX_DISABLED + 1] = {NULL};
-	size_t n_disabled = 0;
-	const char *disabled_metrics[MAX_DISABLED + 1] = {NULL};
-	size_t n_disabled_metrics = 0;
-	const char *plugin_dirs[MAX_DISABLED + 1] = {NULL};
-	size_t n_plugin_dirs = 0;
-	const char *enabled_plugins[MAX_DISABLED + 1] = {NULL};
-	size_t n_enabled_plugins = 0;
-	const char *disabled_plugins[MAX_DISABLED + 1] = {NULL};
-	size_t n_disabled_plugins = 0;
-	struct intp_core_force forces[16];
+	const char *disabled_backends[MAX_NAMES + 1] = {NULL};
+	const char *disabled_metrics[MAX_NAMES + 1] = {NULL};
+	const char *plugin_dirs[MAX_NAMES + 1] = {NULL};
+	static const char *enabled_plugins[MAX_NAMES + 1];
+	static const char *disabled_plugins[MAX_NAMES + 1];
+	struct intp_core_force forces[MAX_NAMES];
 	struct intp_core_extras extras = {0};
 	static pid_t pid_list[INTP_CORE_MAX_PIDS + 1]; /* 1 more: too many */
 	const char *cgroup_arg = NULL;		       /* --cgroup */
 	const char *tap_arg = NULL;		       /* --tap-iface */
 	const char *vm_arg = NULL;		       /* --target-vm */
+	pid_t pid_arg = 0;			       /* --pid */
 	bool want_portable = false; /* --portable-metrics given */
 	int opt;
 
@@ -713,7 +752,7 @@ int main(int argc, char *argv[])
 				return 2;
 			}
 			opts.target.kind = INTP_TARGET_PID;
-			opts.target.pid = (pid_t)pid;
+			opts.target.pid = pid_arg = (pid_t)pid;
 			break;
 		}
 		case 'c':
@@ -819,17 +858,15 @@ int main(int argc, char *argv[])
 			opts.log_level++;
 			break;
 		case OPT_DISABLE_BACKEND:
-			if (n_disabled < MAX_DISABLED)
-				disabled_backends[n_disabled++] = optarg;
+			add_name(disabled_backends, optarg);
 			break;
 		case OPT_LIST_BACKENDS:
 			do_list_backends = true;
 			break;
 		case OPT_FORCE_BACKEND:
-			if (extras.n_forces >=
-				    sizeof(forces) / sizeof(forces[0]) ||
-			    parse_force(optarg, &forces[extras.n_forces]) !=
-				    0) {
+			expect_room(extras.n_forces, optarg);
+			if (parse_force(optarg, &forces[extras.n_forces]) !=
+			    0) {
 				fprintf(stderr,
 					"intp: bad --force-backend spec: %s\n",
 					optarg);
@@ -838,8 +875,7 @@ int main(int argc, char *argv[])
 			extras.n_forces++;
 			break;
 		case OPT_DISABLE_METRIC:
-			if (n_disabled_metrics < MAX_DISABLED)
-				disabled_metrics[n_disabled_metrics++] = optarg;
+			add_name(disabled_metrics, optarg);
 			break;
 		case OPT_NIC_SPEED:
 			if (parse_override("--nic-speed-bps", optarg,
@@ -862,13 +898,9 @@ int main(int argc, char *argv[])
 				return 2;
 			break;
 		case OPT_IFACE: {
-			/* Its name in sysfs: an alternative name, such as
-			 * enp7s0 of eth0, is valid too. */
 			static char iface[IF_NAMESIZE];
 
-			/* musl cuts a longer name, which may be another's. */
-			if (strlen(optarg) >= sizeof(iface) ||
-			    !if_indextoname(if_nametoindex(optarg), iface)) {
+			if (procutil_iface_name(optarg, iface) != 0) {
 				fprintf(stderr,
 					"intp: no such network interface: "
 					"%s\n",
@@ -888,18 +920,18 @@ int main(int argc, char *argv[])
 			}
 			break;
 		case OPT_PLUGIN_DIR:
-			if (n_plugin_dirs < MAX_DISABLED)
-				plugin_dirs[n_plugin_dirs++] = optarg;
+			if (!*optarg) {
+				fprintf(stderr, "intp: expected the name of a "
+						"directory\n");
+				return 2;
+			}
+			add_name(plugin_dirs, optarg);
 			break;
 		case OPT_ENABLE_PLUGIN:
-			n_enabled_plugins =
-				add_csv(optarg, enabled_plugins,
-					n_enabled_plugins, MAX_DISABLED);
+			add_names(enabled_plugins, optarg);
 			break;
 		case OPT_DISABLE_PLUGIN:
-			n_disabled_plugins =
-				add_csv(optarg, disabled_plugins,
-					n_disabled_plugins, MAX_DISABLED);
+			add_names(disabled_plugins, optarg);
 			break;
 		default:
 			fprintf(stderr, "Try 'intp --help' for usage.\n");
@@ -923,6 +955,11 @@ int main(int argc, char *argv[])
 		fprintf(stderr, "intp: --tap-iface needs --target-vm\n");
 		return 2;
 	}
+	if (cgroup_arg && (pid_arg || extras.n_pids > 0)) {
+		fprintf(stderr, "intp: the target is a cgroup or processes, "
+				"not both\n");
+		return 2;
+	}
 
 	/* --target-vm wins over any -c/-p kind set during parsing: the
 	 * union carries the qemu-scope cgroup path (or NULL) while the
@@ -931,6 +968,12 @@ int main(int argc, char *argv[])
 		opts.target.kind = INTP_TARGET_VM;
 		opts.target.cgroup_path = cgroup_arg;
 		opts.target.tap_iface = tap_arg ? tap_arg : vm_arg;
+		/* The union has no place left for the process of --pid. */
+		if (pid_arg && extras.n_pids == 0) {
+			pid_list[0] = pid_arg;
+			extras.pids = pid_list;
+			extras.n_pids = 1;
+		}
 	}
 
 	/* Experimental fences (ADR-0008): refuse BEFORE opening, with
@@ -973,16 +1016,11 @@ int main(int argc, char *argv[])
 		return 2;
 	}
 
-	if (n_disabled > 0)
-		opts.disabled_backends = disabled_backends;
-	if (n_disabled_metrics > 0)
-		extras.disabled_metrics = disabled_metrics;
-	if (n_plugin_dirs > 0)
-		opts.plugin_dirs = plugin_dirs;
-	if (n_disabled_plugins > 0)
-		opts.disabled_plugins = disabled_plugins;
-	if (n_enabled_plugins > 0)
-		extras.enabled_plugins = enabled_plugins;
+	opts.disabled_backends = disabled_backends;
+	extras.disabled_metrics = disabled_metrics;
+	opts.plugin_dirs = plugin_dirs;
+	opts.disabled_plugins = disabled_plugins;
+	extras.enabled_plugins = enabled_plugins;
 	extras.forces = forces;
 
 	return run_sampling(&opts, &extras, format, duration_ms,

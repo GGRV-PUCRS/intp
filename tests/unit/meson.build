@@ -98,12 +98,54 @@ test_unit_procutil = executable(
         'test-unit-procutil',
         'test_procutil.c',
         include_directories: [test_common_inc],
-        dependencies: intp_internal_dep,
+        dependencies: [intp_internal_dep, dependency('threads')],
         install: false,
 )
 
 test('backends/procutil-parsers',
      test_unit_procutil,
+     suite: 'unit',
+)
+
+# The backends that read cpu.stat, io.stat and *.pressure, on a directory
+# with files in their format.
+test_unit_cgroup_counters = executable(
+        'test-unit-cgroup-counters',
+        'test_cgroup_counters.c',
+        include_directories: [test_common_inc],
+        dependencies: intp_internal_dep,
+        install: false,
+)
+
+test('backends/cgroup-counters',
+     test_unit_cgroup_counters,
+     suite: 'unit',
+)
+
+# The backends that read counters of /proc and /sys, on files of the test.
+test_unit_proc_counters = executable(
+        'test-unit-proc-counters',
+        'test_proc_counters.c',
+        include_directories: [test_common_inc],
+        dependencies: intp_internal_dep,
+        install: false,
+)
+
+test('backends/proc-counters',
+     test_unit_proc_counters,
+     suite: 'unit',
+)
+
+test_unit_resctrl = executable(
+        'test-unit-resctrl',
+        'test_resctrl.c',
+        include_directories: [test_common_inc],
+        dependencies: intp_internal_dep,
+        install: false,
+)
+
+test('backends/resctrl-groups',
+     test_unit_resctrl,
      suite: 'unit',
 )
 
@@ -187,6 +229,20 @@ test('core/ebpf-defer-rules',
      suite: 'unit',
 )
 
+# The share of a cgroup in nets, with the counters of the BPF programs made up.
+test_unit_nets_share = executable(
+        'test-unit-nets-share',
+        'test_nets_share.c',
+        files(meson.project_source_root() / 'src/backends/ebpf/nets_ebpf.c'),
+        include_directories: [test_common_inc, intp_include],
+        install: false,
+)
+
+test('backends/nets-share',
+     test_unit_nets_share,
+     suite: 'unit',
+)
+
 # Compiles the CLI's serve-URI parser directly (it is pure / standalone).
 test_unit_serve_uri = executable(
         'test-unit-serve-uri',
@@ -206,7 +262,8 @@ test('cli/parse-serve-uri',
 test_unit_otlp_json = executable(
         'test-unit-otlp-json',
         'test_otlp_json.c',
-        files(meson.project_source_root() / 'src/cli/otlp_json.c'),
+        files(meson.project_source_root() / 'src/cli/otlp_json.c',
+              meson.project_source_root() / 'src/output/json.c'),
         include_directories: [test_common_inc, intp_include,
                               include_directories('../../src/cli')],
         install: false,
@@ -271,5 +328,61 @@ test_unit_perfev_cpus = executable(
 
 test('backends/perfev-cpus',
      test_unit_perfev_cpus,
+     suite: 'unit',
+)
+
+# The counters of a target: which are opened, and what they read when the
+# PMU is shared (pipes stand for the counters).
+test_unit_perfev_set = executable(
+        'test-unit-perfev-set',
+        'test_perfev_set.c',
+        include_directories: [test_common_inc],
+        dependencies: [intp_internal_dep],
+        install: false,
+)
+
+test('backends/perfev-set',
+     test_unit_perfev_set,
+     suite: 'unit',
+)
+
+# What intp says when it starts of values that go by a guess.
+test_unit_caveats = executable(
+        'test-unit-caveats',
+        'test_caveats.c',
+        include_directories: [test_common_inc],
+        dependencies: intp_internal_dep,
+        install: false,
+)
+
+test('core/caveats',
+     test_unit_caveats,
+     suite: 'unit',
+)
+
+# The cache events of Intel, AMD and ARM, with a syscall() of the test.
+test_unit_cpu_vendor = executable(
+        'test-unit-cpu-vendor',
+        'test_cpu_vendor.c',
+        include_directories: [test_common_inc],
+        dependencies: intp_internal_dep,
+        install: false,
+)
+
+test('backends/cpu-vendor',
+     test_unit_cpu_vendor,
+     suite: 'unit',
+)
+
+test_unit_plugin_abi = executable(
+        'test-unit-plugin-abi',
+        'test_plugin_abi.c',
+        include_directories: [intp_include, test_common_inc],
+        dependencies: intp_internal_dep,
+        install: false,
+)
+
+test('core/plugin-abi',
+     test_unit_plugin_abi,
      suite: 'unit',
 )

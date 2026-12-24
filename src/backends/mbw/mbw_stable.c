@@ -7,11 +7,14 @@
  * Formulas and backend order preserved verbatim; registration moved
  * from the per-metric accessor singleton to the ADR-0001 linker
  * section. The IMC backend takes its CAS_COUNT encoding and bytes per
- * count from the kernel's sysfs aliases (ADR-0016).
+ * count from the kernel's sysfs aliases (ADR-0016). The origin counts one
+ * memory channel of eight on AMD, and nothing on ARM.
  *
- *   perf_uncore_imc	Intel uncore IMC CAS_COUNT.RD/WR (CAP_SYS_ADMIN)
- *   perf_amd_df	AMD Data Fabric DRAM data beats (CAP_SYS_ADMIN)
- *   perf_arm_cmn	ARM CMN HN-F memory traffic (CAP_SYS_ADMIN)
+ *   perf_uncore_imc	Intel uncore IMC CAS_COUNT.RD/WR (CAP_PERFMON)
+ *   perf_amd_df	AMD Data Fabric DRAM data beats of every memory
+ *			channel, Zen to Zen 3 (CAP_PERFMON)
+ *   perf_arm_cmn	ARM CMN HN-F requests to the memory controllers
+ *			(CAP_PERFMON)
  *   resctrl_mbm	resctrl mbm_total_bytes fallback (when uncore
  *			PMU unavailable)
  *
@@ -56,10 +59,11 @@ static const char *ceiling_note(void)
 
 /* ---- backend 1: resctrl MBM -------------------------------------------- */
 
+#define MBM_TOTAL "mbm_total_bytes"
+
 static struct {
 	int valid;
-	char group[64];
-	long prev_bytes;
+	struct resctrl_event mbm;
 	long max_bps;
 } mb;
 
@@ -76,26 +80,24 @@ static int resctrl_probe(void)
 
 static int resctrl_init_(void)
 {
-	/* Share the per-target mon_group with the llcocc backend: a
+	/* Share the per-target mon_groups with the llcocc backend: a
 	 * cgroup/PID target's tasks can be in only one RMID, so a private
 	 * group here would steal them from llcocc (or vice versa). The
 	 * uncore-PMU backends own the system-wide case; for a cgroup/PID
-	 * target the shared group scopes mbm_total_bytes to those tasks. */
+	 * target the shared groups scope mbm_total_bytes to those tasks. */
 	const struct intp_core_target *t = intp_core_target_get();
+	unsigned long long held;
+	double bps;
 
 	if (resctrl_target_group_acquire(t ? t->pids : NULL,
 					 t ? (size_t)t->n_pids : 0,
-					 t ? t->cgroup_path : NULL, mb.group,
-					 sizeof(mb.group)) != 0)
+					 t ? t->cgroup_path : NULL) != 0)
 		return -1;
-
-	long b = resctrl_read_mbm_total(mb.group);
-
-	if (b < 0) {
+	if (resctrl_read_event(MBM_TOTAL, &mb.mbm, intp_core_now(), 0, &held,
+			       &bps) < 0) {
 		resctrl_target_group_release();
 		return -1;
 	}
-	mb.prev_bytes = b;
 	mb.max_bps = resolve_mem_bw_bps();
 	mb.valid = 1;
 	return 0;
@@ -105,24 +107,21 @@ static int resctrl_read_(struct intp_core_sample *out, double interval_sec)
 {
 	if (!mb.valid || interval_sec <= 0)
 		return -1;
-	/* Keep the shared mon_group current with the cgroup's live members
-	 * (late-spawned workers, migrations) — cadence-gated, cheap,
-	 * no-op when system-wide or PID-scoped. */
-	int held = resctrl_target_group_rescan(
-		intp_core_target_get()->cgroup_path);
+	/* Keep the shared mon_groups current with the target's live members
+	 * (late-spawned workers, migrations): cheap, and a no-op when
+	 * system-wide. */
+	double began = intp_core_now(), bps;
+	int held = resctrl_target_group_rescan(&mb.mbm);
+	unsigned long long now;
+	int rc = resctrl_read_event(MBM_TOTAL, &mb.mbm, began, interval_sec,
+				    &now, &bps);
 
-	long now = resctrl_read_mbm_total(mb.group);
+	/* What a thread outside the group moved is in no sample. */
+	if (rc == 0 && held != 0)
+		rc = INTP_CORE_REBASED;
+	if (rc != 0)
+		return rc;
 
-	if (now < 0)
-		return -1;
-
-	long delta = now - mb.prev_bytes;
-
-	mb.prev_bytes = now;
-	if (held != 0)
-		return -1;
-
-	double bps = (double)delta / interval_sec;
 	double v = bps / (double)mb.max_bps * 100.0;
 
 	if (v < 0.0)
@@ -139,6 +138,7 @@ static int resctrl_read_(struct intp_core_sample *out, double interval_sec)
 static void resctrl_cleanup_(void)
 {
 	if (mb.valid) {
+		resctrl_event_free(&mb.mbm);
 		resctrl_target_group_release();
 		mb.valid = 0;
 	}
@@ -150,9 +150,7 @@ typedef int (*open_pmu_fn)(int **fds_out);
 
 static struct {
 	int valid;
-	int *fds;
-	int n_fds;
-	uint64_t prev_total;
+	struct perfev_set set;
 	long max_bps;
 	const char *backend_id;
 	double beat_bytes;
@@ -164,21 +162,26 @@ static struct {
 
 static int pu_adopt(int *fds, int n, const char *id, double beat_bytes)
 {
-	pu.fds = fds;
-	pu.n_fds = n;
+	int rc = perfev_set_alloc(&pu.set, n);
+
+	for (int i = 0; i < n; i++) {
+		if (rc == 0)
+			pu.set.v[i].fd = fds[i];
+		else
+			perfev_close(fds[i]);
+	}
+	free(fds);
+	if (rc != 0 || perfev_set_start(&pu.set) != 0) {
+		perfev_set_free(&pu.set);
+		return -1;
+	}
 	pu.beat_bytes = beat_bytes;
 	pu.backend_id = id;
 	pu.max_bps = resolve_mem_bw_bps();
-	pu.prev_total = 0;
-	for (int i = 0; i < n; i++) {
-		uint64_t v = 0;
-
-		perfev_read(fds[i], &v);
-		pu.prev_total += v;
-	}
 	pu.encoding_note = NULL;
 	pu.encoding = NULL;
 	pu.valid = 1;
+	perfev_set_watch_cpus(&pu.set, true);
 	return 0;
 }
 
@@ -194,25 +197,20 @@ static int pu_init_with(open_pmu_fn fn, const char *id, double beat_bytes)
 
 static int pu_read(struct intp_core_sample *out, double interval_sec)
 {
+	double count;
+
 	if (!pu.valid || interval_sec <= 0)
 		return -1;
 
-	uint64_t total = 0;
+	int rc = perfev_set_read(&pu.set, interval_sec, &count);
 
-	for (int i = 0; i < pu.n_fds; i++) {
-		uint64_t v = 0;
+	if (perfev_set_outdated(&pu.set))
+		return INTP_CORE_REOPEN;
+	if (rc != 0)
+		return -1;
+	perfev_set_advance(&pu.set);
 
-		if (perfev_read(pu.fds[i], &v) != 0)
-			return -1; /* a partial sum would wrap */
-		total += v;
-	}
-
-	uint64_t delta = total - pu.prev_total;
-
-	pu.prev_total = total;
-
-	double bytes_per_sec =
-		(double)delta * (double)pu.beat_bytes / interval_sec;
+	double bytes_per_sec = count * pu.beat_bytes / interval_sec;
 	double v = bytes_per_sec / (double)pu.max_bps * 100.0;
 
 	if (v < 0.0)
@@ -232,11 +230,7 @@ static void pu_cleanup(void)
 {
 	if (!pu.valid)
 		return;
-	for (int i = 0; i < pu.n_fds; i++)
-		perfev_close(pu.fds[i]);
-	free(pu.fds);
-	pu.fds = NULL;
-	pu.n_fds = 0;
+	perfev_set_free(&pu.set);
 	pu.encoding_note = NULL;
 	pu.encoding = NULL;
 	pu.valid = 0;
@@ -273,7 +267,7 @@ static int imc_probe(void)
 		return -1;
 	if (!c->perf_uncore_imc)
 		return -1;
-	if (c->perf_paranoid > -1 && geteuid() != 0)
+	if (c->perf_paranoid > -1 && !perfev_privileged())
 		return -1;
 	return 0;
 }
@@ -338,7 +332,7 @@ static int amd_df_probe(void)
 		return -1;
 	if (!c->perf_amd_df)
 		return -1;
-	if (c->perf_paranoid > -1 && geteuid() != 0)
+	if (c->perf_paranoid > -1 && !perfev_privileged())
 		return -1;
 	return 0;
 }
@@ -360,7 +354,7 @@ static int arm_cmn_probe(void)
 		return -1;
 	if (!c->perf_arm_cmn)
 		return -1;
-	if (c->perf_paranoid > -1 && geteuid() != 0)
+	if (c->perf_paranoid > -1 && !perfev_privileged())
 		return -1;
 	return 0;
 }
@@ -389,11 +383,11 @@ static const struct intp_core_backend b_resctrl = {
 static const struct intp_core_backend b_imc = {
 	.metric = "mbw",
 	.id = "perf_uncore_imc",
-	.description = "Intel uncore IMC CAS_COUNT.RD+WR (CAP_SYS_ADMIN)",
+	.description = "Intel uncore IMC CAS_COUNT.RD+WR (CAP_PERFMON)",
 	.model = "imc_cas_bandwidth_share",
 	.scope = "system",
-	.requires = "requires Intel uncore_imc PMU and root (or "
-		    "perf_event_paranoid = -1)",
+	.requires = "requires Intel uncore_imc PMU and root (or CAP_PERFMON, "
+		    "or perf_event_paranoid = -1)",
 	.priority = INTP_PRIORITY_MEDIUM,
 	.probe = imc_probe,
 	.init = imc_init,
@@ -403,11 +397,11 @@ static const struct intp_core_backend b_imc = {
 static const struct intp_core_backend b_amd_df = {
 	.metric = "mbw",
 	.id = "perf_amd_df",
-	.description = "AMD Data Fabric DRAM data beats (CAP_SYS_ADMIN)",
+	.description = "AMD Data Fabric DRAM data beats (CAP_PERFMON)",
 	.model = "df_bandwidth_share",
 	.scope = "system",
-	.requires = "requires AMD amd_df PMU and root (or perf_event_paranoid "
-		    "= -1)",
+	.requires = "requires the amd_df PMU of AMD Zen to Zen 3 and root (or "
+		    "CAP_PERFMON, or perf_event_paranoid = -1)",
 	.priority = INTP_PRIORITY_LOW,
 	.chain_order = 0,
 	.probe = amd_df_probe,
@@ -418,11 +412,11 @@ static const struct intp_core_backend b_amd_df = {
 static const struct intp_core_backend b_arm_cmn = {
 	.metric = "mbw",
 	.id = "perf_arm_cmn",
-	.description = "ARM CMN HN-F memory traffic (CAP_SYS_ADMIN)",
+	.description = "ARM CMN HN-F requests to the memory (CAP_PERFMON)",
 	.model = "cmn_bandwidth_share",
 	.scope = "system",
-	.requires =
-		"requires ARM CMN PMU and root (or perf_event_paranoid = -1)",
+	.requires = "requires ARM CMN PMU and root (or CAP_PERFMON, or "
+		    "perf_event_paranoid = -1)",
 	.priority = INTP_PRIORITY_LOW,
 	.chain_order = 1,
 	.probe = arm_cmn_probe,

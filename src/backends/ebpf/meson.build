@@ -1,5 +1,5 @@
 # eBPF backends (ADR-0003): opt-in higher-priority candidates for
-# netp/nets/blk/cpu/llcmr. Only entered when ebpf_enabled (see
+# netp/nets/blk/cpu. Only entered when ebpf_enabled (see
 # src/backends/meson.build). Build pipeline ported from across-intp
 # variants/v3.3-ebpf-core-cgroup/Makefile @ 2e87b30fc762:
 #
@@ -106,7 +106,6 @@ ebpf_sources = files(
         'blk_ebpf.c',
         'cpu_ebpf.c',
         'ebpf_loader.c',
-        'llcmr_ebpf.c',
         'netp_ebpf.c',
         'nets_ebpf.c',
 )

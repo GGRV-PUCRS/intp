@@ -13,10 +13,9 @@
  *   cgroup target : canonical bytes from the cgroup_skb counters.
  *	v3.3 reads them from agg_global — cgroup_skb is attached ONLY
  *	to the target cgroup, so agg_global.netp_* equals the target's
- *	bytes (the membw_est fidelity fix dropped the per-cgroup HASH
- *	update). Preserved as-is.
- *   VM target	   : host tap iface /sys/class/net/<tap>/statistics
- *	(cgroup_skb cannot see guest traffic).
+ *	bytes. Preserved as-is.
+ *   VM target	   : host tap iface in /proc/net/dev (cgroup_skb cannot
+ *	see guest traffic).
  *   system-wide   : device-level bytes from net_dev_xmit /
  *	netif_receive_skb ('lo' excluded), v3.2 parity.
  *
@@ -61,11 +60,14 @@ static int netp_ebpf_probe(void)
 	if (intp_probe_ebpf() != INTP_PROBE_OK)
 		return -1;
 
-	/* The backend serves both scopes like v3.3; surface the one the
-	 * current target selects. */
+	/* The backend serves all scopes like v3.3; surface the one the
+	 * current target selects. The tap of a VM stays when its cgroup
+	 * goes. */
 	const struct intp_core_target *t = intp_core_target_get();
 
-	netp_ebpf_backend.scope = (t && t->cgroup_path) ? "cgroup" : "system";
+	netp_ebpf_backend.scope = t && t->tap_iface && t->tap_iface[0] ? "vm"
+				  : t && t->cgroup_path ? "cgroup"
+							: "system";
 	return 0;
 }
 
@@ -73,6 +75,7 @@ static int netp_ebpf_init(void)
 {
 	if (intp_ebpf_acquire() != 0)
 		return -1;
+	ne.valid = 1;
 
 	const struct intp_core_target *t = intp_core_target_get();
 
@@ -86,15 +89,13 @@ static int netp_ebpf_init(void)
 	}
 
 	/* Each mode needs its program group attached (VM sources netp
-	 * from sysfs, no BPF program of its own). */
+	 * from procfs, no BPF program of its own). */
 	int bit = (ne.mode == NETP_EBPF_CG)    ? INTP_EBPF_NETP_CG
 		  : (ne.mode == NETP_EBPF_SYS) ? INTP_EBPF_NETP_DEV
 					       : 0;
 
-	if (bit && !intp_ebpf_program_ok(bit)) {
-		intp_ebpf_release();
+	if (bit && !intp_ebpf_program_ok(bit))
 		return -1;
-	}
 
 	/* Speed denominator: the explicit interface if pinned, else the
 	 * host default iface — exactly like the stable netp backends
@@ -107,34 +108,32 @@ static int netp_ebpf_init(void)
 
 	if (ne.mode == NETP_EBPF_VM) {
 		/* The base; there is nothing to compare it with yet. */
-		netp_sysfs_share(ne.tap, &ne.tap_prev, ne.nic_speed_bps);
+		netp_tap_share(ne.tap, &ne.tap_prev, ne.nic_speed_bps);
 		if (ne.tap_prev.n == 0)
 			fprintf(stderr,
 				"warn: cannot read tap iface '%s' statistics "
 				"-- VM netp is unavailable until it can\n",
 				ne.tap);
 	}
-
-	ne.valid = 1;
 	return 0;
 }
 
 static int netp_ebpf_read(struct intp_core_sample *out, double interval_sec)
 {
-	if (!ne.valid || interval_sec <= 0)
+	(void)interval_sec;
+	if (!ne.valid)
 		return -1;
 
 	struct intp_counters d_cg, d_g;
-
-	if (intp_ebpf_read(INTP_EBPF_SHIM_NETP, interval_sec, &d_cg, &d_g) != 0)
-		return -1;
-
-	double v;
+	double sec, v;
 	const char *note = NULL;
+
+	if (ne.mode != NETP_EBPF_VM && intp_ebpf_read(&sec, &d_cg, &d_g) != 0)
+		return -1;
 
 	switch (ne.mode) {
 	case NETP_EBPF_VM:
-		v = netp_sysfs_share(ne.tap, &ne.tap_prev, ne.nic_speed_bps);
+		v = netp_tap_share(ne.tap, &ne.tap_prev, ne.nic_speed_bps);
 		if (v < 0)
 			return -1;
 		note = "vm_tap";
@@ -144,8 +143,7 @@ static int netp_ebpf_read(struct intp_core_sample *out, double interval_sec)
 		 * ONLY to the target cgroup, so agg_global.netp_* is
 		 * the target's bytes (v3.3 compute_sample). */
 		double cg_bps =
-			(double)(d_g.netp_tx_bytes + d_g.netp_rx_bytes) /
-			interval_sec;
+			(double)(d_g.netp_tx_bytes + d_g.netp_rx_bytes) / sec;
 		v = intp_ebpf_safe_pct(cg_bps, (double)ne.nic_speed_bps);
 		break;
 	}
@@ -156,7 +154,7 @@ static int netp_ebpf_read(struct intp_core_sample *out, double interval_sec)
 		 * canonical system-wide netp. */
 		double dev_bps = (double)(d_g.netp_dev_tx_bytes +
 					  d_g.netp_dev_rx_bytes) /
-				 interval_sec;
+				 sec;
 		v = intp_ebpf_safe_pct(dev_bps, (double)ne.nic_speed_bps);
 		break;
 	}
@@ -176,10 +174,7 @@ static int netp_ebpf_read(struct intp_core_sample *out, double interval_sec)
 
 static void netp_ebpf_cleanup(void)
 {
-	if (ne.valid) {
-		ne.valid = 0;
-		intp_ebpf_release();
-	}
+	intp_ebpf_release(ne.valid);
 	netp_ifaces_free(&ne.tap_prev);
 	memset(&ne, 0, sizeof(ne));
 }

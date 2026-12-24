@@ -96,11 +96,11 @@ that:
 3. Is not explicitly disabled via `--disable-backend=name`.
 4. Belongs to a lineage the `--engine` allows: `auto` (default) runs
    both, `stable` only the stable-ABI backends (across-intp v2.1),
-   `ebpf` only the eBPF ones (v3.3). Resctrl belongs to both.
+   `ebpf` only the eBPF ones (v3.3). Resctrl belongs to both, and so
+   do the perf backends of `llcmr` and `membw_est` (ADR-0021).
 5. Under `auto`, does not defer: an eBPF backend steps aside when it
-   cannot keep the target's scope (per-PID targets), for `cpu` always
-   (ADR-0017), and for `llcmr` inside a VM (ADR-0019). The reason is
-   recorded like any rejection.
+   cannot keep the target's scope (per-PID targets), and for `cpu`
+   always (ADR-0017). The reason is recorded like any rejection.
 
 `--force-backend metric:id` binds a named backend directly and skips
 the engine and defer checks. The full rules, with every chain, are in
@@ -154,9 +154,10 @@ The output is **self-describing**: every JSONL object has a
 `schema_version` field, and Prometheus carries the version in the
 `intp_build_info` gauge.
 
-`intp --print-schema` describes the core and portable metrics in JSON:
-the unit, the stability and the selected backend of each. It is not a
-JSON Schema and does not list the metrics of plugins.
+`intp --print-schema` describes the metrics in JSON: the unit, the
+stability and the selected backend of each core and portable metric, and
+the unit and the plugin of those that a plugin adds. It is not a JSON
+Schema.
 
 The seven core metrics live under the namespace `system.interference.*`
 and are stable from `intp 1.0`. Plugin-defined metrics live under

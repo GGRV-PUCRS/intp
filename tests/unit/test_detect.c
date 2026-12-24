@@ -182,19 +182,62 @@ static const char k_dmi_2s_4dimms[] = "# dmidecode 3.6\n"
 
 static void test_mbw_parsers(void)
 {
-	long speed = 0;
+	struct detect_mbw_found f = {.edac = 1, .boxes = 2, .sockets = 3};
 
-	INTP_EXPECT_EQ(detect_mbw_parse_dmi(k_dmi_2s_4dimms, &speed), 4);
-	INTP_EXPECT_EQ(speed, 4400);
-	INTP_EXPECT_EQ(
-		detect_mbw_parse_dmi("Memory Device\n"
-				     "\tSize: 16384 MB\n"
-				     "\tConfigured Clock Speed: 2666 MHz\n",
-				     &speed),
-		1);
-	INTP_EXPECT_EQ(speed, 2666);
-	INTP_EXPECT_EQ(detect_mbw_parse_dmi("", &speed), 0);
-	INTP_EXPECT_EQ(speed, 0);
+	detect_mbw_parse_dmi(k_dmi_2s_4dimms, &f);
+	INTP_EXPECT_EQ(f.dimms, 4);
+	INTP_EXPECT_EQ(f.named, 0);
+	INTP_EXPECT_EQ(f.speed_mt, 4400);
+	detect_mbw_parse_dmi("Memory Device\n"
+			     "\tSize: 16384 MB\n"
+			     "\tConfigured Clock Speed: 2666 MHz\n",
+			     &f);
+	INTP_EXPECT_EQ(f.dimms, 1);
+	INTP_EXPECT_EQ(f.speed_mt, 2666);
+	detect_mbw_parse_dmi("", &f);
+	INTP_EXPECT_EQ(f.dimms, 0);
+	INTP_EXPECT_EQ(f.speed_mt, 0);
+	INTP_EXPECT(f.edac == 1 && f.boxes == 2 && f.sockets == 3);
+
+	/* The names that boards give: two DIMMs in a channel, and slots that
+	 * are empty. */
+	detect_mbw_parse_dmi("\tSize: 16 GB\n"
+			     "\tLocator: DIMM 0\n"
+			     "\tBank Locator: P0 CHANNEL A\n"
+			     "\tSize: 16 GB\n"
+			     "\tLocator: DIMM 1\n"
+			     "\tBank Locator: P0 CHANNEL A\n"
+			     "\tSize: No Module Installed\n"
+			     "\tLocator: DIMM 0\n"
+			     "\tBank Locator: P0 CHANNEL B\n",
+			     &f);
+	INTP_EXPECT(f.dimms == 2 && f.named == 1);
+	detect_mbw_parse_dmi("\tSize: 32 GB\n"
+			     "\tLocator: P1-DIMMA1\n"
+			     "\tBank Locator: P0_Node0_Channel0_Dimm0\n"
+			     "\tSize: 32 GB\n"
+			     "\tLocator: P1-DIMMB1\n"
+			     "\tBank Locator: P0_Node0_Channel1_Dimm0\n"
+			     "\tSize: 32 GB\n"
+			     "\tLocator: P2-DIMMA1\n"
+			     "\tBank Locator: P1_Node0_Channel0_Dimm0\n",
+			     &f);
+	INTP_EXPECT(f.dimms == 3 && f.named == 3);
+	detect_mbw_parse_dmi("\tSize: 8 GB\n"
+			     "\tLocator: Controller0-ChannelA-DIMM0\n"
+			     "\tBank Locator: BANK 0\n"
+			     "\tSize: 8 GB\n"
+			     "\tLocator: Controller1-ChannelA-DIMM0\n"
+			     "\tBank Locator: BANK 0\n",
+			     &f);
+	INTP_EXPECT(f.dimms == 2 && f.named == 2);
+	/* Not in all of them. */
+	detect_mbw_parse_dmi("\tSize: 8 GB\n"
+			     "\tBank Locator: CHANNEL A\n"
+			     "\tSize: 8 GB\n"
+			     "\tBank Locator: CHANNEL\n",
+			     &f);
+	INTP_EXPECT(f.dimms == 2 && f.named == 0);
 
 	snprintf(g_tmp, sizeof(g_tmp), "/tmp/intp-detect-XXXXXX");
 	if (!mkdtemp(g_tmp)) {
@@ -274,6 +317,145 @@ static void test_mbw_parsers(void)
 	INTP_EXPECT_EQ(system(cmd), 0);
 }
 
+static int zen1_3(const char *vendor, int family, int model)
+{
+	char txt[256];
+
+	snprintf(txt, sizeof(txt),
+		 "processor\t: 0\nvendor_id\t: %s\ncpu family\t: %d\n"
+		 "model\t\t: %d\nmodel name\t: 9 Eyes\nstepping\t: 1\n",
+		 vendor, family, model);
+	return detect_amd_zen1_3(txt);
+}
+
+/* Zen 4 has other events for the memory channels. */
+static void test_amd_generations(void)
+{
+	INTP_EXPECT(zen1_3("AuthenticAMD", 0x17, 0x01));  /* Naples */
+	INTP_EXPECT(zen1_3("AuthenticAMD", 0x17, 0x31));  /* Rome */
+	INTP_EXPECT(zen1_3("AuthenticAMD", 0x19, 0x01));  /* Milan */
+	INTP_EXPECT(zen1_3("AuthenticAMD", 0x19, 0x21));  /* Vermeer */
+	INTP_EXPECT(!zen1_3("AuthenticAMD", 0x19, 0x11)); /* Genoa */
+	INTP_EXPECT(!zen1_3("AuthenticAMD", 0x19, 0xa0)); /* Bergamo */
+	INTP_EXPECT(!zen1_3("AuthenticAMD", 0x1a, 0x02)); /* Turin */
+	INTP_EXPECT(!zen1_3("AuthenticAMD", 0x15, 0x02));
+	INTP_EXPECT(!zen1_3("GenuineIntel", 0x17, 0x01));
+	INTP_EXPECT(!detect_amd_zen1_3("AuthenticAMD\n"));
+	INTP_EXPECT(!detect_amd_zen1_3(""));
+}
+
+/* What is found of a host with an AMD CPU of this family and name, or with one
+ * that intp does not know. */
+static const char *cpuinfo(int family, const char *name)
+{
+	static char txt[256];
+
+	snprintf(txt, sizeof(txt),
+		 "vendor_id\t: AuthenticAMD\ncpu family\t: %d\n"
+		 "model\t\t: 1\nmodel name\t: AMD %s\n",
+		 family, name);
+	return txt;
+}
+
+static int channels(int edac, int dimms, int boxes, int sockets, int family,
+		    const char *name, int *fallback)
+{
+	struct detect_mbw_found f = {.edac = edac,
+				     .dimms = dimms,
+				     .boxes = boxes,
+				     .sockets = sockets};
+	char how[128];
+
+	return detect_mbw_channels(&f, cpuinfo(family, name), how, sizeof(how),
+				   fallback);
+}
+
+/* The same without EDAC, in one socket, with names that have so many
+ * channels. */
+static int named(int dimms, int names, int family, const char *name,
+		 int *fallback)
+{
+	struct detect_mbw_found f = {.dimms = dimms,
+				     .named = names,
+				     .sockets = 1};
+	char how[128];
+
+	return detect_mbw_channels(&f, cpuinfo(family, name), how, sizeof(how),
+				   fallback);
+}
+
+static void test_mbw_channels(void)
+{
+	int guess;
+
+	/* EDAC knows. */
+	INTP_EXPECT_EQ(channels(6, 16, 8, 1, 0x19, "EPYC 7763", &guess), 6);
+	INTP_EXPECT(!guess);
+
+	/* One DIMM in each of some channels, or two in all of them. */
+	INTP_EXPECT_EQ(channels(0, 6, 8, 2, 0, "", &guess), 6);
+	INTP_EXPECT_EQ(channels(0, 32, 8, 2, 0, "", &guess), 16);
+	INTP_EXPECT_EQ(channels(0, 8, 0, 2, 0x17, "EPYC 7551", &guess), 8);
+	INTP_EXPECT_EQ(channels(0, 32, 0, 2, 0x19, "EPYC 7B13", &guess), 16);
+	INTP_EXPECT_EQ(channels(0, 4, 0, 1, 0x17, "Ryzen 7 3700X", &guess), 2);
+	INTP_EXPECT_EQ(channels(0, 8, 0, 1, 0x17, "Ryzen Threadripper 3960X",
+				&guess),
+		       4);
+	INTP_EXPECT_EQ(channels(0, 8, 0, 1, 0x19,
+				"Ryzen Threadripper PRO 5975WX", &guess),
+		       8);
+	INTP_EXPECT(!guess);
+
+	/* Two may be in one channel, and intp cannot tell. */
+	INTP_EXPECT_EQ(channels(0, 24, 0, 1, 0x1a, "EPYC 9755", &guess), 24);
+	INTP_EXPECT(guess);
+	INTP_EXPECT_EQ(channels(0, 4, 0, 1, 0x17, "EPYC 3251", &guess), 4);
+	INTP_EXPECT(guess);
+	INTP_EXPECT_EQ(channels(0, 8, 0, 1, 0x1a, "Ryzen AI Max+ 395", &guess),
+		       8);
+	INTP_EXPECT(guess);
+
+	/* The names of the DIMMs tell, but the firmware could be wrong. */
+	INTP_EXPECT_EQ(named(2, 1, 0x19, "Ryzen 9 5950X", &guess), 1);
+	INTP_EXPECT(guess);
+	INTP_EXPECT_EQ(named(12, 6, 0x19, "EPYC 7763", &guess), 6);
+	INTP_EXPECT(guess);
+	INTP_EXPECT_EQ(named(24, 12, 0x1a, "EPYC 9755", &guess), 12);
+	INTP_EXPECT(guess);
+	INTP_EXPECT_EQ(named(8, 8, 0x19, "EPYC 7763", &guess), 8);
+	INTP_EXPECT(!guess);
+	INTP_EXPECT_EQ(named(6, 6, 0x19, "EPYC 7763", &guess), 6);
+	INTP_EXPECT(!guess);
+	INTP_EXPECT_EQ(named(16, 8, 0x19, "EPYC 7763", &guess), 8);
+	INTP_EXPECT(!guess);
+
+	/* No DIMM is known: all of the channels, or two. */
+	INTP_EXPECT_EQ(channels(0, 0, 8, 2, 0, "", &guess), 16);
+	INTP_EXPECT_EQ(channels(0, 0, 0, 2, 0x19, "EPYC 7763", &guess), 16);
+	INTP_EXPECT(!guess);
+	INTP_EXPECT_EQ(channels(0, 0, 0, 2, 0x1a, "EPYC 9755", &guess), 2);
+	INTP_EXPECT(guess);
+
+	struct detect_mbw_found f = {.dimms = 2, .sockets = 1};
+
+	f.speed_mt = 3200;
+	INTP_EXPECT(detect_mbw_ceiling(&f, cpuinfo(0x19, "Ryzen 9 5950X")) ==
+		    51200000000);
+	INTP_EXPECT(!detect_memory_bandwidth_is_fallback());
+	INTP_EXPECT_STREQ(detect_memory_bandwidth_source(),
+			  "2 memory channels (dmidecode: 2 DIMMs) x 3200 MT/s "
+			  "(dmidecode) x 8 B");
+	f.named = 1;
+	INTP_EXPECT(detect_mbw_ceiling(&f, cpuinfo(0x19, "Ryzen 9 5950X")) ==
+		    25600000000);
+	INTP_EXPECT(detect_memory_bandwidth_is_fallback());
+	f.named = 0;
+	f.speed_mt = 0;
+	INTP_EXPECT(detect_mbw_ceiling(&f, cpuinfo(0x19, "Ryzen 9 5950X")) ==
+		    38400000000);
+	INTP_EXPECT(detect_memory_bandwidth_is_fallback());
+}
+
 int main(void)
 {
 	INTP_TEST_BEGIN("core/detect");
@@ -324,7 +506,9 @@ int main(void)
 	}
 
 	test_mbw_parsers();
+	test_mbw_channels();
 	test_topology();
+	test_amd_generations();
 
 	return INTP_TEST_END();
 }

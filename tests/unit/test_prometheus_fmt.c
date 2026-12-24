@@ -122,5 +122,26 @@ int main(void)
 	HASNT(out, "intp_mbw"); /* NaN omitted */
 	HASNT(out, "_value");	/* no "value" suffix leaked into a name */
 
+	/* U+FFFD for a byte that is not UTF-8. */
+	s.host = "\xe9t\xc3\xa9";
+	INTP_EXPECT_EQ(emit_to_string(&s, out, sizeof(out)), 0);
+	HAS(out, "{instance=\"\xef\xbf\xbdt\xc3\xa9\",");
+
+	/* A label that does not fit ends after a whole character. */
+	char label[8];
+
+	INTP_EXPECT_STREQ(intp_prom_escape_label(label, 4, "ab\xc3\xa9"), "ab");
+	INTP_EXPECT_STREQ(intp_prom_escape_label(label, 5, "ab\xc3\xa9"),
+			  "ab\xc3\xa9");
+	INTP_EXPECT_STREQ(intp_prom_escape_label(label, 5, "ab\xff"), "ab");
+	INTP_EXPECT_STREQ(intp_prom_escape_label(label, 6, "ab\xff"),
+			  "ab\xef\xbf\xbd");
+	INTP_EXPECT_STREQ(intp_prom_escape_label(label, 3, "a\n"), "a");
+	INTP_EXPECT_STREQ(intp_prom_escape_label(label, 1, "a"), "");
+	INTP_EXPECT_STREQ(intp_prom_short_name(label, 8, "app.x.p-9 \xc3\xa9"),
+			  "p_9___");
+	INTP_EXPECT_STREQ(intp_prom_escape_help(label, 8, "\"\n\\\xff"),
+			  "\"\\n\\\\");
+
 	return INTP_TEST_END();
 }

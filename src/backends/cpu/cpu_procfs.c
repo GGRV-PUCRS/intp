@@ -4,43 +4,67 @@
  *
  * Ported from across-intp:
  *   variants/v2.1-c-abi-cgroup/src/cpu.c @ 2e87b30fc762
- * Formulas and backend order preserved verbatim; registration moved
- * from the per-metric accessor singleton to the ADR-0001 linker
- * section.
+ * Backend order preserved; registration moved from the per-metric
+ * accessor singleton to the ADR-0001 linker section.
  *
  *   cgroup		native per-cgroup CPU via cgroup v2 cpu.stat
  *			usage_usec. Selected when the target names a
  *			cgroup v2 path. Counts all current+future tasks
- *			in the cgroup (no PID snapshot).
- *   procfs_pid		per-PID via /proc/<pid>/stat utime+stime,
- *			normalized by /proc/stat total jiffies delta.
- *			Selected when the target has PIDs but no usable
- *			cgroup.
- *   procfs_system	system-wide /proc/stat (1 - idle/total). Always
- *			probeable; the fallback when no target given.
+ *			in the cgroup (no PID snapshot). cpuacct.usage
+ *			of a cgroup v1 directory is the same.
+ *   procfs_pid		per-PID via /proc/<pid>/stat utime+stime.
+ *			Selected when the target is a set of PIDs.
+ *   procfs_system	system-wide: what is not idle in /proc/stat. The
+ *			fallback when no target given.
+ *
+ * All three divide by the time that has passed on the online CPUs. In the
+ * origin the last two divided by the sum of the fields of /proc/stat, which is
+ * another time: most of them go by what runs at a timer tick.
+ *
+ * In the origin they also served a cgroup without the first one. The
+ * processes that it had at the start do not follow a restart, and the whole
+ * host is not the cgroup, unless that is the root: here cpu is unavailable
+ * then.
  */
 
-#include <math.h>
+#include <sys/stat.h>
+
+#include <errno.h>
+#include <stdbool.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <time.h>
-#include <unistd.h>
 
 #include "../../core/core.h"
+#include "../common/perfev.h"
 #include "../common/procutil.h"
+
+/* A time in /proc is a sum of two that are cut to whole ticks each, so a
+ * difference can be this far off. */
+#define ROUNDING 2.0
 
 static struct {
 	int valid;
-	unsigned long jiffies[INTP_CORE_MAX_PIDS]; /* utime+stime, by PID */
-	unsigned long total_jiffies;
+	unsigned long ticks[INTP_CORE_MAX_PIDS]; /* utime+stime, by PID */
+	bool ended[INTP_CORE_MAX_PIDS];
+	double cpus;
+	double left;
 } pid_state;
 
 static struct {
 	int valid;
-	unsigned long total_jiffies;
-	unsigned long idle_jiffies;
+	unsigned long long idle;
+	double cpus;
+	unsigned long long cpus_id;
+	double left;
 } sys_state;
+
+/* How many ticks a sample can have too many or too few of: the clock tick of
+ * the kernel can bring the time of all CPUs up to date at once. */
+static double most_left(double cpus)
+{
+	return ROUNDING + procutil_ticks(INTP_CORE_CLOCK_TICK) * cpus;
+}
 
 /* ---- cgroup backend: native per-cgroup CPU via cgroup v2 cpu.stat ----
  *
@@ -54,65 +78,34 @@ static struct {
 static struct {
 	int valid;
 	unsigned long long usage_usec; /* cumulative cgroup CPU time */
-	double ncpus; /* normalization basis, may be fractional */
+	double ncpus; /* normalization basis, see intp_core_cpus() */
+	double left;  /* see intp_core_share() */
 } cg_state;
-
-static int cpu_cgroup_usage(const char *cgpath, unsigned long long *out)
-{
-	char path[512];
-
-	snprintf(path, sizeof(path), "%s/cpu.stat", cgpath);
-
-	FILE *f = fopen(path, "r");
-
-	if (!f)
-		return -1;
-
-	char line[128];
-	int rc = -1;
-
-	while (fgets(line, sizeof(line), f)) {
-		if (sscanf(line, "usage_usec %llu", out) == 1) {
-			rc = 0;
-			break;
-		}
-	}
-	fclose(f);
-	return rc;
-}
 
 static int cpu_cgroup_probe(void)
 {
 	const struct intp_core_target *t = intp_core_target_get();
 
-	if (!t || !t->cgroup_path)
-		return -1;
+	unsigned long long used;
 
-	char path[512];
-
-	snprintf(path, sizeof(path), "%s/cpu.stat", t->cgroup_path);
-	return (access(path, R_OK) == 0) ? 0 : -1;
+	/* The kernel makes the cpu.stat of the root from the fields of
+	 * /proc/stat that go by the timer tick. */
+	return t && t->cgroup_path && !procutil_cgroup_is_root(t->cgroup_path)
+		       ? procutil_cgroup_cpu_usec(t->cgroup_path, &used)
+		       : -1;
 }
 
 static int cpu_cgroup_init(void)
 {
 	const struct intp_core_target *t = intp_core_target_get();
-	long online = sysconf(_SC_NPROCESSORS_ONLN);
 
-	if (cpu_cgroup_usage(t->cgroup_path, &cg_state.usage_usec) != 0)
+	if (procutil_cgroup_cpu_usec(t->cgroup_path, &cg_state.usage_usec) != 0)
 		return -1;
-	cg_state.ncpus = online > 0 ? (double)online : 1.0;
-	if (t->cpu_norm_cgroup) {
-		/* --cpu-norm=cgroup: share of what the cgroup may use
-		 * (cpuset, cpu.max), so a pinned container and a guest of
-		 * the same size read the same value. Read once at init. */
-		double cap = procutil_cgroup_cpu_capacity(t->cgroup_path);
-
-		if (cap > 0.0)
-			cg_state.ncpus = cap;
+	if (intp_core_cpus(&cg_state.ncpus, t->cpu_norm_cgroup) < 0) {
+		errno = EOPNOTSUPP; /* cgroup v1 */
+		return -1;
 	}
-	if (cg_state.ncpus < 1e-3)
-		cg_state.ncpus = 1.0;
+	cg_state.left = 0;
 	cg_state.valid = 1;
 	return 0;
 }
@@ -123,31 +116,32 @@ static int cpu_cgroup_read(struct intp_core_sample *out, double interval_sec)
 		return -1;
 
 	const struct intp_core_target *t = intp_core_target_get();
-	unsigned long long now = 0;
+	unsigned long long now = 0, used = 0;
 
-	if (cpu_cgroup_usage(t->cgroup_path, &now) != 0)
+	if (procutil_cgroup_cpu_usec(t->cgroup_path, &now) != 0)
 		return -1;
 
-	/* A cgroup that was removed and created again, as when a service
-	 * restarts, counts from zero: the plain difference wrapped, and cpu
-	 * read 100 for one sample. */
-	double d_usec =
-		(double)(now >= cg_state.usage_usec ? now - cg_state.usage_usec
-						    : now);
+	/* --cpu-norm=cgroup: share of what the cgroup may use (cpuset,
+	 * cpu.max), so a pinned container and a guest of the same size read
+	 * the same value. The limits can change, and a cgroup that is created
+	 * again gets them a moment after its directory. */
+	int rc = intp_core_cpus(&cg_state.ncpus, t->cpu_norm_cgroup);
 
-	cg_state.usage_usec = now;
+	if (rc < 0)
+		return -1;
+	if (intp_core_count(&cg_state.usage_usec, now, &used) != 0 || rc != 0) {
+		cg_state.left = 0;
+		return INTP_CORE_REBASED;
+	}
 
 	/* % of total machine CPU over the window — same normalization
 	 * basis as procfs_pid (target CPU time / total available CPU
 	 * time across cores). */
-	double avail_usec = cg_state.ncpus * interval_sec * 1e6;
-	double v = (avail_usec > 0.0) ? (d_usec / avail_usec) * 100.0 : 0.0;
+	double cpus_usec = cg_state.ncpus * 1e6;
 
-	if (v < 0.0)
-		v = 0.0;
-	if (v > 100.0)
-		v = 100.0;
-	out->value = v;
+	out->value = intp_core_share((double)used, cpus_usec * interval_sec,
+				     cpus_usec * INTP_CORE_CLOCK_TICK,
+				     &cg_state.left);
 	out->status = INTP_CORE_OK;
 	out->backend_id = "cgroup";
 	out->note = NULL;
@@ -162,10 +156,12 @@ static void cpu_cgroup_cleanup(void)
 static const struct intp_core_backend cpu_cgroup_backend = {
 	.metric = "cpu",
 	.id = "cgroup",
-	.description = "native per-cgroup CPU time via cgroup v2 cpu.stat",
+	.description = "native per-cgroup CPU time via cpu.stat (cgroup v2) or "
+		       "cpuacct.usage (v1)",
 	.model = "cgroup_cpustat_share",
 	.scope = "cgroup",
-	.requires = "requires a cgroup target with readable cpu.stat",
+	.requires = "requires a cgroup target with readable cpu.stat or "
+		    "cpuacct.usage",
 	.priority = INTP_PRIORITY_MEDIUM,
 	.probe = cpu_cgroup_probe,
 	.init = cpu_cgroup_init,
@@ -177,66 +173,75 @@ static int cpu_pid_probe(void)
 {
 	const struct intp_core_target *t = intp_core_target_get();
 
-	return (t && t->n_pids > 0) ? 0 : -1;
+	return t && !t->cgroup_path && t->n_pids > 0 ? 0 : -1;
 }
 
 /* CPU time that the target's processes used since the last call. Taken
- * process by process: over their sum, one that ends hides the others. */
-static unsigned long pid_jiffies_used(void)
+ * process by process: over their sum, one that ends hides the others. When
+ * one that did not end cannot be read, returns -1 and leaves the time of
+ * all of them to the next call. INTP_CORE_REBASED when one has ended: nobody
+ * knows what it used since then. */
+static int pid_ticks_used(unsigned long *used)
 {
+	static unsigned long now[INTP_CORE_MAX_PIDS];
 	const struct intp_core_target *t = intp_core_target_get();
-	unsigned long used = 0;
+	int rc = 0;
 
+	*used = 0;
 	for (int i = 0; i < t->n_pids; i++) {
 		unsigned long u = 0, s = 0;
 
-		if (procutil_read_proc_stat(t->pids[i], &u, &s) != 0)
-			continue; /* ended */
-		if (u + s > pid_state.jiffies[i])
-			used += u + s - pid_state.jiffies[i];
-		pid_state.jiffies[i] = u + s;
+		now[i] = pid_state.ticks[i];
+		errno = 0;
+		if (procutil_read_proc_stat(t->pids[i], &u, &s) == 0) {
+			now[i] = u + s;
+		} else if (!procutil_gone() || procutil_is_hidden(t->pids[i])) {
+			return -1;
+		} else if (!pid_state.ended[i]) {
+			pid_state.ended[i] = true;
+			rc = INTP_CORE_REBASED;
+		}
+		if (now[i] > pid_state.ticks[i])
+			*used += now[i] - pid_state.ticks[i];
 	}
-	return used;
+	memcpy(pid_state.ticks, now, (size_t)t->n_pids * sizeof(now[0]));
+	return rc;
 }
 
 static int cpu_pid_init(void)
 {
+	unsigned long before;
+
 	memset(&pid_state, 0, sizeof(pid_state));
-	(void)pid_jiffies_used();
-	if (procutil_read_stat_total(&pid_state.total_jiffies, NULL) != 0)
+	if (pid_ticks_used(&before) < 0)
 		return -1;
+	(void)intp_core_cpus(&pid_state.cpus, false);
 	pid_state.valid = 1;
 	return 0;
 }
 
 static int cpu_pid_read(struct intp_core_sample *out, double interval_sec)
 {
-	(void)interval_sec;
-	if (!pid_state.valid)
+	unsigned long used;
+
+	if (!pid_state.valid || interval_sec <= 0)
 		return -1;
 
-	unsigned long dpj = pid_jiffies_used();
-	unsigned long tj = 0;
+	int rc = pid_ticks_used(&used);
 
-	if (procutil_read_stat_total(&tj, NULL) != 0)
+	if (rc < 0)
 		return -1;
-
-	long dtj = (long)(tj - pid_state.total_jiffies);
-
-	pid_state.total_jiffies = tj;
+	if (intp_core_cpus(&pid_state.cpus, false) != 0 || rc != 0) {
+		pid_state.left = 0;
+		return INTP_CORE_REBASED;
+	}
 
 	/* Target CPU time as a fraction of total CPU time across all
 	 * cores (system-relative; see v2.1 DESIGN.md). */
-	double v = 0.0;
-
-	if (dtj > 0)
-		v = ((double)dpj / (double)dtj) * 100.0;
-
-	if (v < 0.0)
-		v = 0.0;
-	if (v > 100.0)
-		v = 100.0;
-	out->value = v;
+	out->value =
+		intp_core_share((double)used,
+				procutil_ticks(interval_sec) * pid_state.cpus,
+				most_left(pid_state.cpus), &pid_state.left);
 	out->status = INTP_CORE_OK;
 	out->backend_id = "procfs_pid";
 	out->note = NULL;
@@ -250,44 +255,73 @@ static void cpu_pid_cleanup(void)
 
 static int cpu_sys_probe(void)
 {
-	unsigned long t = 0, i = 0;
+	const struct intp_core_target *t = intp_core_target_get();
+	unsigned long long idle;
 
-	return procutil_read_stat_total(&t, &i) == 0 ? 0 : -1;
+	if (t && t->cgroup_path && !procutil_cgroup_is_root(t->cgroup_path))
+		return -1;
+	return procutil_read_stat_idle(&idle);
+}
+
+/* A number that changes when a CPU goes offline or comes back, also when it
+ * is back before the next call: the kernel makes a directory of it anew. */
+static unsigned long long cpus_id(void)
+{
+	unsigned long long id = 0;
+	int *cpus, n = perfev_online_cpus(&cpus);
+
+	for (int i = 0; i < n; i++) {
+		char dir[64], buf[256];
+		struct stat sb;
+
+		snprintf(dir, sizeof(dir),
+			 "/sys/devices/system/cpu/cpu%d/topology", cpus[i]);
+		id *= 31;
+		if (stat(procutil_path(dir, buf, sizeof(buf)), &sb) == 0)
+			id += sb.st_ino;
+	}
+	free(cpus);
+	return id;
 }
 
 static int cpu_sys_init(void)
 {
-	if (procutil_read_stat_total(&sys_state.total_jiffies,
-				     &sys_state.idle_jiffies) != 0)
+	memset(&sys_state, 0, sizeof(sys_state));
+	if (procutil_read_stat_idle(&sys_state.idle) != 0)
 		return -1;
+	(void)intp_core_cpus(&sys_state.cpus, false);
+	sys_state.cpus_id = cpus_id();
 	sys_state.valid = 1;
 	return 0;
 }
 
 static int cpu_sys_read(struct intp_core_sample *out, double interval_sec)
 {
-	(void)interval_sec;
-	if (!sys_state.valid)
+	unsigned long long now;
+
+	if (!sys_state.valid || interval_sec <= 0 ||
+	    procutil_read_stat_idle(&now) != 0)
 		return -1;
 
-	unsigned long total = 0, idle = 0;
+	/* The rounding can also take a tick back. */
+	double idle = (double)(long long)(now - sys_state.idle);
+	unsigned long long id = cpus_id();
+	bool other = id != sys_state.cpus_id;
 
-	if (procutil_read_stat_total(&total, &idle) != 0)
-		return -1;
+	/* The time that a CPU was offline is not in the idle time. */
+	sys_state.idle = now;
+	sys_state.cpus_id = id;
+	if (intp_core_cpus(&sys_state.cpus, false) != 0 || other ||
+	    idle < -ROUNDING) {
+		sys_state.left = 0;
+		return INTP_CORE_REBASED;
+	}
 
-	long dt = (long)(total - sys_state.total_jiffies);
-	long di = (long)(idle - sys_state.idle_jiffies);
+	/* What was not idle. */
+	double all = procutil_ticks(interval_sec) * sys_state.cpus;
 
-	sys_state.total_jiffies = total;
-	sys_state.idle_jiffies = idle;
-
-	double v = (dt > 0) ? (1.0 - (double)di / (double)dt) * 100.0 : 0.0;
-
-	if (v < 0.0)
-		v = 0.0;
-	if (v > 100.0)
-		v = 100.0;
-	out->value = v;
+	out->value = intp_core_share(all - idle, all, most_left(sys_state.cpus),
+				     &sys_state.left);
 	out->status = INTP_CORE_OK;
 	out->backend_id = "procfs_system";
 	out->note = NULL;
@@ -316,10 +350,11 @@ static const struct intp_core_backend cpu_pid_backend = {
 static const struct intp_core_backend cpu_sys_backend = {
 	.metric = "cpu",
 	.id = "procfs_system",
-	.description = "system-wide /proc/stat (1 - idle/total)",
+	.description = "system-wide: the time that is not idle in /proc/stat",
 	.model = "proc_stat_busy_fraction",
 	.scope = "system",
-	.requires = "requires readable /proc/stat",
+	.requires = "requires readable /proc/stat, and no cgroup target but "
+		    "the root",
 	.priority = INTP_PRIORITY_LOWEST,
 	.probe = cpu_sys_probe,
 	.init = cpu_sys_init,

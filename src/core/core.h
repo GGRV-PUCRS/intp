@@ -14,7 +14,13 @@
  * metric through one specific kernel interface:
  *   probe()   — 0 if usable on this host (cheap, no side effects)
  *   init()    — 0 on success, allocates resources (fds, mon_groups, …)
- *   read()    — fills *out, returns 0 on success
+ *	and takes the baseline of a counter
+ *   read()    — fills *out with what the counters show over
+ *	interval_sec, the time since the backend last took its baseline,
+ *	takes a new one and returns 0. A negative return means that it
+ *	read nothing and left the baseline as it was, so the next value
+ *	covers this time too. INTP_CORE_REBASED means a new baseline and
+ *	no value.
  *   cleanup() — releases all resources, must be safe to call twice
  *
  * Concurrency: backends keep file-scope state (ported v2.1 design), so
@@ -36,10 +42,16 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
+#include <stdio.h>
 #include <time.h>
 
-#define INTP_CORE_MAX_PIDS     4096
-#define INTP_CORE_MAX_BACKENDS 8 /* per metric, after sort */
+#define INTP_CORE_MAX_PIDS	 4096
+#define INTP_CORE_MAX_BACKENDS	 8 /* per metric, after sort */
+#define INTP_CORE_INIT_ERROR_LEN 80
+
+/* Stands for a process that has ended: the IDs of the kernel stay below. Not
+ * INT_MAX, of which clock_getcpuclockid() makes the clock of the caller. */
+#define INTP_CORE_NO_PID 4194305
 
 /* Size of the portable-metrics provider set (ADR-0009). Must equal
  * intp_portable_count(); checked with a static assert in portable.c. */
@@ -124,6 +136,90 @@ struct intp_core_sample {
 
 const char *intp_core_status_str(enum intp_core_status s);
 
+/* What read() returns when it took a new baseline and has no value for this
+ * sample, because the counter started over and what it had counted since
+ * the last one is lost. */
+#define INTP_CORE_REBASED 1
+/* The same, because the backend has to be opened again: what it was opened for
+ * has ended, while the target has something else to count. */
+#define INTP_CORE_REOPEN 2
+
+typedef int (*intp_core_read_fn)(struct intp_core_sample *out,
+				 double interval_sec);
+
+/* What a counter counted since *prev, which becomes now. Returns 0, or
+ * INTP_CORE_REBASED when it is lower than before. */
+int intp_core_count(unsigned long long *prev, unsigned long long now,
+		    unsigned long long *count);
+
+/* The CPUs that the CPU time is compared with: the online ones, or what the
+ * target cgroup may use. Returns 0, INTP_CORE_REBASED when *cpus was another
+ * number, as none is right for both parts of that interval, or -1 when nobody
+ * knows. */
+int intp_core_cpus(double *cpus, bool of_cgroup);
+
+/* The longest clock tick of a kernel, that of CONFIG_HZ_100, in seconds. */
+#define INTP_CORE_CLOCK_TICK 0.01
+
+/* The CPU time `used` as a percentage of `all` that there is in the sample.
+ * The kernel brings the time of what runs up to date only at its clock tick,
+ * so a short sample can get more than all, and in what is left of all after
+ * the idle time it can get less than none. *left keeps that, up to `most`,
+ * for the next one. */
+double intp_core_share(double used, double all, double most, double *left);
+
+/* CLOCK_MONOTONIC, in seconds. */
+double intp_core_now(void);
+
+/* When a backend last took its baseline, and of which cgroup. */
+struct intp_core_base {
+	double at;    /* intp_core_now() */
+	ino_t cgroup; /* 0 for one that does not measure the target's */
+	bool closed;  /* it is to be opened (once more) at the next sample */
+};
+
+/* What a core backend and a system.portable.* one have in common. */
+struct intp_core_ops {
+	int (*init)(void);
+	intp_core_read_fn read;
+	void (*cleanup)(void);
+};
+
+/* Which cgroup the target is now: the inode number of its directory, which
+ * the kernel does not use twice, or 0 when it is not there. */
+ino_t intp_core_target_cgroup(void);
+
+/* Note that a backend has just taken its first baseline. of_cgroup: it
+ * measures the cgroup of the target, when the target is one. */
+void intp_core_start_base(struct intp_core_base *base, bool of_cgroup);
+
+/* Call a backend's read() with the time since its baseline, and move that
+ * when it takes a new one. A sample can cover more than one interval: the
+ * reading before it failed, or intp was held up. Returns what read()
+ * returned.
+ *
+ * A cgroup can be removed and created again, as at the restart of a service
+ * or of a container. While it is gone there is nothing to read. Then its
+ * counters start from zero, and what was opened for the one before, such as
+ * perf events and BPF programs, counts nothing more: the backend is opened
+ * again, and has no value for that sample. So it is when read() returns
+ * INTP_CORE_REOPEN. */
+int intp_core_read_backend(const struct intp_core_ops *b,
+			   struct intp_core_base *base,
+			   struct intp_core_sample *out);
+
+/* The number of the sample being taken. What several backends share, such
+ * as the counters in the BPF maps, is read once for each. */
+unsigned int intp_core_tick(void);
+void intp_core_next_tick(void);
+
+/* Whether a metric was opened again at this tick. */
+bool intp_core_reopened(void);
+
+/* Whether the core is opening a backend again just now: what it shares with
+ * others can stay open between its cleanup() and its init(). */
+bool intp_core_reopening(void);
+
 /* ------------------------------------------------------------------------ */
 /* Backend descriptor and linker-section registration (ADR-0001)             */
 /* ------------------------------------------------------------------------ */
@@ -179,8 +275,10 @@ struct intp_core_backend {
 	 * ignore it. NULL = never defers. */
 	const char *(*defer)(void);
 	int (*probe)(void);
+	/* 0, or -1 with the reason in errno. The caller sets errno to 0
+	 * before: where nothing says why, it stays 0. */
 	int (*init)(void);
-	int (*read)(struct intp_core_sample *out, double interval_sec);
+	intp_core_read_fn read;
 	void (*cleanup)(void);
 };
 
@@ -210,19 +308,17 @@ struct intp_core_backend {
 /* Selection state (per metric, recorded for --print-schema)                 */
 /* ------------------------------------------------------------------------ */
 
-struct intp_core_rejection {
-	const struct intp_core_backend *backend;
-	const char *reason; /* static string */
-};
-
 struct intp_core_selection {
 	const char *metric;    /* short name */
 	const char *full_name; /* system.interference.* */
 	const struct intp_core_backend *candidates[INTP_CORE_MAX_BACKENDS];
+	/* Why candidates[i] is not the one in use, or NULL. */
+	const char *rejected[INTP_CORE_MAX_BACKENDS];
+	char init_error[INTP_CORE_MAX_BACKENDS][INTP_CORE_INIT_ERROR_LEN];
 	int n_candidates;
 	const struct intp_core_backend *active; /* NULL = unavailable */
-	struct intp_core_rejection rejected[INTP_CORE_MAX_BACKENDS];
-	int n_rejected;
+	const struct intp_core_backend *forced; /* by operator, or NULL */
+	struct intp_core_base base;
 	bool disabled; /* by operator */
 };
 
@@ -240,17 +336,20 @@ struct intp_ctx {
 	struct intp_options opts; /* shallow copy; lists owned by caller */
 	struct intp_core_target target;
 	char cgroup_path_buf[512];
+	ino_t cgroup; /* intp_core_target_cgroup() before anything was opened */
 	char tap_iface_buf[IF_NAMESIZE];
 	char host[256];
 
 	struct intp_core_selection sel[INTP_CORE_METRICS_COUNT];
-	int n_active; /* metrics with a bound backend */
+	int n_active; /* metrics with a bound backend, 0 when there is none */
 
 	struct intp_sample_buffer buf;
 	struct intp_sample sample;
 
 	struct timespec next_deadline; /* CLOCK_MONOTONIC */
 	bool deadline_armed;
+	double readings_sec; /* that those of the last sample took */
+	int n_ended;	     /* of the target.pids, from the first one on */
 
 	/* The portable-metrics provider is active for this ctx (requires
 	 * opts.experimental AND extras->portable_metrics; ADR-0008/0009). */
@@ -274,6 +373,11 @@ int intp_core_open(const struct intp_options *opts, struct intp_ctx **out);
 void intp_core_close(struct intp_ctx *ctx);
 int intp_core_sample(struct intp_ctx *ctx, struct intp_sample *out);
 int intp_core_print_schema(struct intp_ctx *ctx, int fd);
+
+/* Say what the values go by where that is a guess, which ones are not what the
+ * metric or the target asks for, and which the kernel does not measure. No
+ * format of the samples has a place for it. */
+void intp_core_print_caveats(FILE *f, const struct intp_ctx *ctx);
 
 /* Extended open used by the CLI (static link): carries the operator
  * knobs that are not yet part of the public ABI — backend forcing,
@@ -326,6 +430,9 @@ int intp_core_serve_prometheus(struct intp_ctx *ctx, uint16_t port);
 struct intp_serve_opts {
 	const char *bind_host;
 	uint16_t port;
+	/* Called once the server answers, with its address, unless NULL. */
+	void (*ready)(const struct intp_ctx *ctx, const char *host,
+		      uint16_t port);
 };
 int intp_core_serve_prometheus_ex(struct intp_ctx *ctx,
 				  const struct intp_serve_opts *opts);
@@ -335,7 +442,7 @@ int intp_core_registry_build(struct intp_ctx *ctx);
 int intp_core_select(struct intp_ctx *ctx);
 int intp_core_init_backends(struct intp_ctx *ctx);
 void intp_core_read_metric(struct intp_core_selection *sel,
-			   struct intp_core_sample *out, double interval_sec);
+			   struct intp_core_sample *out);
 /* The value (percent) the named metric read last, or NAN when it has not
  * been read or its last read was unavailable. Metrics are read in
  * intp_core_metric_short_names order, so a proxy backend repeats a metric
@@ -350,9 +457,20 @@ double intp_core_last_value(const char *metric);
 void intp_core_set_llcmr_family(const char *family);
 const char *intp_llcmr_event_family(void);
 void intp_core_cleanup_backends(struct intp_ctx *ctx);
+/* Operator override (--force-backend), recorded before
+ * intp_core_init_backends(): the backend is bound if its init passes too,
+ * otherwise the selected one is. Returns -ENOENT when there is no such pair,
+ * -ECANCELED when the operator disabled it, -ENODEV when its probe fails. */
 int intp_core_force_backend(struct intp_ctx *ctx, const char *metric,
 			    const char *backend_id);
-void intp_core_disable_metric(struct intp_ctx *ctx, const char *metric);
+/* --disable-metric. -ENOENT when there is no such core metric. */
+int intp_core_disable_metric(struct intp_ctx *ctx, const char *metric);
+/* Whether `name`, "id" or "metric:id", stands for this backend. */
+bool intp_core_names_backend(const char *name, const char *metric,
+			     const char *id);
+/* Write "init failed", and what the init() of a backend left in errno, to
+ * `out`, which has INTP_CORE_INIT_ERROR_LEN bytes. Returns `out`. */
+const char *intp_core_init_error(int err, char *out);
 
 /* Frozen short-name order: netp nets blk mbw llcmr llcocc cpu. */
 extern const char *const intp_core_metric_short_names[INTP_CORE_METRICS_COUNT];

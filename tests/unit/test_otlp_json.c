@@ -22,7 +22,7 @@ int main(void)
 {
 	INTP_TEST_BEGIN("cli/otlp-json");
 
-	struct intp_metric_value vals[4] = {0};
+	struct intp_metric_value vals[5] = {0};
 
 	vals[0].name = INTP_METRIC_CPU; /* gauge, asDouble */
 	vals[0].unit = INTP_UNIT_RATIO;
@@ -43,25 +43,31 @@ int main(void)
 	vals[3].kind = INTP_VALUE_DOUBLE;
 	vals[3].d = NAN;
 
+	vals[4] = vals[3]; /* infinite -> omitted */
+	vals[4].name = INTP_METRIC_NETP;
+	vals[4].d = INFINITY;
+
 	struct intp_sample s = {0};
 
 	s.ts.tv_sec = 1;
 	s.ts.tv_nsec = 500000000;
 	s.host = "h1";
 	s.values = vals;
-	s.values_len = 4;
+	s.values_len = 5;
 
 	struct otlp_kv res[] = {
 		{"host.name", "h1"},
 		{"service.name", "intp"},
+		{"cgroup", "\x02\"\xe9 \xc3\xa9"},
 	};
-	char *j = otlp_json_build(&s, res, 2);
+	char *j = otlp_json_build(&s, res, 3);
 
 	INTP_EXPECT_NOT_NULL(j);
 	if (j) {
 		HAS(j, "\"resourceMetrics\"");
 		HAS(j, "\"key\":\"host.name\"");
 		HAS(j, "\"stringValue\":\"h1\"");
+		HAS(j, "\"stringValue\":\"\\u0002\\\"\\ufffd \xc3\xa9\"");
 		HAS(j, "\"name\":\"system.interference.cpu\"");
 		HAS(j, "\"gauge\"");
 		HAS(j, "\"asDouble\":0.66");
@@ -73,6 +79,7 @@ int main(void)
 		HAS(j, "\"timeUnixNano\":\"1500000000\"");
 		HASNT(j, "system.interference.mbw"); /* NONE omitted */
 		HASNT(j, "system.interference.blk"); /* NaN omitted */
+		HASNT(j, "system.interference.netp");
 		free(j);
 	}
 

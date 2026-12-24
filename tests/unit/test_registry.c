@@ -20,14 +20,18 @@
 
 static int fake_hi_probe_rc;
 static int fake_hi_init_rc;
+static int fake_hi_errno;
 
 static int fake_hi_probe(void)
 {
+	errno = EINVAL; /* what a probe leaves says nothing of the init */
 	return fake_hi_probe_rc;
 }
 
 static int fake_hi_init(void)
 {
+	if (fake_hi_errno)
+		errno = fake_hi_errno;
 	return fake_hi_init_rc;
 }
 
@@ -141,8 +145,7 @@ INTP_BACKEND_REGISTER(fake_ebpf);
  * test pins down, so every open disables them. An id that matches no
  * registered backend (a -Dwith_ebpf=disabled build) is a harmless
  * no-op; the eBPF backends carry their own coverage in the live suite. */
-#define EBPF_OFF_IDS \
-	"ebpf_bytes", "ebpf_softirq", "ebpf_svctm", "ebpf_sched", "ebpf_perf"
+#define EBPF_OFF_IDS "ebpf_bytes", "ebpf_softirq", "ebpf_svctm", "ebpf_sched"
 
 static const char *ebpf_off[] = {EBPF_OFF_IDS, NULL};
 static const struct intp_options OPTS_EBPF_OFF = {
@@ -157,6 +160,101 @@ static struct intp_core_selection *find_sel(struct intp_ctx *ctx,
 			return &ctx->sel[m];
 	}
 	return NULL;
+}
+
+/* Why `metric` does not use the backend `id`: "" when it does, or when no
+ * reason is recorded. */
+static const char *reason(struct intp_ctx *ctx, const char *metric,
+			  const char *id)
+{
+	const struct intp_core_selection *sel = find_sel(ctx, metric);
+
+	for (int i = 0; i < sel->n_candidates; i++)
+		if (strcmp(sel->candidates[i]->id, id) == 0)
+			return sel->rejected[i] ? sel->rejected[i] : "";
+	return "no such backend";
+}
+
+/* --force-backend: the reasons follow it, and a backend that cannot start,
+ * or that the operator disabled, leaves the selection as it was. */
+static void test_force(void)
+{
+	static const char *const cpu_off[] = {"cpu", NULL};
+	struct intp_core_force force = {"netp", "fake_lo"};
+	struct intp_core_extras ex = {.forces = &force, .n_forces = 1};
+	struct intp_ctx *ctx = NULL;
+
+	fake_ebpf_probe_rc = 0;
+	INTP_EXPECT_EQ(intp_core_open_ex(&OPTS_EBPF_OFF, &ex, &ctx), 0);
+	INTP_EXPECT_STREQ(find_sel(ctx, "netp")->active->id, "fake_lo");
+	INTP_EXPECT_STREQ(reason(ctx, "netp", "fake_lo"), "");
+	INTP_EXPECT_STREQ(reason(ctx, "netp", "fake_ebpf"),
+			  "another backend was forced");
+	INTP_EXPECT_STREQ(reason(ctx, "netp", "fake_hi"),
+			  "another backend was forced");
+	INTP_EXPECT_STREQ(reason(ctx, "netp", "ebpf_bytes"),
+			  INTP_HAVE_EBPF ? "disabled by operator"
+					 : "no such backend");
+	intp_close(ctx);
+
+	/* The one after the forced backend is not better than the selected. */
+	force.backend_id = "fake_hi";
+	fake_hi_init_rc = -1;
+	INTP_EXPECT_EQ(intp_core_open_ex(&OPTS_EBPF_OFF, &ex, &ctx), 0);
+	INTP_EXPECT_STREQ(find_sel(ctx, "netp")->active->id, "fake_ebpf");
+	INTP_EXPECT_STREQ(reason(ctx, "netp", "fake_ebpf"), "");
+	INTP_EXPECT_STREQ(reason(ctx, "netp", "fake_hi"), "init failed");
+	INTP_EXPECT_STREQ(reason(ctx, "netp", "fake_lo"),
+			  "lower priority than the selected backend");
+	intp_close(ctx);
+	fake_hi_init_rc = 0;
+
+	fake_hi_probe_rc = -1;
+	INTP_EXPECT_EQ(intp_core_open_ex(&OPTS_EBPF_OFF, &ex, &ctx), 0);
+	INTP_EXPECT_STREQ(find_sel(ctx, "netp")->active->id, "fake_ebpf");
+	INTP_EXPECT_STREQ(reason(ctx, "netp", "fake_hi"),
+			  "fake_hi probe must pass");
+	intp_close(ctx);
+	fake_hi_probe_rc = 0;
+	fake_ebpf_probe_rc = -1;
+
+	force = (struct intp_core_force){"cpu", "procfs_system"};
+	ex.disabled_metrics = cpu_off;
+	INTP_EXPECT_EQ(intp_core_open_ex(&OPTS_EBPF_OFF, &ex, &ctx), 0);
+	INTP_EXPECT(find_sel(ctx, "cpu")->active == NULL);
+	intp_close(ctx);
+	ex.disabled_metrics = NULL;
+
+	const char *off[] = {"fake_hi", EBPF_OFF_IDS, NULL};
+	struct intp_options opts = {.disabled_backends = off};
+
+	force = (struct intp_core_force){"netp", "fake_hi"};
+	INTP_EXPECT_EQ(intp_core_open_ex(&opts, &ex, &ctx), 0);
+	INTP_EXPECT_STREQ(find_sel(ctx, "netp")->active->id, "fake_lo");
+	INTP_EXPECT_STREQ(reason(ctx, "netp", "fake_hi"),
+			  "disabled by operator");
+	intp_close(ctx);
+}
+
+/* The portable metrics can be measured alone. */
+static void test_no_core_metric(void)
+{
+	static const char *const off[] = {"netp",  "nets",   "blk", "mbw",
+					  "llcmr", "llcocc", "cpu", NULL};
+	struct intp_options opts = {.experimental = true, .interval_ms = 1};
+	struct intp_core_extras ex = {.disabled_metrics = off,
+				      .portable_metrics = true};
+	struct intp_ctx *ctx = NULL;
+	struct intp_sample s;
+
+	INTP_EXPECT_EQ(intp_core_open_ex(&opts, &ex, &ctx), 0);
+	INTP_EXPECT_EQ(intp_sample(ctx, &s), 0);
+	intp_close(ctx);
+
+	ex.portable_metrics = false;
+	INTP_EXPECT_EQ(intp_core_open_ex(&opts, &ex, &ctx), 0);
+	INTP_EXPECT_EQ(intp_sample(ctx, &s), -ENODEV);
+	intp_close(ctx);
 }
 
 int main(void)
@@ -203,7 +301,10 @@ int main(void)
 		struct intp_core_selection *nets = find_sel(ctx_off, "nets");
 
 		INTP_EXPECT(nets->active == NULL);
-		INTP_EXPECT(nets->n_rejected >= 2);
+		INTP_EXPECT_STREQ(reason(ctx_off, "nets", "procfs_softirq"),
+				  "disabled by operator");
+		INTP_EXPECT_STREQ(reason(ctx_off, "nets", "procfs_throughput"),
+				  "disabled by operator");
 		intp_close(ctx_off);
 		INTP_EXPECT_EQ(intp_open(&OPTS_EBPF_OFF, &ctx), 0);
 	}
@@ -221,16 +322,8 @@ int main(void)
 	netp = find_sel(ctx, "netp");
 	INTP_EXPECT_NOT_NULL(netp->active);
 	INTP_EXPECT_STREQ(netp->active->id, "fake_lo");
-	INTP_EXPECT(netp->n_rejected >= 1);
-	{
-		const char *hi_reason = NULL;
-
-		for (int r = 0; r < netp->n_rejected; r++)
-			if (netp->rejected[r].backend == &fake_hi)
-				hi_reason = netp->rejected[r].reason;
-		INTP_EXPECT_NOT_NULL(hi_reason);
-		INTP_EXPECT_STREQ(hi_reason, "fake_hi probe must pass");
-	}
+	INTP_EXPECT_STREQ(reason(ctx, "netp", "fake_hi"),
+			  "fake_hi probe must pass");
 	intp_close(ctx);
 
 	/* --- init failure falls through (probe ok, init fails) --- */
@@ -240,7 +333,17 @@ int main(void)
 	netp = find_sel(ctx, "netp");
 	INTP_EXPECT_NOT_NULL(netp->active);
 	INTP_EXPECT_STREQ(netp->active->id, "fake_lo");
+	INTP_EXPECT_STREQ(reason(ctx, "netp", "fake_hi"), "init failed");
+	INTP_EXPECT_STREQ(reason(ctx, "netp", "fake_lo"), "");
 	intp_close(ctx);
+
+	/* --- and the reason has what the init left in errno --- */
+	fake_hi_errno = EACCES;
+	INTP_EXPECT_EQ(intp_open(&OPTS_EBPF_OFF, &ctx), 0);
+	INTP_EXPECT_STREQ(reason(ctx, "netp", "fake_hi"),
+			  "init failed: Permission denied");
+	intp_close(ctx);
+	fake_hi_errno = 0;
 	fake_hi_init_rc = 0;
 
 	/* --- operator disable skips a backend (bare id form) --- */
@@ -272,7 +375,6 @@ int main(void)
 			.backend_id = "fake_ebpf",
 		};
 		struct intp_core_extras ex = {0};
-		bool saw_reason = false;
 
 		fake_ebpf_probe_rc = 0;
 
@@ -287,11 +389,8 @@ int main(void)
 		INTP_EXPECT_EQ(intp_core_open_ex(&OPTS_EBPF_OFF, &ex, &ctx), 0);
 		netp = find_sel(ctx, "netp");
 		INTP_EXPECT_STREQ(netp->active->id, "fake_hi");
-		for (int r = 0; r < netp->n_rejected; r++)
-			if (netp->rejected[r].backend == &fake_ebpf &&
-			    strcmp(netp->rejected[r].reason, "test defer") == 0)
-				saw_reason = true;
-		INTP_EXPECT(saw_reason);
+		INTP_EXPECT_STREQ(reason(ctx, "netp", "fake_ebpf"),
+				  "test defer");
 		intp_close(ctx);
 
 		/* EBPF engine ignores defer and drops stable-only backends:
@@ -329,6 +428,9 @@ int main(void)
 			       -EINVAL);
 		fake_ebpf_probe_rc = -1;
 	}
+
+	test_force();
+	test_no_core_metric();
 
 	return INTP_TEST_END();
 }

@@ -107,8 +107,8 @@ intp --version
 
 if [ -n "$OUTDIR" ]; then
 	mkdir -p "$OUTDIR"
-	cp "$WORK"/*.dsc "$WORK"/*.debian.tar.xz "$WORK"/*_source.changes \
-		"$WORK"/*.deb "$OUTDIR"/
+	cp "$WORK"/*.dsc "$WORK"/*.orig.tar.gz "$WORK"/*.debian.tar.xz \
+		"$WORK"/*_source.changes "$WORK"/*.deb "$OUTDIR"/
 fi
 
 [ "$status" = 0 ] || {

@@ -4,10 +4,11 @@
  *
  * Ported from across-intp:
  *   variants/v3.3-ebpf-core-cgroup/src/intp_agg.c @ 2e87b30fc762
- * compute_sample()'s canonical blk slice, verbatim:
+ * compute_sample()'s canonical blk slice:
  *
  *   blk = svctm_ns_sum / interval_ns * 100, clamped 0..100
  *
+ * but the I/O on loop and multipath devices counts once (ADR-0015 as built),
  * where svctm = block_rq_complete - block_rq_issue per request (v3.3
  * C7: the canonical unit stays %-of-interval service time — the
  * project's declared canonical blk model; io_ticks is the stable
@@ -47,32 +48,35 @@ static int blk_ebpf_init(void)
 {
 	if (intp_ebpf_acquire() != 0)
 		return -1;
-	if (!intp_ebpf_program_ok(INTP_EBPF_BLK)) {
-		intp_ebpf_release();
-		return -1;
-	}
-	bs.cgroup_mode = intp_ebpf_have_cgroup();
 	bs.valid = 1;
-	return 0;
+	bs.cgroup_mode = intp_ebpf_have_cgroup();
+	return intp_ebpf_program_ok(INTP_EBPF_BLK) ? 0 : -1;
 }
 
 static int blk_ebpf_read(struct intp_core_sample *out, double interval_sec)
 {
-	if (!bs.valid || interval_sec <= 0)
+	(void)interval_sec;
+	if (!bs.valid)
 		return -1;
 
 	struct intp_counters d_cg, d_g;
+	double sec;
 
-	if (intp_ebpf_read(INTP_EBPF_SHIM_BLK, interval_sec, &d_cg, &d_g) != 0)
+	if (intp_ebpf_read(&sec, &d_cg, &d_g) != 0)
 		return -1;
 
 	/* v3.3: per-cgroup delta with a target, host-wide otherwise
 	 * (agg_global accumulates svctm unconditionally). */
 	const struct intp_counters *d = bs.cgroup_mode ? &d_cg : &d_g;
-	double interval_ns = interval_sec * 1e9;
+	double interval_ns = sec * 1e9;
+	double svctm = (double)d->blk_svctm_ns_sum;
 
-	out->value =
-		intp_ebpf_safe_pct((double)d->blk_svctm_ns_sum, interval_ns);
+	/* The I/O of these is in the requests of the disks below too, but not
+	 * always as the cgroup's: the kernel may write the file of a loop
+	 * device on behalf of nobody. */
+	if (svctm < (double)d->blk_above_ns_sum)
+		svctm = (double)d->blk_above_ns_sum;
+	out->value = intp_ebpf_safe_pct(svctm, interval_ns);
 	out->status = INTP_CORE_OK;
 	out->backend_id = "ebpf_svctm";
 	out->note = NULL;
@@ -81,10 +85,7 @@ static int blk_ebpf_read(struct intp_core_sample *out, double interval_sec)
 
 static void blk_ebpf_cleanup(void)
 {
-	if (bs.valid) {
-		bs.valid = 0;
-		intp_ebpf_release();
-	}
+	intp_ebpf_release(bs.valid);
 	memset(&bs, 0, sizeof(bs));
 }
 

@@ -167,7 +167,7 @@ catalogue.
 - OTLP sends the names of plugin metrics unchanged
   ([ADR-0011](0011-otlp-output-sink.md)).
 - `--print-schema` writes a JSON description of the core and portable
-  metrics, with the selected backends. It is not a JSON Schema and does
-  not list the loaded plugins.
+  metrics, with the selected backends. It is not a JSON Schema. The
+  metrics of plugins, each with the name of its plugin, came after 0.11.0.
 - There is no Protobuf output: OTLP uses JSON, and the gRPC stream does
   not exist ([ADR-0005](0005-streaming-subscriber-api.md)).

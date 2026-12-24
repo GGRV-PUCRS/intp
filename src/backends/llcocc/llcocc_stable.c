@@ -19,6 +19,7 @@
  * receive a non-NaN value when at least perf is available.
  */
 
+#include <errno.h>
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -31,7 +32,7 @@
 
 static struct {
 	int valid;
-	char group[64];
+	struct resctrl_event occupancy;
 	long llc_size_bytes;
 } st;
 
@@ -63,23 +64,31 @@ static int resctrl_probe(void)
 	return 0;
 }
 
+/* What the lines of the target take in every L3 cache. */
+static int read_occupancy(unsigned long long *bytes)
+{
+	double per_sec; /* of no meaning for an occupancy */
+
+	return resctrl_read_event("llc_occupancy", &st.occupancy, 0, 1, bytes,
+				  &per_sec) < 0
+		       ? -1
+		       : 0;
+}
+
 static int resctrl_init_(void)
 {
-	/* Share the per-target mon_group with the mbw backend: both read
-	 * the same RMID's mon_data (llc_occupancy here, mbm_total_bytes
+	/* Share the per-target mon_groups with the mbw backend: both read
+	 * the same RMIDs' mon_data (llc_occupancy here, mbm_total_bytes
 	 * there), and a cgroup/PID target's tasks can be in only one RMID,
 	 * so a private group would steal them from mbw (or vice versa). */
 	const struct intp_core_target *t = intp_core_target_get();
+	unsigned long long b;
 
 	if (resctrl_target_group_acquire(t ? t->pids : NULL,
 					 t ? (size_t)t->n_pids : 0,
-					 t ? t->cgroup_path : NULL, st.group,
-					 sizeof(st.group)) != 0)
+					 t ? t->cgroup_path : NULL) != 0)
 		return -1;
-
-	long b = resctrl_read_llc_occupancy(st.group);
-
-	if (b < 0) {
+	if (read_occupancy(&b) != 0) {
 		resctrl_target_group_release();
 		return -1;
 	}
@@ -94,15 +103,13 @@ static int resctrl_read_(struct intp_core_sample *out, double interval_sec)
 	if (!st.valid || st.llc_size_bytes <= 0)
 		return -1;
 
-	/* Re-sync the shared mon_group with the cgroup's live members
-	 * (cadence-gated; no-op for pid/system targets). */
-	if (resctrl_target_group_rescan(intp_core_target_get()->cgroup_path) !=
-	    0)
-		return -1;
+	/* Re-sync the shared mon_groups with the target's live members (no-op
+	 * for the whole host). The lines that a thread brought in outside the
+	 * group are not in its occupancy. */
+	int held = resctrl_target_group_rescan(&st.occupancy);
+	unsigned long long b;
 
-	long b = resctrl_read_llc_occupancy(st.group);
-
-	if (b < 0)
+	if (read_occupancy(&b) != 0 || st.occupancy.counting == 0 || held != 0)
 		return -1;
 
 	double v = (double)b / (double)st.llc_size_bytes * 100.0;
@@ -121,6 +128,7 @@ static int resctrl_read_(struct intp_core_sample *out, double interval_sec)
 static void resctrl_cleanup_(void)
 {
 	if (st.valid) {
+		resctrl_event_free(&st.occupancy);
 		resctrl_target_group_release();
 		st.valid = 0;
 	}
@@ -140,12 +148,14 @@ static int proxy_probe(void)
 
 static int proxy_init(void)
 {
-	/* The proxy has nothing to repeat unless an llcmr backend, stable or
-	 * eBPF, opened perf counters. llcmr initialises first (metric
-	 * order), so refuse here rather than let --print-schema claim a
-	 * proxy with no source; the metric then reads unavailable, which is
-	 * what the samples show anyway. */
-	return intp_llcmr_event_family() ? 0 : -1;
+	/* The proxy has nothing to repeat unless llcmr opened perf counters.
+	 * It initialises first (metric order), so refuse here rather than let
+	 * --print-schema claim a proxy with no source; the metric then reads
+	 * unavailable, which is what the samples show anyway. */
+	if (intp_llcmr_event_family())
+		return 0;
+	errno = ENODATA;
+	return -1;
 }
 
 /* Repeats the llcmr value read earlier in the same sample (llcmr comes

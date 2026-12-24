@@ -15,9 +15,9 @@
  * and the whole set is gated behind --experimental (ADR-0008).
  *
  * On top of the v2.1 chains, ADR-0013 adds eBPF backends that read the
- * counters v3.3 derives these metrics from (schedlat, psp, idle_preempt,
- * membw_est), so one binary serves both variants; --engine restricts the
- * chains to one lineage.
+ * counters v3.3 derives these metrics from (schedlat, psp, idle_preempt),
+ * so one binary serves both variants; --engine restricts the chains to one
+ * lineage. The perf backends of membw_est serve both (ADR-0021).
  *
  * Why these: inside a stock KVM guest the RDT metrics (mbw/llcocc) are
  * structurally absent (resctrl is host-only) and the LL-read PMU events
@@ -67,6 +67,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 #include <unistd.h>
 
 #include "../../backends/common/perfev.h"
@@ -88,9 +89,14 @@ struct portable_backend {
 	const char *backend_id;
 	const char *description;
 	unsigned int lineage; /* enum intp_core_lineage; 0 = stable */
+	bool of_cgroup;	      /* is opened again when the target is a cgroup
+			       * that was created again */
+	bool of_host;	      /* is of the whole host, whatever the target */
+	const char *note;     /* see intp_portable_note() */
+	bool disabled;	      /* --disable-backend */
 	int (*probe)(void);
 	int (*init)(void);
-	int (*read)(struct intp_core_sample *out, double interval_sec);
+	intp_core_read_fn read; /* the contract of the core backends */
 	void (*cleanup)(void);
 };
 
@@ -100,6 +106,8 @@ struct portable_metric {
 	int n_backends;
 	struct portable_backend *active; /* selected at probe time */
 	struct portable_backend *forced; /* --force-backend, or NULL */
+	bool disabled;			 /* --disable-metric */
+	struct intp_core_base base;
 };
 
 /* ------------------------------------------------------------------ shared
@@ -108,7 +116,7 @@ struct portable_metric {
 /* PSI 'some' cumulative stall time (microseconds) from the total= field. */
 static int psi_some_total_us(const char *path, unsigned long long *out)
 {
-	FILE *f = fopen(path, "r");
+	FILE *f = procutil_open(path);
 
 	if (!f)
 		return -1;
@@ -131,7 +139,7 @@ static int psi_some_total_us(const char *path, unsigned long long *out)
 /* CFS-bandwidth throttled time (microseconds) from a cgroup cpu.stat. */
 static int cpu_stat_throttled_us(const char *path, unsigned long long *out)
 {
-	FILE *f = fopen(path, "r");
+	FILE *f = procutil_open(path);
 
 	if (!f)
 		return -1;
@@ -148,37 +156,19 @@ static int cpu_stat_throttled_us(const char *path, unsigned long long *out)
 	return rc;
 }
 
-/* /proc/stat aggregate cpu line: *steal = field 8 (jiffies), *total = sum. */
-static int proc_stat_steal(unsigned long long *steal, unsigned long long *total)
+/* Field 8 of the first line of /proc/stat, in ticks, of all CPUs. */
+static int proc_stat_steal(unsigned long long *steal)
 {
-	FILE *f = fopen("/proc/stat", "r");
+	FILE *f = procutil_open("/proc/stat");
 
 	if (!f)
 		return -1;
-	char line[512];
-	int rc = -1;
 
-	if (fgets(line, sizeof(line), f) && strncmp(line, "cpu ", 4) == 0) {
-		unsigned long long v[10] = {0};
-		int n = sscanf(line + 4,
-			       "%llu %llu %llu %llu %llu %llu %llu %llu %llu "
-			       "%llu",
-			       &v[0], &v[1], &v[2], &v[3], &v[4], &v[5], &v[6],
-			       &v[7], &v[8], &v[9]);
+	/* "cpu  user nice system idle iowait irq softirq steal ..." */
+	int n = fscanf(f, "cpu %*u %*u %*u %*u %*u %*u %*u %llu", steal);
 
-		if (n >= 8) {
-			unsigned long long t = 0;
-
-			for (int i = 0; i < n; i++)
-				t += v[i];
-			*steal = v[7]; /* user nice system idle iowait irq
-					* softirq STEAL */
-			*total = t;
-			rc = 0;
-		}
-	}
 	fclose(f);
-	return rc;
+	return n == 1 ? 0 : -1;
 }
 
 /* ------------------------------------------------------------------ per-TID
@@ -194,29 +184,57 @@ static int proc_stat_steal(unsigned long long *steal, unsigned long long *total)
  * per-TID baseline:
  *
  *   - known TID:  delta = cur - prev, clamped at 0 per TID (TID reuse);
- *   - new TID:    delta = cur. The thread was born inside the interval, so
- *                 its whole counter belongs to it. The map is seeded at
- *                 init(), so this only applies to threads born mid-run;
- *   - exited TID: drops out of the map; its last partial interval is lost.
+ *   - new TID:    delta = cur when the thread was born since the last scan:
+ *                 its whole counter belongs to the interval. One that is
+ *                 older joined the target and only gets a baseline
+ *                 (born_since());
+ *   - exited TID: drops out of the map; its last partial interval is lost,
+ *                 as is all of one that no scan has seen, and so is a part of
+ *                 what one did that joined or left. How long they waited does
+ *                 not follow from the CPU time that they used, so the sample
+ *                 has no value then. See compare().
  *
  * Per-TID baselines replace the old delta over a SUM of counters, where one
  * exiting task made the sum drop and the whole interval read 0. */
 
-#define PORTABLE_MAX_TIDS 16384u /* cap per scan; DEGRADED "tid_cap" past it */
+#define PORTABLE_MAX_TIDS 16384u /* cap per scan; no value from there on */
 #define TIDMAP_SLOTS	  32768u /* power of two, >= 2 x PORTABLE_MAX_TIDS */
 
 struct tid_ent {
 	pid_t tid; /* 0 = empty slot */
 	unsigned long long val;
+	unsigned long long cpu; /* its CPU time, in ns */
+	double at;		/* when it was read last, in seconds */
+	double first;		/* ... and when that scan read it first */
+	bool ran;		/* since the scan before that one */
 };
 
-typedef int (*tid_reader_fn)(pid_t tid, unsigned long long *out);
+/* Read the counter of a thread and its CPU time, which *e has as they were
+ * read last, or 0. */
+typedef int (*tid_reader_fn)(pid_t tid, struct tid_ent *e);
+
+/* What a scan has found. */
+struct tidscan {
+	int threads;
+	int known;		 /* how many of them the last scan had, ... */
+	unsigned long long seen; /* ... and what all have run since, in ns */
+	unsigned long long late; /* of that, by those of find_late() */
+	double shift; /* how long after the first readings it began */
+	int procs;    /* of how many processes the next three are */
+	unsigned long long start;  /* the CPU time of the target, in ns, ... */
+	unsigned long long before; /* ... when the scan began, and before ... */
+	unsigned long long after;  /* ... and after the end of read_again() */
+	long first_pid; /* the last one that the kernel had given to a ... */
+	long last_pid;	/* ... thread when it began and ended, or -1 */
+};
 
 struct tidacc {
 	struct tid_ent *prev; /* last interval's baselines */
 	struct tid_ent *cur;  /* scratch, swapped with prev after each scan */
 	int valid;
-	int capped; /* last collection hit PORTABLE_MAX_TIDS */
+	unsigned long long at; /* of the last scan, in ticks since boot */
+	struct tidscan last;
+	bool compared; /* once, before the first sample: that is not shown */
 };
 
 static pid_t tid_buf[PORTABLE_MAX_TIDS];
@@ -226,7 +244,9 @@ static pid_t tid_buf[PORTABLE_MAX_TIDS];
  * forked after start AND payloads that live in CHILD cgroups, as incus/lxc
  * and nested k8s pods place them under the cgroup v2 "no internal
  * processes" rule), else /proc/<pid>/task of each static --pids PID.
- * *capped is set when the PORTABLE_MAX_TIDS cap was reached. */
+ * *capped is set when the PORTABLE_MAX_TIDS cap was reached. Returns the
+ * count, or -1 when a list cannot be read or has a thread without an ID
+ * here, one of another PID namespace. */
 static int collect_target_tids(pid_t *out, int max, int *capped)
 {
 	const struct intp_core_target *t = intp_core_target_get();
@@ -236,12 +256,29 @@ static int collect_target_tids(pid_t *out, int max, int *capped)
 	if (!t)
 		return 0;
 	if (t->cgroup_path) {
-		n = procutil_read_cgroup_threads_rec(t->cgroup_path, out,
-						     (size_t)max);
+		pid_t *all;
+		int got =
+			procutil_read_all_cgroup_threads(t->cgroup_path, &all);
+
+		if (got < 0)
+			return -1;
+		got = got < max ? got : max;
+		for (; n < got && all[n] != 0; n++)
+			out[n] = all[n];
+		free(all);
+		if (n < got) {
+			errno = ESRCH;
+			return -1;
+		}
 	} else {
-		for (int i = 0; i < t->n_pids && n < max; i++)
-			n += procutil_read_proc_tasks(t->pids[i], out + n,
-						      (size_t)(max - n));
+		for (int i = 0; i < t->n_pids && n < max; i++) {
+			int got = procutil_read_proc_tasks(t->pids[i], out + n,
+							   (size_t)(max - n));
+
+			if (got < 0)
+				return -1;
+			n += got;
+		}
 	}
 	if (n >= max)
 		*capped = 1;
@@ -265,60 +302,397 @@ static const struct tid_ent *tidmap_find(const struct tid_ent *map, pid_t tid)
 	return NULL;
 }
 
-static void tidmap_put(struct tid_ent *map, pid_t tid, unsigned long long val)
+static void tidmap_put(struct tid_ent *map, const struct tid_ent *e)
 {
-	for (unsigned h = tid_hash(tid), i = 0; i < TIDMAP_SLOTS;
+	for (unsigned h = tid_hash(e->tid), i = 0; i < TIDMAP_SLOTS;
 	     i++, h = (h + 1u) & (TIDMAP_SLOTS - 1u)) {
-		if (map[h].tid == 0 || map[h].tid == tid) {
-			map[h].tid = tid;
-			map[h].val = val;
+		if (map[h].tid == 0 || map[h].tid == e->tid) {
+			map[h] = *e;
 			return;
 		}
 	}
 }
 
-/* Read every target TID into a->cur and, when `delta` is non-NULL, sum the
- * per-TID deltas against a->prev. Returns -1 when no TID was readable. */
-static int tidacc_scan(struct tidacc *a, tid_reader_fn rd,
-		       unsigned long long *delta)
+/* The CPU time of the target in ns, also that of its threads that have ended.
+ * Returns the number of processes that it is of, 1 for a cgroup, or -1. */
+static int target_cpu_ns(unsigned long long *ns)
 {
-	int n = collect_target_tids(tid_buf, (int)PORTABLE_MAX_TIDS,
-				    &a->capped);
+	const struct intp_core_target *t = intp_core_target_get();
+	unsigned long long one;
+	int n = 0;
 
-	if (n <= 0)
+	*ns = 0;
+	if (t->cgroup_path) {
+		if (procutil_cgroup_cpu_usec(t->cgroup_path, ns) != 0)
+			return -1;
+		*ns *= 1000;
+		return 1;
+	}
+	for (int i = 0; i < t->n_pids; i++) {
+		if (procutil_process_cpu_ns(t->pids[i], &one) != 0)
+			continue; /* it has ended */
+		*ns += one;
+		n++;
+	}
+	return n;
+}
+
+/* That of a cgroup is in microseconds. */
+#define CPU_TIME_SLACK 10000ull
+
+enum fit { FITS, TOO_LITTLE, OTHERS };
+
+/* Whether the threads of the target are still those of the last scan, with
+ * those that they have started since. What a thread did that started and ended
+ * in between, or joined and left, is in no scan, but it is in the CPU time of
+ * the target, which then grew by more than what the scans have seen.
+ *
+ * It also does when a thread that had been idle runs after the scan has read
+ * it. find_late() looks for these, and where no thread has started on the host
+ * since the last scan there are no others: what is missing can then be all that
+ * the target used during this scan. Otherwise it is what it used while
+ * read_again() was at work, and what others did while find_late() was: about
+ * as much as it has found, and three times that to be sure. But it is no more
+ * than a twentieth of the whole, also when there are too many threads for
+ * read_again(). */
+static enum fit compare(const struct tidscan *last, const struct tidscan *now)
+{
+	bool no_new = now->known == now->threads && now->last_pid >= 0 &&
+		      now->last_pid == last->first_pid;
+	unsigned long long from = no_new ? now->start : now->before;
+
+	if (now->known < last->threads || now->procs < last->procs ||
+	    from < last->after ||
+	    now->seen > now->after - last->start + CPU_TIME_SLACK)
+		return OTHERS;
+
+	unsigned long long seen = now->seen + CPU_TIME_SLACK;
+	unsigned long long least = from - last->after;
+	unsigned long long most = now->after - last->before;
+
+	return seen + 3 * now->late >= least &&
+			       (no_new || seen >= (least + most) / 40 * 19)
+		       ? FITS
+		       : TOO_LITTLE;
+}
+
+static void tell_missing(void)
+{
+	static bool told;
+
+	if (!told)
+		fprintf(stderr,
+			"intp: schedlat, psp: no value for a sample in which "
+			"threads of the target ended, joined or left, or may "
+			"have, because /proc does not have all that they did "
+			"(eBPF has, for a cgroup)\n");
+	told = true;
+}
+
+static unsigned long long ticks_since_boot(void)
+{
+	unsigned long long hz = (unsigned long long)sysconf(_SC_CLK_TCK);
+	struct timespec ts;
+
+	clock_gettime(CLOCK_BOOTTIME, &ts);
+	return (unsigned long long)ts.tv_sec * hz +
+	       (unsigned long long)ts.tv_nsec / (1000000000ull / hz);
+}
+
+/* Whether a thread is not older than `at`: field 22 of its stat. One that a
+ * scan did not have can be: it moved in. */
+static int born_since(pid_t tid, unsigned long long at)
+{
+	char path[80], buf[1024];
+
+	snprintf(path, sizeof(path), "/proc/%d/task/%d/stat", (int)tid,
+		 (int)tid);
+
+	const char *p = procutil_read_file(path, buf, sizeof(buf)) > 0
+				? strrchr(buf, ')')
+				: NULL;
+
+	/* From the state, which is field 3. */
+	for (int field = 2; p && field < 22; field++)
+		p = strchr(p + 1, ' ');
+	return p && strtoull(p, NULL, 10) >= at;
+}
+
+/* Read a thread, of which `known` is what was read last, or NULL. Returns 1, 0
+ * when it has ended, or -1. */
+static int read_tid(tid_reader_fn rd, pid_t tid, const struct tid_ent *known,
+		    struct tid_ent *e)
+{
+	*e = known ? *known : (struct tid_ent){0};
+	e->tid = tid;
+	errno = 0;
+	if (rd(tid, e) != 0)
+		return procutil_gone() && !procutil_is_hidden(tid) ? 0 : -1;
+	e->at = intp_core_now();
+	return 1;
+}
+
+/* Put one of the others after the `ran` ones of tid_buf that have run since the
+ * last scan. */
+static void move_up(int *ran, int i)
+{
+	pid_t tid = tid_buf[i];
+
+	tid_buf[i] = tid_buf[*ran];
+	tid_buf[(*ran)++] = tid;
+}
+
+/* Read those that have run since the last scan once more, between two readings
+ * of the CPU time of the target that are close together. What it uses from one
+ * to the other can hide the time of a thread that is missing, and what busy
+ * threads use during the whole scan is more than many have in their life. The
+ * kernel brings these times up to date at its clock tick: when one falls in
+ * between, read them again. So many that they take as long as the scan are not
+ * read again. */
+static int read_again(struct tidacc *a, tid_reader_fn rd, int ran,
+		      struct tidscan *now)
+{
+	int tries = ran <= 25		      ? 5
+		    : ran <= 64		      ? 2
+		    : ran <= now->threads / 4 ? 1
+					      : 0;
+
+	while (tries-- > 0) {
+		if (target_cpu_ns(&now->before) < 0)
+			return -1;
+		for (int i = 0; i < ran; i++) {
+			struct tid_ent e;
+			int rc = read_tid(rd, tid_buf[i],
+					  tidmap_find(a->cur, tid_buf[i]), &e);
+
+			if (rc < 0)
+				return -1;
+			if (rc > 0)
+				tidmap_put(a->cur, &e);
+		}
+		now->procs = target_cpu_ns(&now->after);
+		if (now->procs < 0)
+			return -1;
+		if (now->after - now->before <= CPU_TIME_SLACK)
+			break;
+	}
+	return 0;
+}
+
+/* Threads that have not run since the last scan can do so after they were read,
+ * and then their CPU time is missing in this one. Others can while intp looks
+ * for them, for which compare() allows. Returns how many have run by now, or
+ * -1. */
+static int find_late(struct tidacc *a, tid_reader_fn rd, int ran,
+		     struct tidscan *now)
+{
+	for (int i = ran; i < now->threads; i++) {
+		const struct tid_ent *p = tidmap_find(a->cur, tid_buf[i]);
+		struct tid_ent e;
+		int rc = read_tid(rd, tid_buf[i], p, &e);
+
+		if (rc < 0)
+			return -1;
+		if (rc == 0)
+			continue;
+		if (e.cpu != p->cpu) {
+			now->late += e.cpu > p->cpu ? e.cpu - p->cpu : 0;
+			e.ran = true;
+			move_up(&ran, i);
+		}
+		tidmap_put(a->cur, &e);
+	}
+	now->procs = target_cpu_ns(&now->after);
+	return now->procs < 0 ? -1 : ran;
+}
+
+/* By how much the counters of all threads grew in a second since the last scan,
+ * which was `sec` seconds ago. With thousands of threads, and when some are
+ * read again, one is read long after another: each goes by the time between its
+ * own readings. But one that seldom runs is read again because it has run, and
+ * with that time it would be too low. So one that had not run by the last scan
+ * goes by when this one had read it last if it had still not run. */
+static double add_up(const struct tidacc *a, double sec, struct tidscan *now)
+{
+	double sum = 0.0;
+
+	now->known = 0;
+	now->seen = 0;
+	for (int i = 0; i < now->threads; i++) {
+		const struct tid_ent *e = tidmap_find(a->cur, tid_buf[i]);
+		const struct tid_ent *p = tidmap_find(a->prev, tid_buf[i]);
+
+		/* Its CPU time falls when another thread has the ID by now. */
+		if (p && e->cpu >= p->cpu) {
+			double t = (p->ran ? e->at : e->first + now->shift) -
+				   p->at;
+
+			if (e->val > p->val && t > 0.0)
+				sum += (double)(e->val - p->val) / t;
+			now->seen += e->cpu - p->cpu;
+			now->known++;
+		} else if (born_since(e->tid, a->at)) {
+			sum += (double)e->val / sec;
+			now->seen += e->cpu;
+		}
+	}
+	return sum;
+}
+
+/* Read every target TID into a->cur and, when `rate` is non-NULL, add up by how
+ * much the counters grew in a second since the last scan, `sec` seconds ago.
+ * Returns -1 when all processes have ended, when there are too many threads for
+ * one scan (E2BIG), or when one that is there was not readable: left out of the
+ * baselines, it would count in the next scan as a thread that was born since
+ * this one. INTP_CORE_REBASED when there was nothing to compare with, see
+ * tidacc_init(), or when something is missing. */
+static int tidacc_scan(struct tidacc *a, tid_reader_fn rd, double sec,
+		       double *rate)
+{
+	unsigned long long at = ticks_since_boot();
+	struct tidscan now = {.first_pid = procutil_last_pid()};
+	int capped;
+
+	now.procs = target_cpu_ns(&now.start);
+	if (now.procs < 0)
 		return -1;
+
+	int n = collect_target_tids(tid_buf, (int)PORTABLE_MAX_TIDS, &capped);
+
+	if (n < 0)
+		return -1;
+	/* The sum over a part of them is too low. */
+	if (capped) {
+		static bool told;
+
+		if (!told)
+			fprintf(stderr,
+				"intp: schedlat and psp from /proc have no "
+				"value while the target has %u threads or "
+				"more\n",
+				PORTABLE_MAX_TIDS);
+		told = true;
+		a->at = 0; /* many may end before the next one: start again */
+		errno = E2BIG;
+		return -1;
+	}
 	memset(a->cur, 0, TIDMAP_SLOTS * sizeof(struct tid_ent));
 
-	unsigned long long sum = 0;
-	int any = 0;
+	double begin = intp_core_now();
+	int ran = 0; /* since the last scan: the first ones of tid_buf */
 
 	for (int i = 0; i < n; i++) {
-		unsigned long long v;
+		struct tid_ent e;
 
-		if (rd(tid_buf[i], &v) != 0)
-			continue; /* exited mid-scan */
-		any = 1;
-		tidmap_put(a->cur, tid_buf[i], v);
-		if (!delta)
+		/* A cgroup can list one twice while others come and go. */
+		if (tidmap_find(a->cur, tid_buf[i]))
 			continue;
 
 		const struct tid_ent *p = tidmap_find(a->prev, tid_buf[i]);
+		int rc = read_tid(rd, tid_buf[i], p, &e);
 
-		if (!p)
-			sum += v; /* born this interval */
-		else if (v >= p->val)
-			sum += v - p->val;
+		if (rc < 0)
+			return -1;
+		if (rc == 0)
+			continue; /* exited mid-scan */
+		e.first = e.at;
+		e.ran = !p || p->cpu != e.cpu;
+		tidmap_put(a->cur, &e);
+		tid_buf[now.threads] = e.tid;
+		if (e.ran)
+			move_up(&ran, now.threads);
+		now.threads++;
 	}
-	if (!any)
+	/* A cgroup can be empty, and then nothing in it waits. */
+	if (now.threads == 0 && !intp_core_target_get()->cgroup_path) {
+		errno = ESRCH;
 		return -1;
+	}
+	now.before = now.start;
+	now.procs = target_cpu_ns(&now.after);
+	if (now.procs < 0)
+		return -1;
+
+	bool none = rate && a->at == 0;
+
+	if (rate && !none) {
+		enum fit fit = TOO_LITTLE;
+
+		for (int looks = 0; fit == TOO_LITTLE && looks < 2; looks++) {
+			if (looks > 0) {
+				now.shift = intp_core_now() - begin;
+				ran = find_late(a, rd, ran, &now);
+			}
+			if (ran < 0 || read_again(a, rd, ran, &now) != 0)
+				return -1;
+			now.last_pid = procutil_last_pid();
+			*rate = add_up(a, sec, &now);
+			fit = compare(&a->last, &now);
+		}
+		none = fit != FITS;
+		if (none && a->compared)
+			tell_missing();
+	}
 
 	struct tid_ent *tmp = a->prev;
 
+	a->compared = rate != NULL;
 	a->prev = a->cur;
 	a->cur = tmp;
-	if (delta)
-		*delta = sum;
-	return 0;
+	a->at = at;
+	a->last = now;
+	return none ? INTP_CORE_REBASED : 0;
+}
+
+/* All of schedstat is 0 where the kernel does not count (CONFIG_SCHED_INFO).
+ * The last field is how often a thread got a CPU, so that of intp is not. */
+static bool kernel_counts_waits(void)
+{
+	unsigned long long runs = 0;
+	FILE *f = procutil_open("/proc/self/schedstat");
+
+	if (!f)
+		return false;
+
+	int n = fscanf(f, "%*u %*u %llu", &runs);
+
+	fclose(f);
+	return n == 1 && runs > 0;
+}
+
+/* Whether a cgroup in which no thread was found is empty: before Linux 4.14
+ * there is no list of the threads in cgroup v2. */
+static bool lists_threads(const char *cgroup)
+{
+	char v2[PROCUTIL_CGROUP_FILE_LEN], v1[PROCUTIL_CGROUP_FILE_LEN];
+
+	snprintf(v2, sizeof(v2), "%s/cgroup.threads", cgroup);
+	snprintf(v1, sizeof(v1), "%s/tasks", cgroup);
+	return procutil_access(v2, R_OK) == 0 || procutil_access(v1, R_OK) == 0;
+}
+
+/* Whether the counter can be read of the threads of the target, if it has
+ * any. The CPU time of the root cgroup is not that of its threads, so it does
+ * not tell when one is missing. */
+static int tidacc_probe(tid_reader_fn rd)
+{
+	const char *cgroup = intp_core_target_get()->cgroup_path;
+	unsigned long long used;
+
+	if (!kernel_counts_waits() || target_cpu_ns(&used) < 0 ||
+	    (cgroup && procutil_cgroup_is_root(cgroup)))
+		return -1;
+
+	int capped;
+	int n = collect_target_tids(tid_buf, (int)PORTABLE_MAX_TIDS, &capped);
+
+	for (int i = 0; i < n; i++) {
+		struct tid_ent e = {0};
+
+		if (rd(tid_buf[i], &e) == 0)
+			return 0;
+	}
+	return cgroup && n == 0 && lists_threads(cgroup) ? 0 : -1;
 }
 
 static void tidacc_free(struct tidacc *a)
@@ -328,13 +702,15 @@ static void tidacc_free(struct tidacc *a)
 	memset(a, 0, sizeof(*a));
 }
 
-/* Allocate the maps and seed the baselines with the TIDs present at init. */
+/* Allocate the maps and seed the baselines with the TIDs present at init. When
+ * they are too many, the first scan that can read them all does it. */
 static int tidacc_init(struct tidacc *a, tid_reader_fn rd)
 {
 	tidacc_free(a);
 	a->prev = calloc(TIDMAP_SLOTS, sizeof(struct tid_ent));
 	a->cur = calloc(TIDMAP_SLOTS, sizeof(struct tid_ent));
-	if (!a->prev || !a->cur || tidacc_scan(a, rd, NULL) != 0) {
+	if (!a->prev || !a->cur ||
+	    (tidacc_scan(a, rd, 0.0, NULL) != 0 && errno != E2BIG)) {
 		tidacc_free(a);
 		return -1;
 	}
@@ -342,39 +718,45 @@ static int tidacc_init(struct tidacc *a, tid_reader_fn rd)
 	return 0;
 }
 
-/* Field 2 of /proc/<tid>/task/<tid>/schedstat: this thread's cumulative
+/* /proc/<tid>/task/<tid>/schedstat: this thread's CPU time and its cumulative
  * run-queue wait (ns). The /proc/<tid>/task/<tid> form resolves for any
  * TID, leader or not, without knowing its TGID. */
-static int read_tid_runqdelay(pid_t tid, unsigned long long *out)
+static int read_tid_runqdelay(pid_t tid, struct tid_ent *e)
 {
 	char path[80];
 
 	snprintf(path, sizeof(path), "/proc/%d/task/%d/schedstat", (int)tid,
 		 (int)tid);
 
-	FILE *f = fopen(path, "r");
+	FILE *f = procutil_open(path);
 
 	if (!f)
 		return -1;
 
-	unsigned long long run = 0, wait = 0;
-	int rc = (fscanf(f, "%llu %llu", &run, &wait) == 2) ? 0 : -1;
+	int rc = fscanf(f, "%llu %llu", &e->cpu, &e->val) == 2 ? 0 : -1;
 
 	fclose(f);
-	if (rc == 0)
-		*out = wait;
 	return rc;
 }
 
-/* nonvoluntary_ctxt_switches of /proc/<tid>/task/<tid>/status. */
-static int read_tid_nonvol(pid_t tid, unsigned long long *out)
+/* nonvoluntary_ctxt_switches of /proc/<tid>/task/<tid>/status, and the CPU
+ * time from schedstat. A thread that has not run was not preempted either, and
+ * most of many have not: their status, which takes longer, is not read. */
+static int read_tid_nonvol(pid_t tid, struct tid_ent *e)
 {
+	struct tid_ent known = *e;
 	char path[80];
 
+	if (read_tid_runqdelay(tid, e) != 0)
+		return -1;
+	if (e->cpu == known.cpu) {
+		e->val = known.val;
+		return 0;
+	}
 	snprintf(path, sizeof(path), "/proc/%d/task/%d/status", (int)tid,
 		 (int)tid);
 
-	FILE *f = fopen(path, "r");
+	FILE *f = procutil_open(path);
 
 	if (!f)
 		return -1;
@@ -382,13 +764,10 @@ static int read_tid_nonvol(pid_t tid, unsigned long long *out)
 	char line[256];
 	int rc = -1;
 
-	while (fgets(line, sizeof(line), f)) {
-		if (sscanf(line, "nonvoluntary_ctxt_switches: %llu", out) ==
-		    1) {
+	while (rc != 0 && fgets(line, sizeof(line), f))
+		if (sscanf(line, "nonvoluntary_ctxt_switches: %llu", &e->val) ==
+		    1)
 			rc = 0;
-			break;
-		}
-	}
 	fclose(f);
 	return rc;
 }
@@ -402,27 +781,18 @@ static double clamp_pct(double v)
 	return v;
 }
 
-static long online_cpus(void)
-{
-	long n = sysconf(_SC_NPROCESSORS_ONLN);
-
-	return n < 1 ? 1 : n;
-}
-
 /* ==================================================================
  * eBPF-sourced backends (ADR-0013)
  *
  * The loader already attaches v3.3's tp_sched_wakeup{,_new} and
  * tp_schedlat programs and sums their per-cgroup / host-wide counters
- * (schedlat_wait_ns_sum, psp_count, idle_preempt_count). It opens the perf
- * LLC miss counter (llc_misses) when membw_est or llcmr asks for it. These
- * backends read them exactly as v3.3's intp_agg.c main loop does under
+ * (schedlat_wait_ns_sum, psp_count, idle_preempt_count). These backends
+ * read them exactly as v3.3's intp_agg.c main loop does under
  * --portable-metrics:
  *
- *   schedlat     = wait_ns / (interval_ns x num_cores) x 100
+ *   schedlat     = wait_ns / (interval_ns x CPUs) x 100
  *   psp          = psp_count / interval           (events/s)
  *   idle_preempt = idle_preempt_count / interval  (events/s)
- *   membw_est    = llc_misses x 64 B / interval   (MB/s)
  *
  * with the cgroup slot when a cgroup is targeted and the global slot
  * otherwise. Under the AUTO engine they decline a per-PID target (the
@@ -435,7 +805,7 @@ static long online_cpus(void)
 struct pebpf_state {
 	int valid;
 	int cgroup_mode;
-	int num_cores;
+	double cpus;
 };
 
 static int pebpf_probe(void)
@@ -452,38 +822,31 @@ static int pebpf_init(struct pebpf_state *ps, int prog_bit)
 {
 	if (intp_ebpf_acquire() != 0)
 		return -1;
-	if (prog_bit == INTP_EBPF_LLC ? !intp_ebpf_open_llc()
-				      : !intp_ebpf_program_ok(prog_bit)) {
-		intp_ebpf_release();
-		return -1;
-	}
-	ps->cgroup_mode = intp_ebpf_have_cgroup();
-	ps->num_cores = detect_cached()->num_cores;
 	ps->valid = 1;
-	return 0;
+	ps->cgroup_mode = intp_ebpf_have_cgroup();
+	(void)intp_core_cpus(&ps->cpus, false);
+	return intp_ebpf_program_ok(prog_bit) ? 0 : -1;
 }
 
 static void pebpf_cleanup(struct pebpf_state *ps)
 {
-	if (ps->valid)
-		intp_ebpf_release();
+	intp_ebpf_release(ps->valid);
 	memset(ps, 0, sizeof(*ps));
 }
 
-/* This tick's counter delta for the target scope, or NULL. */
-static const struct intp_counters *pebpf_delta(struct pebpf_state *ps, int shim,
-					       double iv,
+/* The counters of this sample for the target scope and the seconds that they
+ * cover, or NULL. */
+static const struct intp_counters *pebpf_delta(struct pebpf_state *ps,
+					       double *sec,
 					       struct intp_counters *d_cg,
 					       struct intp_counters *d_g)
 {
-	if (!ps->valid || iv <= 0.0)
-		return NULL;
-	if (intp_ebpf_read(shim, iv, d_cg, d_g) != 0)
+	if (!ps->valid || intp_ebpf_read(sec, d_cg, d_g) != 0)
 		return NULL;
 	return ps->cgroup_mode ? d_cg : d_g;
 }
 
-static struct pebpf_state pe_schedlat, pe_psp, pe_idle, pe_membw;
+static struct pebpf_state pe_schedlat, pe_psp, pe_idle;
 
 static int ebpf_schedlat_init(void)
 {
@@ -492,19 +855,18 @@ static int ebpf_schedlat_init(void)
 static int ebpf_schedlat_read(struct intp_core_sample *out, double iv)
 {
 	struct intp_counters d_cg, d_g;
+	double sec;
 	const struct intp_counters *d =
-		pebpf_delta(&pe_schedlat, INTP_EBPF_SHIM_SCHEDLAT, iv, &d_cg,
-			    &d_g);
+		pebpf_delta(&pe_schedlat, &sec, &d_cg, &d_g);
+
+	(void)iv;
 
 	if (!d)
 		return -1;
-
-	double avail_ns =
-		iv * 1.0e9 *
-		(pe_schedlat.num_cores > 0 ? pe_schedlat.num_cores : 1);
-
-	out->value =
-		intp_ebpf_safe_pct((double)d->schedlat_wait_ns_sum, avail_ns);
+	if (intp_core_cpus(&pe_schedlat.cpus, false) != 0)
+		return INTP_CORE_REBASED;
+	out->value = intp_ebpf_safe_pct((double)d->schedlat_wait_ns_sum,
+					sec * 1.0e9 * pe_schedlat.cpus);
 	out->status = INTP_CORE_OK;
 	out->backend_id = "ebpf_schedlat";
 	out->note = NULL;
@@ -522,12 +884,14 @@ static int ebpf_psp_init(void)
 static int ebpf_psp_read(struct intp_core_sample *out, double iv)
 {
 	struct intp_counters d_cg, d_g;
-	const struct intp_counters *d =
-		pebpf_delta(&pe_psp, INTP_EBPF_SHIM_PSP, iv, &d_cg, &d_g);
+	double sec;
+	const struct intp_counters *d = pebpf_delta(&pe_psp, &sec, &d_cg, &d_g);
+
+	(void)iv;
 
 	if (!d)
 		return -1;
-	out->value = (double)d->psp_count / iv;
+	out->value = (double)d->psp_count / sec;
 	out->status = INTP_CORE_OK;
 	out->backend_id = "ebpf_psp";
 	out->note = NULL;
@@ -545,13 +909,15 @@ static int ebpf_idle_init(void)
 static int ebpf_idle_read(struct intp_core_sample *out, double iv)
 {
 	struct intp_counters d_cg, d_g;
+	double sec;
 	const struct intp_counters *d =
-		pebpf_delta(&pe_idle, INTP_EBPF_SHIM_IDLE_PREEMPT, iv, &d_cg,
-			    &d_g);
+		pebpf_delta(&pe_idle, &sec, &d_cg, &d_g);
+
+	(void)iv;
 
 	if (!d)
 		return -1;
-	out->value = (double)d->idle_preempt_count / iv;
+	out->value = (double)d->idle_preempt_count / sec;
 	out->status = INTP_CORE_OK;
 	out->backend_id = "ebpf_idle_preempt";
 	out->note = NULL;
@@ -562,40 +928,12 @@ static void ebpf_idle_cleanup(void)
 	pebpf_cleanup(&pe_idle);
 }
 
-/* membw_est from the loader's LLC miss counter (v3.3). In the AUTO chain
- * it comes AFTER the stable-ABI perf backends: on network-heavy targets
- * the per-packet eBPF network hooks run in the target cgroup and their own
- * cache misses are charged to this counter (across-intp C31; JSA section
- * 6.2.3 measured a 6-7x rise over the C reading). */
-static int ebpf_membw_init(void)
-{
-	return pebpf_init(&pe_membw, INTP_EBPF_LLC);
-}
-static int ebpf_membw_read(struct intp_core_sample *out, double iv)
-{
-	struct intp_counters d_cg, d_g;
-	const struct intp_counters *d =
-		pebpf_delta(&pe_membw, INTP_EBPF_SHIM_MEMBW_EST, iv, &d_cg,
-			    &d_g);
-
-	if (!d)
-		return -1;
-	out->value = ((double)d->llc_misses * 64.0 / iv) / 1.0e6; /* MB/s */
-	out->status = INTP_CORE_OK;
-	out->backend_id = "ebpf_llc_misses";
-	out->note = NULL;
-	return 0;
-}
-static void ebpf_membw_cleanup(void)
-{
-	pebpf_cleanup(&pe_membw);
-}
-
 #define PEBPF_BACKEND(name, bid, desc, initf, readf, cleanupf) \
 	static struct portable_backend name = {                \
 		.backend_id = bid,                             \
 		.description = desc,                           \
 		.lineage = INTP_LINEAGE_EBPF,                  \
+		.of_cgroup = true,                             \
 		.probe = pebpf_probe,                          \
 		.init = initf,                                 \
 		.read = readf,                                 \
@@ -611,10 +949,6 @@ PEBPF_BACKEND(psp_ebpf, "ebpf_psp",
 PEBPF_BACKEND(idle_preempt_ebpf, "ebpf_idle_preempt",
 	      "eBPF sched_switch, prev = idle task (v3.3), ev/s",
 	      ebpf_idle_init, ebpf_idle_read, ebpf_idle_cleanup);
-PEBPF_BACKEND(membw_est_ebpf, "ebpf_llc_misses",
-	      "eBPF perf LLC misses * 64B / interval (v3.3)", ebpf_membw_init,
-	      ebpf_membw_read, ebpf_membw_cleanup);
-
 #endif /* INTP_HAVE_EBPF */
 
 /* ==================================================================
@@ -624,7 +958,7 @@ PEBPF_BACKEND(membw_est_ebpf, "ebpf_llc_misses",
 typedef struct {
 	int valid;
 	unsigned long long prev_us;
-	char path[300];
+	char path[PROCUTIL_CGROUP_FILE_LEN];
 } psi_state_t;
 
 static int psi_seed(psi_state_t *s, const char *path)
@@ -641,16 +975,16 @@ static int psi_sample(psi_state_t *s, struct intp_core_sample *out,
 {
 	if (!s->valid)
 		return -1;
-	unsigned long long cur = 0;
+	unsigned long long cur = 0, d = 0;
 
 	if (psi_some_total_us(s->path, &cur) != 0)
 		return -1;
-	double d = (cur >= s->prev_us) ? (double)(cur - s->prev_us) : 0.0;
+	if (intp_core_count(&s->prev_us, cur, &d) != 0)
+		return INTP_CORE_REBASED;
 
-	s->prev_us = cur;
 	double iv_us = interval_sec * 1.0e6;
 
-	out->value = (iv_us > 0.0) ? clamp_pct(d / iv_us * 100.0) : 0.0;
+	out->value = (iv_us > 0.0) ? clamp_pct((double)d / iv_us * 100.0) : 0.0;
 	out->status = INTP_CORE_OK;
 	out->backend_id = bid;
 	out->note = NULL;
@@ -675,13 +1009,13 @@ static psi_state_t schedlat_st;
 
 static int schedlat_cg_probe(void)
 {
-	char p[300];
+	char p[PROCUTIL_CGROUP_FILE_LEN];
 
 	return cg_psi_path("cpu.pressure", p, sizeof(p));
 }
 static int schedlat_cg_init(void)
 {
-	char p[300];
+	char p[PROCUTIL_CGROUP_FILE_LEN];
 
 	if (cg_psi_path("cpu.pressure", p, sizeof(p)) != 0)
 		return -1;
@@ -704,44 +1038,35 @@ static void schedlat_cg_cleanup(void)
  * quantity that must not be mixed with this series in a
  * cross-variant/cross-env comparison. Per-TID, not per-TGID (C38). */
 static struct tidacc schedstat_acc;
-static long schedstat_ncpus;
+static double schedstat_cpus;
 
 static int schedlat_pid_probe(void)
 {
-	int capped;
-	int n = collect_target_tids(tid_buf, (int)PORTABLE_MAX_TIDS, &capped);
-
-	if (n <= 0)
-		return -1;
-
-	unsigned long long v;
-
-	return read_tid_runqdelay(tid_buf[0], &v); /* CONFIG_SCHEDSTATS? */
+	return tidacc_probe(read_tid_runqdelay);
 }
 static int schedlat_pid_init(void)
 {
 	if (tidacc_init(&schedstat_acc, read_tid_runqdelay) != 0)
 		return -1;
-	schedstat_ncpus = online_cpus();
+	(void)intp_core_cpus(&schedstat_cpus, false);
 	return 0;
 }
 static int schedlat_pid_read(struct intp_core_sample *out, double iv)
 {
-	if (!schedstat_acc.valid)
+	if (!schedstat_acc.valid || iv <= 0.0)
 		return -1;
 
-	unsigned long long d = 0;
+	double waited = 0.0; /* ns in a second */
+	int rc = tidacc_scan(&schedstat_acc, read_tid_runqdelay, iv, &waited);
 
-	if (tidacc_scan(&schedstat_acc, read_tid_runqdelay, &d) != 0)
-		return -1;
-
-	double avail_ns = iv * 1.0e9 * (double)schedstat_ncpus;
-
-	out->value = (avail_ns > 0.0) ? clamp_pct((double)d / avail_ns * 100.0)
-				      : 0.0;
-	out->status = schedstat_acc.capped ? INTP_CORE_DEGRADED : INTP_CORE_OK;
+	if (rc != 0)
+		return rc;
+	if (intp_core_cpus(&schedstat_cpus, false) != 0)
+		return INTP_CORE_REBASED;
+	out->value = clamp_pct(waited / (1.0e9 * schedstat_cpus) * 100.0);
+	out->status = INTP_CORE_OK;
 	out->backend_id = "schedstat_pid";
-	out->note = schedstat_acc.capped ? "tid_cap" : NULL;
+	out->note = NULL;
 	return 0;
 }
 static void schedlat_pid_cleanup(void)
@@ -751,7 +1076,7 @@ static void schedlat_pid_cleanup(void)
 
 static int schedlat_sys_probe(void)
 {
-	return access("/proc/pressure/cpu", R_OK) == 0 ? 0 : -1;
+	return procutil_access("/proc/pressure/cpu", R_OK) == 0 ? 0 : -1;
 }
 static int schedlat_sys_init(void)
 {
@@ -762,9 +1087,15 @@ static int schedlat_sys_read(struct intp_core_sample *out, double iv)
 	return psi_sample(&schedlat_st, out, iv, "psi_cpu_system");
 }
 
+#define PSI_CPU_NOTE                                         \
+	"the share of the time in which a task waited, not " \
+	"comparable with the other backends"
+
 static struct portable_backend schedlat_cg = {
 	.backend_id = "psi_cpu_cgroup",
+	.note = PSI_CPU_NOTE,
 	.description = "PSI cpu.pressure 'some' over the target cgroup",
+	.of_cgroup = true,
 	.probe = schedlat_cg_probe,
 	.init = schedlat_cg_init,
 	.read = schedlat_cg_read,
@@ -773,6 +1104,7 @@ static struct portable_backend schedlat_cg = {
 static struct portable_backend schedlat_pid = {
 	.backend_id = "schedstat_pid",
 	.description = "per-thread /proc/<tid>/schedstat run-queue wait",
+	.of_cgroup = true,
 	.probe = schedlat_pid_probe,
 	.init = schedlat_pid_init,
 	.read = schedlat_pid_read,
@@ -780,7 +1112,9 @@ static struct portable_backend schedlat_pid = {
 };
 static struct portable_backend schedlat_sys = {
 	.backend_id = "psi_cpu_system",
+	.note = PSI_CPU_NOTE,
 	.description = "system PSI /proc/pressure/cpu 'some'",
+	.of_host = true,
 	.probe = schedlat_sys_probe,
 	.init = schedlat_sys_init,
 	.read = schedlat_sys_read,
@@ -809,13 +1143,13 @@ static psi_state_t psi_mem_st;
 
 static int psi_mem_cg_probe(void)
 {
-	char p[300];
+	char p[PROCUTIL_CGROUP_FILE_LEN];
 
 	return cg_psi_path("memory.pressure", p, sizeof(p));
 }
 static int psi_mem_cg_init(void)
 {
-	char p[300];
+	char p[PROCUTIL_CGROUP_FILE_LEN];
 
 	if (cg_psi_path("memory.pressure", p, sizeof(p)) != 0)
 		return -1;
@@ -832,7 +1166,7 @@ static void psi_mem_cleanup(void)
 
 static int psi_mem_sys_probe(void)
 {
-	return access("/proc/pressure/memory", R_OK) == 0 ? 0 : -1;
+	return procutil_access("/proc/pressure/memory", R_OK) == 0 ? 0 : -1;
 }
 static int psi_mem_sys_init(void)
 {
@@ -847,6 +1181,7 @@ static struct portable_backend psi_mem_cg = {
 	.backend_id = "psi_mem_cgroup",
 	.lineage = INTP_LINEAGE_STABLE | INTP_LINEAGE_EBPF,
 	.description = "PSI memory.pressure 'some' over the target cgroup",
+	.of_cgroup = true,
 	.probe = psi_mem_cg_probe,
 	.init = psi_mem_cg_init,
 	.read = psi_mem_cg_read,
@@ -856,6 +1191,7 @@ static struct portable_backend psi_mem_sys = {
 	.backend_id = "psi_mem_system",
 	.lineage = INTP_LINEAGE_STABLE | INTP_LINEAGE_EBPF,
 	.description = "system PSI /proc/pressure/memory 'some'",
+	.of_host = true,
 	.probe = psi_mem_sys_probe,
 	.init = psi_mem_sys_init,
 	.read = psi_mem_sys_read,
@@ -874,13 +1210,13 @@ static psi_state_t psi_io_st;
 
 static int psi_io_cg_probe(void)
 {
-	char p[300];
+	char p[PROCUTIL_CGROUP_FILE_LEN];
 
 	return cg_psi_path("io.pressure", p, sizeof(p));
 }
 static int psi_io_cg_init(void)
 {
-	char p[300];
+	char p[PROCUTIL_CGROUP_FILE_LEN];
 
 	if (cg_psi_path("io.pressure", p, sizeof(p)) != 0)
 		return -1;
@@ -897,7 +1233,7 @@ static void psi_io_cleanup(void)
 
 static int psi_io_sys_probe(void)
 {
-	return access("/proc/pressure/io", R_OK) == 0 ? 0 : -1;
+	return procutil_access("/proc/pressure/io", R_OK) == 0 ? 0 : -1;
 }
 static int psi_io_sys_init(void)
 {
@@ -912,6 +1248,7 @@ static struct portable_backend psi_io_cg = {
 	.backend_id = "psi_io_cgroup",
 	.lineage = INTP_LINEAGE_STABLE | INTP_LINEAGE_EBPF,
 	.description = "PSI io.pressure 'some' over the target cgroup",
+	.of_cgroup = true,
 	.probe = psi_io_cg_probe,
 	.init = psi_io_cg_init,
 	.read = psi_io_cg_read,
@@ -921,6 +1258,7 @@ static struct portable_backend psi_io_sys = {
 	.backend_id = "psi_io_system",
 	.lineage = INTP_LINEAGE_STABLE | INTP_LINEAGE_EBPF,
 	.description = "system PSI /proc/pressure/io 'some'",
+	.of_host = true,
 	.probe = psi_io_sys_probe,
 	.init = psi_io_sys_init,
 	.read = psi_io_sys_read,
@@ -938,7 +1276,7 @@ static struct portable_metric psi_io_m = {
 static struct {
 	int valid;
 	unsigned long long prev_us;
-	char path[300];
+	char path[PROCUTIL_CGROUP_FILE_LEN];
 } schedthr_st;
 
 static int schedthr_probe(void)
@@ -947,7 +1285,7 @@ static int schedthr_probe(void)
 
 	if (!t || !t->cgroup_path)
 		return -1; /* no system analogue */
-	char p[300];
+	char p[PROCUTIL_CGROUP_FILE_LEN];
 
 	snprintf(p, sizeof(p), "%s/cpu.stat", t->cgroup_path);
 	unsigned long long v;
@@ -969,18 +1307,16 @@ static int schedthr_read(struct intp_core_sample *out, double iv)
 {
 	if (!schedthr_st.valid)
 		return -1;
-	unsigned long long cur = 0;
+	unsigned long long cur = 0, d = 0;
 
 	if (cpu_stat_throttled_us(schedthr_st.path, &cur) != 0)
 		return -1;
-	double d = (cur >= schedthr_st.prev_us)
-			   ? (double)(cur - schedthr_st.prev_us)
-			   : 0.0;
+	if (intp_core_count(&schedthr_st.prev_us, cur, &d) != 0)
+		return INTP_CORE_REBASED;
 
-	schedthr_st.prev_us = cur;
 	double iv_us = iv * 1.0e6;
 
-	out->value = (iv_us > 0.0) ? clamp_pct(d / iv_us * 100.0) : 0.0;
+	out->value = (iv_us > 0.0) ? clamp_pct((double)d / iv_us * 100.0) : 0.0;
 	out->status = INTP_CORE_OK;
 	out->backend_id = "cpu.stat";
 	out->note = NULL;
@@ -995,6 +1331,7 @@ static struct portable_backend schedthr_b = {
 	.backend_id = "cpu.stat",
 	.lineage = INTP_LINEAGE_STABLE | INTP_LINEAGE_EBPF,
 	.description = "CFS throttled_usec over the target cgroup",
+	.of_cgroup = true,
 	.probe = schedthr_probe,
 	.init = schedthr_init,
 	.read = schedthr_read,
@@ -1011,41 +1348,40 @@ static struct portable_metric schedthr_m = {
 
 static struct {
 	int valid;
-	unsigned long long prev_steal;
-	unsigned long long prev_total;
+	unsigned long long prev;
+	double cpus;
 } steal_st;
 
 static int steal_probe(void)
 {
-	unsigned long long s, t;
+	unsigned long long now;
 
-	return proc_stat_steal(&s, &t) == 0 ? 0 : -1;
+	return proc_stat_steal(&now);
 }
 static int steal_init(void)
 {
-	if (proc_stat_steal(&steal_st.prev_steal, &steal_st.prev_total) != 0)
+	if (proc_stat_steal(&steal_st.prev) != 0)
 		return -1;
+	(void)intp_core_cpus(&steal_st.cpus, false);
 	steal_st.valid = 1;
 	return 0;
 }
 static int steal_read(struct intp_core_sample *out, double iv)
 {
-	(void)iv;
-	if (!steal_st.valid)
-		return -1;
-	unsigned long long cs = 0, ct = 0;
+	unsigned long long now, stolen = 0;
 
-	if (proc_stat_steal(&cs, &ct) != 0)
+	if (!steal_st.valid || iv <= 0 || proc_stat_steal(&now) != 0)
 		return -1;
-	unsigned long long ds =
-		(cs >= steal_st.prev_steal) ? cs - steal_st.prev_steal : 0;
-	unsigned long long dt =
-		(ct >= steal_st.prev_total) ? ct - steal_st.prev_total : 0;
 
-	steal_st.prev_steal = cs;
-	steal_st.prev_total = ct;
-	out->value =
-		(dt > 0) ? clamp_pct((double)ds / (double)dt * 100.0) : 0.0;
+	int back = intp_core_count(&steal_st.prev, now, &stolen);
+
+	if (intp_core_cpus(&steal_st.cpus, false) != 0 || back)
+		return INTP_CORE_REBASED;
+
+	/* Of the time that has passed, which the sum of the fields is not
+	 * (cpu_procfs.c). */
+	out->value = clamp_pct((double)stolen /
+			       (procutil_ticks(iv) * steal_st.cpus) * 100.0);
 	out->status = INTP_CORE_OK;
 	out->backend_id = "proc_stat";
 	out->note = NULL;
@@ -1060,6 +1396,7 @@ static struct portable_backend steal_b = {
 	.backend_id = "proc_stat",
 	.lineage = INTP_LINEAGE_STABLE | INTP_LINEAGE_EBPF,
 	.description = "/proc/stat field 8 (hypervisor-stolen) %",
+	.of_host = true,
 	.probe = steal_probe,
 	.init = steal_init,
 	.read = steal_read,
@@ -1076,40 +1413,36 @@ static struct portable_metric steal_m = {
 
 #define CACHELINE_BYTES 64.0
 
-typedef struct {
-	int *fd_miss;
-	uint64_t *prev_miss;
-	int n;
+static struct {
+	struct perfev_set misses;
 	int valid;
+	bool generic; /* not the events of the last-level cache */
 	const char *bid;
-} mbest_state_t;
+} mb;
 
-static mbest_state_t mb;
-
-static int mb_alloc(int n)
+static void mb_cleanup(void)
 {
-	mb.fd_miss = calloc((size_t)n, sizeof(int));
-	mb.prev_miss = calloc((size_t)n, sizeof(uint64_t));
-	if (!mb.fd_miss || !mb.prev_miss) {
-		free(mb.fd_miss);
-		free(mb.prev_miss);
-		mb.fd_miss = NULL;
-		mb.prev_miss = NULL;
+	perfev_set_free(&mb.misses);
+	memset(&mb, 0, sizeof(mb));
+}
+
+/* Take the baseline of the counters that were opened with the result rc. The
+ * generic misses are those of the last-level cache on Intel, but of the L1 on
+ * ARM. */
+static int mb_start(const char *bid, int rc)
+{
+	if (rc == PERFEV_LLC_ARCH && detect_cached()->vendor != VENDOR_INTEL) {
+		errno = EOPNOTSUPP;
+		rc = -1;
+	}
+	if (rc < 0 || perfev_set_start(&mb.misses) != 0) {
+		mb_cleanup();
 		return -1;
 	}
-	for (int i = 0; i < n; i++)
-		mb.fd_miss[i] = -1;
-	mb.n = n;
+	mb.bid = bid;
+	mb.generic = rc == PERFEV_LLC_ARCH;
+	mb.valid = 1;
 	return 0;
-}
-static void mb_free(void)
-{
-	if (mb.fd_miss)
-		for (int i = 0; i < mb.n; i++)
-			perfev_close(mb.fd_miss[i]);
-	free(mb.fd_miss);
-	free(mb.prev_miss);
-	memset(&mb, 0, sizeof(mb));
 }
 
 /* membw_est does NOT reject ENV_VM: perfev_open_llc_cache* fall back to the
@@ -1120,11 +1453,10 @@ static int mb_perf_ok(int need_sys)
 {
 	const system_capabilities_t *c = detect_cached();
 
-	if (!c->perf_usable)
+	/* All that a core of AMD counts is the misses of the L2. */
+	if (!c->perf_usable || c->vendor == VENDOR_AMD)
 		return -1;
-	if (need_sys && c->perf_paranoid > 0 && geteuid() != 0)
-		return -1;
-	if (!need_sys && c->perf_paranoid > 1 && geteuid() != 0)
+	if (c->perf_paranoid > (need_sys ? 0 : 1) && !perfev_privileged())
 		return -1;
 	return 0;
 }
@@ -1153,40 +1485,11 @@ static int mb_cg_init(void)
 	if (cgfd < 0)
 		return -1;
 
-	int *cpus, opened = 0;
-	int n = perfev_online_cpus(&cpus);
+	int rc = perfev_open_cpus(cgfd, perfev_open_llc_cache_cgroup, NULL,
+				  &mb.misses);
 
-	if (n <= 0 || mb_alloc(n) != 0)
-		goto fail;
-	mb.bid = "membw_cgroup";
-	for (int i = 0; i < n; i++) {
-		int loads = -1, miss = -1;
-
-		if (perfev_open_llc_cache_cgroup(cgfd, cpus[i], &loads, &miss) <
-		    0) {
-			/* As in mb_hw_init(): only a CPU that went offline
-			 * may be left out. */
-			if (errno == ENODEV)
-				continue;
-			goto fail;
-		}
-		perfev_close(loads); /* membw_est needs misses only */
-		mb.fd_miss[i] = miss;
-		perfev_read(miss, &mb.prev_miss[i]);
-		opened++;
-	}
-	if (opened == 0)
-		goto fail;
-	free(cpus);
 	close(cgfd);
-	mb.valid = 1;
-	return 0;
-
-fail:
-	free(cpus);
-	close(cgfd);
-	mb_free();
-	return -1;
+	return mb_start("membw_cgroup", rc);
 }
 
 /* hwcache: one miss counter per thread of the target's processes or,
@@ -1201,96 +1504,41 @@ static int mb_hw_probe(void)
 static int mb_hw_init(void)
 {
 	const struct intp_core_target *t = intp_core_target_get();
-	int *cpus = NULL, opened = 0;
-	pid_t *tids = NULL;
-	int n = t->cgroup_path
-			? procutil_read_all_cgroup_threads(t->cgroup_path,
-							   &tids)
-		: t->n_pids > 0
-			? perfev_target_threads(t->pids, t->n_pids, &tids)
-			: perfev_online_cpus(&cpus);
 
-	if (n <= 0 || mb_alloc(n) != 0)
-		goto fail;
-	mb.bid = "perf_hwcache";
-	for (int i = 0; i < n; i++) {
-		pid_t pid = cpus ? -1 : tids[i];
-		int cpu = cpus ? cpus[i] : -1;
-		int loads = -1, miss = -1;
-
-		if (perfev_open_llc_cache(pid, cpu, &loads, &miss) < 0) {
-			/* A CPU that went offline, or a thread that ended,
-			 * since the list was read stays empty; any other
-			 * failure rejects the backend rather than count a
-			 * subset of the target. */
-			if (errno == (cpus ? ENODEV : ESRCH)) {
-				mb.fd_miss[i] = -1;
-				continue;
-			}
-			goto fail;
-		}
-		perfev_close(loads);
-		mb.fd_miss[i] = miss;
-		perfev_read(miss, &mb.prev_miss[i]);
-		opened++;
-	}
-	if (opened == 0)
-		goto fail;
-	free(cpus);
-	free(tids);
-	mb.valid = 1;
-	return 0;
-
-fail:
-	free(cpus);
-	free(tids);
-	mb_free();
-	return -1;
+	return mb_start("perf_hwcache",
+			perfev_open_target(t->pids, t->n_pids, t->cgroup_path,
+					   perfev_open_llc_cache, NULL,
+					   &mb.misses));
 }
 
 static int mb_read(struct intp_core_sample *out, double iv)
 {
-	if (!mb.valid)
+	double misses;
+
+	if (!mb.valid || iv <= 0.0)
 		return -1;
-	uint64_t miss_d = 0;
 
-	for (int i = 0; i < mb.n; i++) {
-		if (mb.fd_miss[i] < 0)
-			continue;
-		uint64_t m = 0;
+	int rc = perfev_set_read(&mb.misses, iv, &misses);
 
-		/* Only accumulate on a successful read, and clamp cur<prev
-		 * (a failed read or counter reset on an offlined CPU would
-		 * otherwise underflow the uint64 subtraction into a spurious
-		 * ~2^64 spike). Mirrors v3.3's counters_diff cur>=prev
-		 * clamp. */
-		if (perfev_read(mb.fd_miss[i], &m) == 0) {
-			if (m >= mb.prev_miss[i])
-				miss_d += m - mb.prev_miss[i];
-			mb.prev_miss[i] = m;
-		}
-	}
-	double mbps =
-		(iv > 0.0) ? (((double)miss_d * CACHELINE_BYTES) / iv) / 1.0e6
-			   : 0.0;
-
-	if (mbps < 0.0)
-		mbps = 0.0;
-	out->value = mbps; /* MB/s, NOT a percentage */
+	if (perfev_set_outdated(&mb.misses))
+		return INTP_CORE_REOPEN;
+	if (rc != 0)
+		return -1;
+	perfev_set_advance(&mb.misses);
+	/* MB/s, NOT a percentage */
+	out->value = misses * CACHELINE_BYTES / iv / 1.0e6;
 	out->status = INTP_CORE_OK;
 	out->backend_id = mb.bid;
 	out->note = NULL;
 	return 0;
-}
-static void mb_cleanup(void)
-{
-	mb_free();
 }
 
 static struct portable_backend membw_est_cg = {
 	.backend_id = "membw_cgroup",
 	.description = "per-cgroup LLC misses * 64B / interval (cgroup-mode "
 		       "perf)",
+	.lineage = INTP_LINEAGE_STABLE | INTP_LINEAGE_EBPF,
+	.of_cgroup = true,
 	.probe = mb_cg_probe,
 	.init = mb_cg_init,
 	.read = mb_read,
@@ -1299,6 +1547,8 @@ static struct portable_backend membw_est_cg = {
 static struct portable_backend membw_est_hw = {
 	.backend_id = "perf_hwcache",
 	.description = "LLC misses * 64B / interval (per-PID / system perf)",
+	.lineage = INTP_LINEAGE_STABLE | INTP_LINEAGE_EBPF,
+	.of_cgroup = true, /* the threads of one */
 	.probe = mb_hw_probe,
 	.init = mb_hw_init,
 	.read = mb_read,
@@ -1306,13 +1556,8 @@ static struct portable_backend membw_est_hw = {
 };
 static struct portable_metric membw_est_m = {
 	.metric_name = "membw_est",
-#if INTP_HAVE_EBPF
-	.backends = {&membw_est_cg, &membw_est_hw, &membw_est_ebpf},
-	.n_backends = 3,
-#else
 	.backends = {&membw_est_cg, &membw_est_hw},
 	.n_backends = 2,
-#endif
 };
 
 /* ---------------- psp (involuntary preemption rate of the target's threads)
@@ -1327,15 +1572,7 @@ static struct tidacc psp_acc;
 
 static int psp_probe(void)
 {
-	int capped;
-	int n = collect_target_tids(tid_buf, (int)PORTABLE_MAX_TIDS, &capped);
-
-	if (n <= 0)
-		return -1;
-
-	unsigned long long v;
-
-	return read_tid_nonvol(tid_buf[0], &v);
+	return tidacc_probe(read_tid_nonvol);
 }
 static int psp_init(void)
 {
@@ -1343,17 +1580,18 @@ static int psp_init(void)
 }
 static int psp_read(struct intp_core_sample *out, double iv)
 {
-	if (!psp_acc.valid)
+	if (!psp_acc.valid || iv <= 0.0)
 		return -1;
 
-	unsigned long long d = 0;
+	double preempted = 0.0; /* times in a second */
+	int rc = tidacc_scan(&psp_acc, read_tid_nonvol, iv, &preempted);
 
-	if (tidacc_scan(&psp_acc, read_tid_nonvol, &d) != 0)
-		return -1;
-	out->value = (iv > 0.0) ? (double)d / iv : 0.0; /* preemptions / s */
-	out->status = psp_acc.capped ? INTP_CORE_DEGRADED : INTP_CORE_OK;
+	if (rc != 0)
+		return rc;
+	out->value = preempted;
+	out->status = INTP_CORE_OK;
 	out->backend_id = "nonvol_ctxt_pid";
-	out->note = psp_acc.capped ? "tid_cap" : NULL;
+	out->note = NULL;
 	return 0;
 }
 static void psp_cleanup(void)
@@ -1364,6 +1602,7 @@ static struct portable_backend psp_pid = {
 	.backend_id = "nonvol_ctxt_pid",
 	.description = "per-thread /proc/<tid>/status "
 		       "nonvoluntary_ctxt_switches over target, ev/s",
+	.of_cgroup = true,
 	.probe = psp_probe,
 	.init = psp_init,
 	.read = psp_read,
@@ -1451,6 +1690,37 @@ const char *intp_portable_backend(size_t i)
 	return portable_all[i]->active->backend_id;
 }
 
+bool intp_portable_of_host(size_t i)
+{
+	const struct portable_backend *b =
+		i < INTP_PORTABLE_COUNT ? portable_all[i]->active : NULL;
+	const struct intp_core_target *t = intp_core_target_get();
+
+	/* The BPF programs know the tasks of a cgroup, not those of a list of
+	 * processes. A virtual machine without its cgroup has neither. */
+	return b && (b->of_host ||
+		     (!t->cgroup_path &&
+		      (b->lineage == INTP_LINEAGE_EBPF || t->n_pids == 0)));
+}
+
+const char *intp_portable_note(size_t i)
+{
+	const struct portable_backend *b =
+		i < INTP_PORTABLE_COUNT ? portable_all[i]->active : NULL;
+
+	if (b && portable_all[i] == &membw_est_m && mb.generic)
+		return "from the generic cache events, not comparable with "
+		       "other hosts";
+	/* A thread that goes to sleep can stay in the queue of its CPU for a
+	 * while since then. When it is moved to another CPU meanwhile, the
+	 * kernel counts from there on until it runs again. */
+	if (b == &schedlat_pid && !detect_kernel_before(6, 12))
+		return "can be far too high for threads that sleep, since "
+		       "Linux 6.12 and later count some of that as waiting "
+		       "(eBPF measures it, for a cgroup)";
+	return b ? b->note : NULL;
+}
+
 int intp_portable_candidate(size_t i, size_t j, const char **id,
 			    const char **desc, unsigned int *lineage)
 {
@@ -1482,6 +1752,12 @@ enum intp_unit intp_portable_unit(size_t i)
 					 : INTP_UNIT_UNSPECIFIED;
 }
 
+/* Whether the operator lets backend b be chosen. */
+static bool portable_allowed(const struct portable_backend *b)
+{
+	return !b->disabled && intp_core_lineage_allowed(b->lineage);
+}
+
 /* Ported metric_select_backend(): first backend whose probe passes. */
 static int portable_select_backend(struct portable_metric *m)
 {
@@ -1494,7 +1770,7 @@ static int portable_select_backend(struct portable_metric *m)
 
 		if (!b || !b->probe)
 			continue;
-		if (!intp_core_lineage_allowed(b->lineage))
+		if (!portable_allowed(b))
 			continue;
 		if (b->probe() == 0) {
 			m->active = b;
@@ -1526,7 +1802,7 @@ static int portable_init_metric(struct portable_metric *m)
 
 		if (!b || !b->init)
 			continue;
-		if (!intp_core_lineage_allowed(b->lineage))
+		if (!portable_allowed(b))
 			continue;
 		/* Re-check the probe when falling through. */
 		if (i > start && b->probe && b->probe() != 0)
@@ -1543,37 +1819,84 @@ static int portable_init_metric(struct portable_metric *m)
 	return -1;
 }
 
-int intp_portable_force(const char *metric, const char *backend_id)
+static struct portable_metric *portable_find(const char *metric)
 {
-	if (!metric || !backend_id)
+	for (size_t i = 0; i < INTP_PORTABLE_COUNT; i++)
+		if (strcmp(portable_all[i]->metric_name, metric) == 0)
+			return portable_all[i];
+	return NULL;
+}
+
+int intp_portable_disable_metric(const char *metric)
+{
+	struct portable_metric *m = portable_find(metric);
+
+	if (!m)
 		return -ENOENT;
+	m->disabled = true;
+	return 0;
+}
+
+int intp_portable_disable_backend(const char *name)
+{
+	int rc = -ENOENT;
+
 	for (size_t i = 0; i < INTP_PORTABLE_COUNT; i++) {
 		struct portable_metric *m = portable_all[i];
 
-		if (strcmp(m->metric_name, metric) != 0)
-			continue;
 		for (int j = 0; j < m->n_backends; j++) {
-			if (strcmp(m->backends[j]->backend_id, backend_id) ==
-			    0) {
-				m->forced = m->backends[j];
-				return 0;
+			struct portable_backend *b = m->backends[j];
+
+			if (intp_core_names_backend(name, m->metric_name,
+						    b->backend_id)) {
+				b->disabled = true;
+				rc = 0;
 			}
 		}
-		return -ENOENT;
+	}
+	return rc;
+}
+
+int intp_portable_force(const char *metric, const char *backend_id)
+{
+	struct portable_metric *m =
+		metric && backend_id ? portable_find(metric) : NULL;
+
+	for (int j = 0; m && j < m->n_backends; j++) {
+		struct portable_backend *b = m->backends[j];
+
+		if (strcmp(b->backend_id, backend_id) != 0)
+			continue;
+		if (m->disabled || b->disabled)
+			return -ECANCELED;
+		m->forced = b;
+		return 0;
 	}
 	return -ENOENT;
 }
 
-void intp_portable_force_clear(void)
+void intp_portable_forget_choices(void)
 {
-	for (size_t i = 0; i < INTP_PORTABLE_COUNT; i++)
-		portable_all[i]->forced = NULL;
+	for (size_t i = 0; i < INTP_PORTABLE_COUNT; i++) {
+		struct portable_metric *m = portable_all[i];
+
+		m->forced = NULL;
+		m->disabled = false;
+		for (int j = 0; j < m->n_backends; j++)
+			m->backends[j]->disabled = false;
+	}
+}
+
+bool intp_portable_disabled(size_t i)
+{
+	return i < INTP_PORTABLE_COUNT && portable_all[i]->disabled;
 }
 
 /* Bind the operator-forced backend (engine ignored). 0 on success. */
 static int portable_bind_forced(struct portable_metric *m)
 {
 	struct portable_backend *b = m->forced;
+	char why[INTP_CORE_INIT_ERROR_LEN];
 
 	if (!b->probe || b->probe() != 0 || !b->init) {
 		fprintf(stderr,
@@ -1582,13 +1905,15 @@ static int portable_bind_forced(struct portable_metric *m)
 			m->metric_name, b->backend_id);
 		return -1;
 	}
+	errno = 0;
 	if (b->init() != 0) {
+		fprintf(stderr,
+			"intp: --force-backend %s:%s failed (%s); keeping the "
+			"selected backend\n",
+			m->metric_name, b->backend_id,
+			intp_core_init_error(errno, why));
 		if (b->cleanup)
 			b->cleanup();
-		fprintf(stderr,
-			"intp: --force-backend %s:%s failed (init failed); "
-			"keeping the selected backend\n",
-			m->metric_name, b->backend_id);
 		return -1;
 	}
 	m->active = b;
@@ -1602,21 +1927,22 @@ int intp_portable_select_and_init(void)
 	for (size_t i = 0; i < INTP_PORTABLE_COUNT; i++) {
 		struct portable_metric *m = portable_all[i];
 
-		if (m->forced && portable_bind_forced(m) == 0) {
-			any++;
+		if (m->disabled)
 			continue;
+		if (!m->forced || portable_bind_forced(m) != 0) {
+			portable_select_backend(m);
+			if (!m->active || portable_init_metric(m) != 0)
+				continue;
 		}
-		portable_select_backend(m);
-		if (m->active && portable_init_metric(m) == 0)
-			any++;
+		intp_core_start_base(&m->base, m->active->of_cgroup);
+		any++;
 	}
 	return any > 0 ? 0 : -ENODEV;
 }
 
 /* Ported metric_read(): a failing read degrades to unavailable for the
  * tick rather than emitting stale or zero values. */
-void intp_portable_read(size_t i, struct intp_core_sample *out,
-			double interval_sec)
+void intp_portable_read(size_t i, struct intp_core_sample *out)
 {
 	if (!out)
 		return;
@@ -1632,7 +1958,11 @@ void intp_portable_read(size_t i, struct intp_core_sample *out,
 
 	if (!m->active || !m->active->read)
 		return;
-	if (m->active->read(out, interval_sec) != 0) {
+
+	const struct intp_core_ops ops = {m->active->init, m->active->read,
+					  m->active->cleanup};
+
+	if (intp_core_read_backend(&ops, &m->base, out) != 0) {
 		out->status = INTP_CORE_UNAVAILABLE;
 		out->backend_id = m->active->backend_id;
 	}
@@ -1650,6 +1980,6 @@ void intp_portable_cleanup(void)
 				b->cleanup();
 		}
 		m->active = NULL;
-		m->forced = NULL;
 	}
+	intp_portable_forget_choices();
 }

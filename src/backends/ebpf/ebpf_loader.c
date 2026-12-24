@@ -1,25 +1,24 @@
 /* SPDX-License-Identifier: MIT */
 /*
  * ebpf_loader.c — refcounted singleton around the intp_agg BPF
- * skeleton shared by the five eBPF backend shims.
+ * skeleton shared by the eBPF backend shims.
  *
  * Ported from across-intp:
  *   variants/v3.3-ebpf-core-cgroup/src/intp_agg.c @ 2e87b30fc762
  * The pieces of v3.3's main() live here as follows:
- *   - resolve_cgroup_identity, libbpf_quiet, accumulate_percpu,
- *     read_global_aggregate, read_per_cgroup_aggregate, counters_diff:
- *     ported VERBATIM.
+ *   - libbpf_quiet, accumulate_percpu, read_global_aggregate,
+ *     read_per_cgroup_aggregate, counters_diff: ported VERBATIM.
  *   - skeleton open/load/config-push/attach + cgroup_skb cgroup-fd
  *     attach: reshaped from main()'s linear setup into
  *     intp_ebpf_acquire(), with PER-PROGRAM attach bookkeeping
  *     (v3.3 used the all-or-nothing skeleton attach; ADR-0003 wants a
  *     failing program to disable only its own shim, so programs are
  *     attached individually and tracked in a bitmask).
- *   - open/close_cache_counters: the perf LLC attach, in
- *     intp_ebpf_open_llc() because only llcmr and membw_est need it.
  *   - the main loop's per-interval "read maps, counters_diff" step:
- *     intp_ebpf_read() with a consumer mask so the maps are snapshot
- *     ONCE per dispatcher tick and all shims see the same diff.
+ *     intp_ebpf_read(), which snapshots the maps ONCE per sample, so all
+ *     shims see the same diff.
+ * v3.3's cache counters are not here: both engines read them with perf,
+ * without a program (ADR-0021).
  *
  * compute_sample() formula slices live in the per-metric shims.
  */
@@ -27,23 +26,22 @@
 #include "ebpf_loader.h"
 
 #include <sys/stat.h>
-#include <sys/syscall.h>
 #include <sys/types.h>
+#include <sys/vfs.h>
 
-#include <linux/perf_event.h>
+#include <linux/magic.h>
 
 #include <bpf/bpf.h>
 #include <bpf/libbpf.h>
 #include <errno.h>
 #include <fcntl.h>
-#include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <unistd.h>
 
 #include "../../core/core.h"
-#include "../common/perfev.h"
 #include "../common/procutil.h"
 #include "intp_agg.bpf.h"
 
@@ -58,228 +56,6 @@
 #include "intp_agg.skel.h"
 #pragma GCC diagnostic pop
 
-#define CGROUP_ROOT "/sys/fs/cgroup"
-
-/* ---- cgroup identity (ported verbatim from v3.3 intp_agg.c) ------------- */
-
-/* Resolve a cgroup directory path to its cgroup v2 id (== directory
- * inode) and its depth under /sys/fs/cgroup (for the ancestor gate).
- * Returns 0 on success. The kernfs id bpf_get_current_cgroup_id()
- * returns equals st_ino for cgroup v2 (v3.3 DESIGN §3). */
-static int resolve_cgroup_identity(const char *path, __u64 *out_cgid,
-				   __u32 *out_level)
-{
-	struct stat st;
-
-	if (stat(path, &st) != 0)
-		return -1;
-	/* target_cgid comes from stat() on the (possibly non-canonical)
-	 * input path: stat() already follows symlinks, so st_ino is the
-	 * real cgroup v2 inode regardless of how the path was spelled. */
-	*out_cgid = (__u64)st.st_ino;
-
-	/* Canonicalize before counting components: realpath() resolves
-	 * symlinks, trailing slashes, and . / .. so the ancestor LEVEL is
-	 * counted against the true path (v3.3 FIX 4). */
-	char resolved[PATH_MAX];
-	const char *count_path;
-
-	if (realpath(path, resolved) != NULL) {
-		count_path = resolved;
-		/* Verify the resolved path lives under the cgroup v2
-		 * root. On a mismatch we cannot trust the ancestor
-		 * depth, so fall back to exact-mode semantics. */
-		const char *root = CGROUP_ROOT;
-		size_t rlen = strlen(root);
-
-		if (strncmp(resolved, root, rlen) != 0 ||
-		    (resolved[rlen] != '\0' && resolved[rlen] != '/')) {
-			fprintf(stderr,
-				"warning: cgroup path '%s' resolves to '%s' "
-				"which is not under "
-				"%s -- using exact-match (leaf) semantics\n",
-				path, resolved, root);
-			*out_level = 0;
-			return 0;
-		}
-	} else {
-		/* realpath failed (e.g. EACCES on an intermediate
-		 * component); count against the raw input. */
-		count_path = path;
-	}
-
-	/* depth = number of path components strictly under
-	 * /sys/fs/cgroup. bpf_get_current_ancestor_cgroup_id(level)
-	 * walks to that depth. */
-	const char *root = CGROUP_ROOT;
-	size_t rlen = strlen(root);
-	const char *p = count_path;
-
-	if (strncmp(count_path, root, rlen) == 0)
-		p = count_path + rlen;
-
-	__u32 level = 0;
-
-	while (*p) {
-		while (*p == '/')
-			p++;
-		if (!*p)
-			break;
-		level++;
-		while (*p && *p != '/')
-			p++;
-	}
-	*out_level = level;
-	return 0;
-}
-
-/* ---- perf_event for llcmr (ported from v3.3 intp_agg.c) ----------------- */
-
-typedef struct {
-	struct bpf_link **links; /* one per CPU; each owns its perf event */
-	int n;
-	int arch; /* opened the architectural fallback event (guest vPMU) */
-} perf_attach_t;
-
-static long sys_perf_event_open(struct perf_event_attr *a, pid_t pid, int cpu,
-				int group_fd, unsigned long flags)
-{
-	return syscall(__NR_perf_event_open, a, pid, cpu, group_fd, flags);
-}
-
-/* Open one HW_CACHE_LL counter per CPU and attach prog to each. When
- * cgroup_fd >= 0 the counter is opened in cgroup mode
- * (PERF_FLAG_PID_CGROUP, pid==cgroup_fd) so it only accrues while a
- * task of that cgroup is on-CPU — the per-cgroup llcmr attribution.
- * Otherwise it is opened system-wide (pid=-1).
- *
- * v3.3 skipped a CPU whose counter failed to open. When the process ran out
- * of descriptors, the references then covered more CPUs than the misses and
- * the ratio read low, so any failure now refuses the whole set. */
-static int open_cache_counters(struct bpf_program *prog,
-			       unsigned long cache_result, perf_attach_t *out,
-			       int cgroup_fd, int verbose)
-{
-	int *cpus;
-	int n_cpus = perfev_online_cpus(&cpus);
-
-	out->n = 0;
-	out->arch = 0;
-	out->links = n_cpus > 0
-			     ? calloc((size_t)n_cpus, sizeof(struct bpf_link *))
-			     : NULL;
-	if (!out->links) {
-		free(cpus);
-		return -1;
-	}
-
-	struct perf_event_attr attr;
-
-	memset(&attr, 0, sizeof(attr));
-	attr.type = PERF_TYPE_HW_CACHE;
-	attr.size = sizeof(attr);
-	attr.config = (PERF_COUNT_HW_CACHE_LL) |
-		      (PERF_COUNT_HW_CACHE_OP_READ << 8) | (cache_result << 16);
-	/* Match V3: sample_period 1000 so even ~1k LLC events/sec
-	 * trigger at least one BPF invocation per interval. The
-	 * kernel-side increment scales by sample_period so the absolute
-	 * count stays correct.
-	 *
-	 * DELIBERATE DEVIATION from the v3.3 origin (intp_agg.c L275):
-	 * the origin also set wakeup_events = 1, requesting a perf-fd
-	 * wakeup per overflow — but nothing ever consumes that fd (the
-	 * attached BPF program handles every overflow; the counts live
-	 * in BPF maps). On a hybrid client CPU (Core 7 240H) the wakeup
-	 * machinery measured ~6.7k extra context switches/s under a
-	 * cpu-bound load, failing the amplification gate at 6.8x while
-	 * the same attr passed <=1.10 on the Sapphire Rapids testbed.
-	 * Dropping it cannot change metric values: the BPF handler runs
-	 * per overflow regardless, scaled by the period. */
-	attr.sample_period = 1000;
-	attr.disabled = 0;
-
-	pid_t pid_arg = cgroup_fd >= 0 ? (pid_t)cgroup_fd : -1;
-	unsigned long flags = cgroup_fd >= 0 ? PERF_FLAG_PID_CGROUP : 0UL;
-
-	/* vm-guest fallback (v3.3 C25/P5): the model-specific LL-read
-	 * events are <not supported> under a KVM vPMU even with pmu=on,
-	 * while the ARCHITECTURAL PERF_COUNT_HW_CACHE_REFERENCES/_MISSES
-	 * are virtualized. Probe the LL event on one CPU; if it cannot
-	 * open, switch all CPUs to the architectural event (raise
-	 * sample_period: it is much higher rate, and the BPF side scales
-	 * by the period so counts stay correct). */
-	{
-		int probe = (int)sys_perf_event_open(&attr, pid_arg, cpus[0],
-						     -1, flags);
-		if (probe < 0) {
-			attr.type = PERF_TYPE_HARDWARE;
-			attr.config = (cache_result ==
-				       PERF_COUNT_HW_CACHE_RESULT_MISS)
-					      ? PERF_COUNT_HW_CACHE_MISSES
-					      : PERF_COUNT_HW_CACHE_REFERENCES;
-			attr.sample_period = 100000;
-			out->arch = 1;
-			if (verbose)
-				fprintf(stderr,
-					"warn: HW_CACHE LL perf unsupported "
-					"(vPMU?); "
-					"using architectural cache %s\n",
-					cache_result == PERF_COUNT_HW_CACHE_RESULT_MISS
-						? "misses"
-						: "references");
-		} else {
-			close(probe);
-		}
-	}
-
-	int rc = 0;
-
-	for (int i = 0; i < n_cpus; i++) {
-		int cpu = cpus[i];
-		int fd = (int)sys_perf_event_open(&attr, pid_arg, cpu, -1,
-						  flags);
-		if (fd < 0) {
-			if (errno == ENODEV)
-				continue; /* offline since the list was read */
-			if (verbose)
-				fprintf(stderr,
-					"warn: perf_event_open on cpu %d "
-					"failed: %s\n",
-					cpu, strerror(errno));
-			rc = -1;
-			break;
-		}
-
-		struct bpf_link *link =
-			bpf_program__attach_perf_event(prog, fd);
-
-		if (!link) {
-			if (verbose)
-				fprintf(stderr,
-					"warn: attach perf_event on cpu %d "
-					"failed: %s\n",
-					cpu, strerror(errno));
-			close(fd);
-			rc = -1;
-			break;
-		}
-		out->links[out->n++] = link;
-	}
-	free(cpus);
-	return rc == 0 && out->n > 0 ? 0 : -1;
-}
-
-static void close_cache_counters(perf_attach_t *p)
-{
-	/* Destroying a link closes its perf event. v3.3 closed the number once
-	 * more, which in a program with threads may already be another file. */
-	for (int i = 0; i < p->n; i++)
-		bpf_link__destroy(p->links[i]);
-	free(p->links);
-	p->links = NULL;
-	p->n = 0;
-}
-
 /* ---- aggregate snapshot (ported verbatim from v3.3 intp_agg.c) ---------- */
 
 /* Sum a per-cgroup HASH value (one struct per CPU) into out. */
@@ -292,18 +68,17 @@ static void accumulate_percpu(struct intp_counters *out,
 		out->netp_dev_tx_bytes += per_cpu[i].netp_dev_tx_bytes;
 		out->netp_dev_rx_bytes += per_cpu[i].netp_dev_rx_bytes;
 		out->nets_tx_lat_ns_sum += per_cpu[i].nets_tx_lat_ns_sum;
-		out->nets_tx_lat_n += per_cpu[i].nets_tx_lat_n;
+		out->netp_cg_lo_bytes += per_cpu[i].netp_cg_lo_bytes;
 		out->nets_rx_lat_ns_sum += per_cpu[i].nets_rx_lat_ns_sum;
-		out->nets_rx_lat_n += per_cpu[i].nets_rx_lat_n;
+		out->netp_lo_bytes += per_cpu[i].netp_lo_bytes;
 		out->blk_svctm_ns_sum += per_cpu[i].blk_svctm_ns_sum;
 		out->blk_ops += per_cpu[i].blk_ops;
 		out->blk_bytes += per_cpu[i].blk_bytes;
 		out->cpu_on_ns_sum += per_cpu[i].cpu_on_ns_sum;
-		out->llc_refs += per_cpu[i].llc_refs;
-		out->llc_misses += per_cpu[i].llc_misses;
 		out->schedlat_wait_ns_sum += per_cpu[i].schedlat_wait_ns_sum;
 		out->psp_count += per_cpu[i].psp_count;
 		out->idle_preempt_count += per_cpu[i].idle_preempt_count;
+		out->blk_above_ns_sum += per_cpu[i].blk_above_ns_sum;
 	}
 }
 
@@ -322,49 +97,43 @@ static void counters_diff(const struct intp_counters *cur,
 	SUB(netp_dev_tx_bytes);
 	SUB(netp_dev_rx_bytes);
 	SUB(nets_tx_lat_ns_sum);
-	SUB(nets_tx_lat_n);
+	SUB(netp_cg_lo_bytes);
 	SUB(nets_rx_lat_ns_sum);
-	SUB(nets_rx_lat_n);
+	SUB(netp_lo_bytes);
 	SUB(blk_svctm_ns_sum);
 	SUB(blk_ops);
 	SUB(blk_bytes);
 	SUB(cpu_on_ns_sum);
-	SUB(llc_refs);
-	SUB(llc_misses);
 	SUB(schedlat_wait_ns_sum);
 	SUB(psp_count);
 	SUB(idle_preempt_count);
+	SUB(blk_above_ns_sum);
 #undef SUB
 }
 
 /* ---- singleton state ----------------------------------------------------- */
 
-#define INTP_EBPF_MAX_LINKS 16
-
 static struct {
 	int refcnt;
-	int failed; /* first acquire failed; fail fast afterwards */
+	int failed; /* errno of the last acquire, if it failed ... */
+	unsigned int failed_at; /* ... at this tick: fail fast until the next */
 
 	struct intp_agg_bpf *skel;
 	struct intp_config cfg;
 	int have_cgroup;
 	int vm_mode;
-	unsigned int attached; /* INTP_EBPF_* bitmask */
-	int llc_tried;	       /* intp_ebpf_open_llc() ran */
+	unsigned int attached;	  /* INTP_EBPF_* bitmask */
+	int why[8];		  /* errno of each group that is not attached */
+	unsigned int attached_at; /* the tick when they were last tried */
+	bool again;		  /* libbpf has told what fails */
 
-	int cgroup_fd;
-	struct bpf_link *links[INTP_EBPF_MAX_LINKS];
-	int n_links;
-	struct bpf_link *skb_egress_link;
-	struct bpf_link *skb_ingress_link;
-	perf_attach_t perf_refs;
-	perf_attach_t perf_miss;
-
-	/* once-per-tick snapshot (consumer mask) */
-	unsigned int consumed_mask;
+	/* the last snapshot, and its difference to the one before */
+	unsigned int tick; /* the sample that it was taken for */
+	double at;	   /* intp_core_now() */
 	struct intp_counters prev_g, prev_c;
+	double d_sec;
 	struct intp_counters d_g, d_c;
-} st = {.cgroup_fd = -1};
+} st;
 
 /* Read agg_global (PERCPU_ARRAY[key=0]) across all CPUs and sum into
  * out (ported verbatim, skel taken from the singleton). */
@@ -396,18 +165,16 @@ static int read_global_aggregate(struct intp_counters *out)
 }
 
 /* Read agg_per_cgroup[cgid] (a plain HASH, single struct per key) into
- * out. Returns 0 on success, -1 if the slot does not yet exist (no
- * events charged to the target cgroup this run -> caller treats as
- * all-zero). */
+ * out: all zero while the slot does not exist (no events charged to the
+ * target cgroup this run). Returns -1 when it cannot be read. */
 static int read_per_cgroup_aggregate(__u64 cgid, struct intp_counters *out)
 {
 	memset(out, 0, sizeof(*out));
 
 	int fd = bpf_map__fd(st.skel->maps.agg_per_cgroup);
 
-	if (bpf_map_lookup_elem(fd, &cgid, out) != 0)
-		return -1; /* not created yet; out already zeroed */
-	return 0;
+	return bpf_map_lookup_elem(fd, &cgid, out) == 0 || errno == ENOENT ? 0
+									   : -1;
 }
 
 /* libbpf log filter: warnings always reach stderr; INFO/DEBUG are gated
@@ -418,55 +185,42 @@ static int libbpf_print_cb(enum libbpf_print_level lvl, const char *fmt,
 {
 	int ll = intp_core_log_level();
 
-	if (lvl == LIBBPF_WARN || (lvl == LIBBPF_INFO && ll >= 2) ||
-	    (lvl == LIBBPF_DEBUG && ll >= 3))
+	/* What failed is tried again at every tick: say so once. */
+	if ((lvl == LIBBPF_WARN && (!st.again || ll >= 2)) ||
+	    (lvl == LIBBPF_INFO && ll >= 2) || (lvl == LIBBPF_DEBUG && ll >= 3))
 		return vfprintf(stderr, fmt, ap);
 	return 0;
 }
 
 /* ---- attach helpers ------------------------------------------------------ */
 
-/* Attach one program, remembering the link for release. Returns 0 on
- * success. v3.3 used the all-or-nothing skeleton attach; attaching
- * individually lets a failing program disable only its shim
+/* Attach a program, unless it is. v3.3 used the all-or-nothing skeleton
+ * attach; attaching individually lets a failing program disable only its shim
  * (ADR-0003) while a load/verifier failure still fails everything. */
-static int attach_prog(struct bpf_program *prog)
+#define ATTACH_BY(prog, how) \
+	(st.skel->links.prog || (st.skel->links.prog = (how)) != NULL)
+#define ATTACH(prog) ATTACH_BY(prog, bpf_program__attach(st.skel->progs.prog))
+#define ATTACH_TO(fd, prog) \
+	ATTACH_BY(prog, bpf_program__attach_cgroup(st.skel->progs.prog, fd))
+
+/* Note that the programs of a group are attached, or that one of them just
+ * failed. */
+static void set_group(int bit, int ok)
 {
-	if (st.n_links >= INTP_EBPF_MAX_LINKS)
-		return -1;
-
-	struct bpf_link *link = bpf_program__attach(prog);
-
-	if (!link)
-		return -1;
-	st.links[st.n_links++] = link;
-	return 0;
+	if (ok)
+		st.attached |= (unsigned int)bit;
+	else
+		st.why[ffs(bit) - 1] = errno;
 }
 
 static void teardown(void)
 {
-	close_cache_counters(&st.perf_refs);
-	close_cache_counters(&st.perf_miss);
-	if (st.skb_egress_link)
-		bpf_link__destroy(st.skb_egress_link);
-	if (st.skb_ingress_link)
-		bpf_link__destroy(st.skb_ingress_link);
-	st.skb_egress_link = NULL;
-	st.skb_ingress_link = NULL;
-	for (int i = 0; i < st.n_links; i++)
-		bpf_link__destroy(st.links[i]);
-	st.n_links = 0;
-	if (st.cgroup_fd >= 0)
-		close(st.cgroup_fd);
-	st.cgroup_fd = -1;
 	if (st.skel)
-		intp_agg_bpf__destroy(st.skel);
+		intp_agg_bpf__destroy(st.skel); /* and the links */
 	st.skel = NULL;
 	st.attached = 0;
-	st.llc_tried = 0;
 	st.have_cgroup = 0;
 	st.vm_mode = 0;
-	st.consumed_mask = 0;
 	memset(&st.cfg, 0, sizeof(st.cfg));
 	memset(&st.prev_g, 0, sizeof(st.prev_g));
 	memset(&st.prev_c, 0, sizeof(st.prev_c));
@@ -477,207 +231,192 @@ static void teardown(void)
 /* Prime the snapshot baseline (v3.3 pre-loop reads). */
 static int prime_baseline(void)
 {
+	st.tick = intp_core_tick();
+	st.at = intp_core_now();
+	st.d_sec = 0;
 	if (read_global_aggregate(&st.prev_g) != 0)
 		return -1;
-	memset(&st.prev_c, 0, sizeof(st.prev_c));
 	if (st.have_cgroup)
-		read_per_cgroup_aggregate(st.cfg.target_cgid, &st.prev_c);
+		return read_per_cgroup_aggregate(st.cfg.target_cgid,
+						 &st.prev_c);
+	memset(&st.prev_c, 0, sizeof(st.prev_c));
 	return 0;
 }
 
-/* ---- public API ----------------------------------------------------------- */
-
-int intp_ebpf_acquire(void)
+/* Tell the programs that the target is now the cgroup with this id, or the
+ * whole system, and detach those of the cgroup before. */
+static int set_target(const struct intp_core_target *t, __u64 cgid)
 {
-	if (st.refcnt > 0) {
-		st.refcnt++;
-		return 0;
+	struct intp_config cfg = {.target_cgid = cgid, .system_wide = !cgid};
+	const __u32 key = 0;
+	const __u64 before = st.cfg.target_cgid;
+
+	st.vm_mode = t && t->tap_iface && t->tap_iface[0];
+	st.have_cgroup = cgid != 0;
+
+	if (st.have_cgroup) {
+		/* --exact selects leaf-only matching; default is the
+		 * ancestor gate (v3.3 default). */
+		cfg.exact_flag = t->exact ? 1 : 0;
+		/* Per-cgroup blk trusts the request owner (bio->bi_blkg)
+		 * only when the target has its own io css; otherwise the
+		 * blkcg is an ancestor and the submitter decides (ADR-0015;
+		 * v3.3 since across-intp v0.2.3). Read once;
+		 * --print-schema reports it as blk "attribution". */
+		cfg.target_has_io =
+			procutil_cgroup_has_controller(t->cgroup_path, "io") ==
+					1
+				? 1
+				: 0;
 	}
-	if (st.failed)
-		return -1; /* cached first failure: fail fast */
+	if (bpf_map__update_elem(st.skel->maps.intp_cfg_map, &key, sizeof(key),
+				 &cfg, sizeof(cfg), BPF_ANY) != 0)
+		return -1;
+	st.cfg = cfg;
+	if (before) /* or the map fills up with cgroups that are gone */
+		(void)bpf_map_delete_elem(bpf_map__fd(
+						  st.skel->maps.agg_per_cgroup),
+					  &before);
 
-	libbpf_set_print(libbpf_print_cb);
+	bpf_link__destroy(st.skel->links.cg_skb_egress);
+	bpf_link__destroy(st.skel->links.cg_skb_ingress);
+	st.skel->links.cg_skb_egress = NULL;
+	st.skel->links.cg_skb_ingress = NULL;
+	st.attached &= ~(unsigned int)INTP_EBPF_NETP_CG;
+	return 0;
+}
 
-	const struct intp_core_target *t = intp_core_target_get();
+/* Attach what is not attached yet, per program group. The
+ * schedlat/psp/idle_preempt programs (tp_sched_wakeup{,_new}, tp_schedlat)
+ * feed the system.portable.* eBPF backends (ADR-0013) and get their own bits.
+ * blk needs insert, requeue and merge besides issue/complete: they carry the
+ * submitter stamp and keep rq_start from leaking (ADR-0015). */
+static void attach_groups(const struct intp_core_target *t, bool same)
+{
+	st.attached_at = intp_core_tick();
+	set_group(INTP_EBPF_NETP_DEV,
+		  ATTACH(tp_net_dev_xmit) && ATTACH(tp_netif_receive_skb));
+	set_group(INTP_EBPF_NETS,
+		  ATTACH(tp_softirq_entry) && ATTACH(tp_softirq_exit));
+	set_group(INTP_EBPF_BLK, ATTACH(tp_block_rq_issue) &&
+					 ATTACH(tp_block_rq_complete) &&
+					 ATTACH(tp_block_rq_insert) &&
+					 ATTACH(tp_block_rq_requeue) &&
+					 ATTACH(tp_block_rq_merge));
+	set_group(INTP_EBPF_CPU, ATTACH(tp_cpu_runtime));
 
-	st.vm_mode = (t && t->tap_iface && t->tap_iface[0]) ? 1 : 0;
+	/* tp_schedlat counts psp and idle_preempt on its own; schedlat also
+	 * needs the wakeup stamps. */
+	int regime = ATTACH(tp_schedlat);
 
-	/* ------- resolve cgroup identity (v3.3 DESIGN §3) ------- */
-	memset(&st.cfg, 0, sizeof(st.cfg));
-	st.have_cgroup = 0;
-	if (t && t->cgroup_path) {
-		if (resolve_cgroup_identity(t->cgroup_path, &st.cfg.target_cgid,
-					    &st.cfg.target_level) != 0) {
-			fprintf(stderr,
-				"warning: cannot stat cgroup '%s' (%s) -- "
-				"falling back to "
-				"system-wide\n",
-				t->cgroup_path, strerror(errno));
-		} else {
-			st.have_cgroup = 1;
-			/* --exact selects leaf-only matching; default
-			 * is the ancestor gate (v3.3 default). */
-			st.cfg.exact_flag = t->exact ? 1 : 0;
-			/* Per-cgroup blk trusts the request owner
-			 * (bio->bi_blkg) only when the target has its
-			 * own io css; otherwise the blkcg is an
-			 * ancestor and the submitter decides
-			 * (ADR-0015; v3.3 since across-intp v0.2.3).
-			 * Read once, like the cpu-norm basis;
-			 * --print-schema reports it as blk
-			 * "attribution". */
-			st.cfg.target_has_io =
-				procutil_cgroup_has_controller(t->cgroup_path,
-							       "io") == 1
-					? 1
-					: 0;
-		}
-	}
-	st.cfg.system_wide = st.have_cgroup ? 0 : 1;
-
-	/* ------- open + load BPF skeleton ------- */
-	st.skel = intp_agg_bpf__open();
-	if (!st.skel)
-		goto fail;
-
-	if (intp_agg_bpf__load(st.skel))
-		goto fail; /* verifier rejection lands here: all bits off */
-
-	/* ------- push cgroup-identity config into intp_cfg_map ------- */
-	unsigned int cfg_key = 0;
-
-	if (bpf_map__update_elem(st.skel->maps.intp_cfg_map, &cfg_key,
-				 sizeof(cfg_key), &st.cfg, sizeof(st.cfg),
-				 BPF_ANY) != 0)
-		goto fail;
-
-	/* ------- attach tracepoints, per program group -------
-	 * cgroup_skb ingress/egress (attached manually to the cgroup fd
-	 * below) and the perf_event LLC programs (attached manually
-	 * per-CPU by intp_ebpf_open_llc()) are never auto-attached.
-	 * The schedlat/psp/idle_preempt programs (tp_sched_wakeup{,_new},
-	 * tp_schedlat) feed the system.portable.* eBPF backends
-	 * (ADR-0013) and get their own bits. blk needs insert, requeue
-	 * and merge besides issue/complete: they carry the submitter
-	 * stamp and keep rq_start from leaking (ADR-0015). */
-	if (attach_prog(st.skel->progs.tp_net_dev_xmit) == 0 &&
-	    attach_prog(st.skel->progs.tp_netif_receive_skb) == 0)
-		st.attached |= INTP_EBPF_NETP_DEV;
-	if (attach_prog(st.skel->progs.tp_softirq_entry) == 0 &&
-	    attach_prog(st.skel->progs.tp_softirq_exit) == 0)
-		st.attached |= INTP_EBPF_NETS;
-	if (attach_prog(st.skel->progs.tp_block_rq_issue) == 0 &&
-	    attach_prog(st.skel->progs.tp_block_rq_complete) == 0 &&
-	    attach_prog(st.skel->progs.tp_block_rq_insert) == 0 &&
-	    attach_prog(st.skel->progs.tp_block_rq_requeue) == 0 &&
-	    attach_prog(st.skel->progs.tp_block_rq_merge) == 0)
-		st.attached |= INTP_EBPF_BLK;
-	if (attach_prog(st.skel->progs.tp_cpu_runtime) == 0)
-		st.attached |= INTP_EBPF_CPU;
-	{
-		/* tp_schedlat counts psp and idle_preempt on its own;
-		 * schedlat also needs the wakeup stamps. */
-		int wk = attach_prog(st.skel->progs.tp_sched_wakeup) == 0;
-		int wkn = attach_prog(st.skel->progs.tp_sched_wakeup_new) == 0;
-		int sl = attach_prog(st.skel->progs.tp_schedlat) == 0;
-
-		if (sl)
-			st.attached |= INTP_EBPF_REGIME;
-		if (sl && wk && wkn)
-			st.attached |= INTP_EBPF_SCHEDLAT;
-	}
+	set_group(INTP_EBPF_REGIME, regime);
+	set_group(INTP_EBPF_SCHEDLAT, regime && ATTACH(tp_sched_wakeup) &&
+					      ATTACH(tp_sched_wakeup_new));
 
 	/* ------- cgroup_skb ingress+egress on the target cgroup fd -------
 	 * Canonical per-cgroup netp (v3.3 C1). Only in container mode
 	 * (cgroup target, not VM mode): cgroup_skb cannot see guest
 	 * traffic, so VM mode sources netp from the tap iface instead.
 	 * System-wide: skipped — unattached, not fatal. */
-	if (st.have_cgroup) {
-		st.cgroup_fd = open(t->cgroup_path, O_RDONLY | O_DIRECTORY);
-		if (st.cgroup_fd >= 0 && !st.vm_mode) {
-			st.skb_egress_link = bpf_program__attach_cgroup(
-				st.skel->progs.cg_skb_egress, st.cgroup_fd);
-			st.skb_ingress_link = bpf_program__attach_cgroup(
-				st.skel->progs.cg_skb_ingress, st.cgroup_fd);
-			if (st.skb_egress_link && st.skb_ingress_link)
-				st.attached |= INTP_EBPF_NETP_CG;
+	if (!st.have_cgroup)
+		return;
+
+	int fd = open(t->cgroup_path, O_RDONLY | O_DIRECTORY);
+
+	/* Another cgroup can refuse them although the one before did not. */
+	st.again = st.again && same;
+	if (st.vm_mode)
+		errno = EOPNOTSUPP;
+	set_group(INTP_EBPF_NETP_CG, fd >= 0 && !st.vm_mode &&
+					     ATTACH_TO(fd, cg_skb_egress) &&
+					     ATTACH_TO(fd, cg_skb_ingress));
+	if (fd >= 0)
+		close(fd);
+}
+
+/* ---- public API ----------------------------------------------------------- */
+
+int intp_ebpf_acquire(void)
+{
+	const struct intp_core_target *t = intp_core_target_get();
+	struct stat sb = {0};
+
+	/* The inode number of a cgroup v2 directory is the id that
+	 * bpf_get_current_cgroup_id() returns (v3.3 DESIGN §3). Without one,
+	 * v3.3 counted for the whole system. No task has the number of a
+	 * cgroup v1 directory, so the programs would count nothing. */
+	if (t && t->cgroup_path) {
+		struct statfs fs;
+
+		if (stat(t->cgroup_path, &sb) != 0 ||
+		    statfs(t->cgroup_path, &fs) != 0)
+			return -1;
+		if (fs.f_type != CGROUP2_SUPER_MAGIC) {
+			errno = EOPNOTSUPP;
+			return -1;
 		}
 	}
+	/* If not, the cgroup of the target is another one with the same path. */
+	bool same = st.skel && st.cfg.target_cgid == sb.st_ino;
 
-	if (prime_baseline() != 0)
+	if (same && st.attached_at == intp_core_tick()) {
+		st.refcnt++;
+		return 0;
+	}
+	if (st.failed && st.failed_at == intp_core_tick()) {
+		errno = st.failed;
+		return -1;
+	}
+
+	/* The programs stay loaded for the next cgroup: no metric is read while
+	 * they are unloaded, which takes a third of a second or more. */
+	st.again = st.skel || st.failed;
+	if (!st.skel) {
+		libbpf_set_print(libbpf_print_cb);
+		st.skel = intp_agg_bpf__open();
+		if (!st.skel || intp_agg_bpf__load(st.skel))
+			goto fail; /* the verifier refused: all bits off */
+	}
+	if (!same && set_target(t, sb.st_ino) != 0)
+		goto fail;
+	attach_groups(t, same);
+	if (!same && prime_baseline() != 0)
 		goto fail;
 
-	st.consumed_mask = 0;
-	st.refcnt = 1;
+	st.failed = 0;
+	st.refcnt++;
 	return 0;
 
 fail:
+	st.failed = errno ? errno : EIO;
 	teardown();
-	st.failed = 1;
+	st.failed_at = intp_core_tick();
+	errno = st.failed;
 	return -1;
 }
 
-/* The perf_event programs of llcmr and membw_est (cgroup mode when
- * targeted). Failure leaves only the LLC bit off. */
-int intp_ebpf_open_llc(void)
+void intp_ebpf_release(bool held)
 {
-	if (st.refcnt <= 0)
-		return 0;
-	if (st.llc_tried)
-		return intp_ebpf_program_ok(INTP_EBPF_LLC);
-	st.llc_tried = 1;
-
-	int perf_cgroup_fd =
-		(st.have_cgroup && st.cgroup_fd >= 0) ? st.cgroup_fd : -1;
-	int verbose = intp_core_log_level() > 0;
-	int refs_ok = open_cache_counters(st.skel->progs.perf_llc_refs,
-					  PERF_COUNT_HW_CACHE_RESULT_ACCESS,
-					  &st.perf_refs, perf_cgroup_fd,
-					  verbose) == 0;
-	int miss_ok = open_cache_counters(st.skel->progs.perf_llc_misses,
-					  PERF_COUNT_HW_CACHE_RESULT_MISS,
-					  &st.perf_miss, perf_cgroup_fd,
-					  verbose) == 0;
-
-	if (!refs_ok || !miss_ok) {
-		/* miss ratio needs BOTH counters; a half-open pair would
-		 * read a fake 0 or 100. */
-		close_cache_counters(&st.perf_refs);
-		close_cache_counters(&st.perf_miss);
-		return 0;
-	}
-	st.attached |= INTP_EBPF_LLC;
-	/* The references started counting before the misses. Start the
-	 * first interval after both, unless one was already read. */
-	if (st.consumed_mask == 0)
-		prime_baseline();
-	return 1;
-}
-
-void intp_ebpf_release(void)
-{
-	if (st.refcnt <= 0)
-		return;
-	if (--st.refcnt > 0)
-		return;
-	teardown();
+	if (held)
+		st.refcnt--;
+	/* A shim that the core opens again needs the programs at once. */
+	if (st.refcnt == 0 && !intp_core_reopening())
+		teardown();
 }
 
 int intp_ebpf_program_ok(int bit)
 {
-	return st.refcnt > 0 &&
-	       (st.attached & (unsigned int)bit) == (unsigned int)bit;
+	int missing = bit & ~(int)st.attached;
+
+	if (st.refcnt > 0 && !missing)
+		return 1;
+	errno = missing ? st.why[ffs(missing) - 1] : 0;
+	return 0;
 }
 
 int intp_ebpf_have_cgroup(void)
 {
 	return st.refcnt > 0 && st.have_cgroup;
-}
-
-int intp_ebpf_llc_arch(void)
-{
-	return (st.attached & INTP_EBPF_LLC) &&
-	       (st.perf_refs.arch || st.perf_miss.arch);
 }
 
 int intp_ebpf_pid_target(void)
@@ -687,51 +426,42 @@ int intp_ebpf_pid_target(void)
 	return t && !t->cgroup_path && t->n_pids > 0;
 }
 
-/* Snapshot the maps and diff against the previous tick (the per-tick
- * body of v3.3's main loop). */
+/* Snapshot the maps and diff against the previous one (the per-tick body
+ * of v3.3's main loop). */
 static int snapshot(void)
 {
 	struct intp_counters cur_g, cur_c;
+	double now = intp_core_now();
 
 	if (read_global_aggregate(&cur_g) != 0)
 		return -1;
 	memset(&cur_c, 0, sizeof(cur_c));
-	if (st.have_cgroup)
-		read_per_cgroup_aggregate(st.cfg.target_cgid, &cur_c);
+	if (st.have_cgroup &&
+	    read_per_cgroup_aggregate(st.cfg.target_cgid, &cur_c) != 0)
+		return -1;
 
 	counters_diff(&cur_g, &st.prev_g, &st.d_g);
 	counters_diff(&cur_c, &st.prev_c, &st.d_c);
 	st.prev_g = cur_g;
 	st.prev_c = cur_c;
+	st.d_sec = now - st.at;
+	st.at = now;
+	st.tick = intp_core_tick();
 	return 0;
 }
 
-int intp_ebpf_read(int shim_id, double interval_sec, struct intp_counters *d_cg,
+int intp_ebpf_read(double *sec, struct intp_counters *d_cg,
 		   struct intp_counters *d_global)
 {
-	(void)interval_sec; /* shims apply it in their formula slices */
-
 	if (st.refcnt <= 0 || !st.skel)
 		return -1;
-	if (shim_id < 0 || shim_id >= INTP_EBPF_SHIM_COUNT)
+	if (st.tick != intp_core_tick() && snapshot() != 0)
 		return -1;
+	if (st.d_sec <= 0)
+		return -1; /* only the baseline was read */
 
-	/* Consumer mask: the dispatcher calls the shims sequentially
-	 * once per tick, so a repeated shim_id means a new tick has
-	 * started — re-snapshot; every shim within one tick gets the
-	 * SAME diff. */
-	unsigned int bit = 1u << shim_id;
-
-	if (st.consumed_mask == 0 || (st.consumed_mask & bit)) {
-		if (snapshot() != 0)
-			return -1;
-		st.consumed_mask = 0;
-	}
-	st.consumed_mask |= bit;
-
-	if (d_cg)
-		*d_cg = st.d_c;
-	if (d_global)
-		*d_global = st.d_g;
+	*sec = st.d_sec;
+	*d_cg = st.d_c;
+	*d_global = st.d_g;
 	return 0;
 }

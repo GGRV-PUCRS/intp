@@ -4,6 +4,7 @@
  * default --format). Pins: the "target" object, host escaping, NONE
  * omission, NaN→null, and INT64/UINT64 rendering. The timestamp is
  * non-deterministic, so we assert on substrings rather than byte-equal.
+ * Also which bytes are UTF-8, for every output that is JSON or Prometheus.
  */
 
 #include <intp/metrics.h>
@@ -50,9 +51,49 @@ static int emit_to_string(const char *fmt, const struct intp_sample *s,
 	return 0;
 }
 
+static void test_utf8(void)
+{
+	/* A text, and how many bytes its first character has: 0 for a byte
+	 * that is none (the examples of the Unicode standard, table 3-7). */
+	static const struct {
+		const char *text;
+		int len;
+	} chars[] = {
+		{"a", 1},
+		{"\x01", 1},
+		{"\x7f", 1},
+		{"\x80", 0},
+		{"\xbf\xbf", 0},
+		{"\xc1\xbf", 0},
+		{"\xc2\x80", 2},
+		{"\xc3\xa9", 2},
+		{"\xc3", 0},
+		{"\xc3z", 0},
+		{"\xdf\xbf", 2},
+		{"\xe0\x9f\xbf", 0},
+		{"\xe0\xa0\x80", 3},
+		{"\xe2\x82", 0},
+		{"\xe2\x82\xac", 3},
+		{"\xed\x9f\xbf", 3},
+		{"\xed\xa0\x80", 0},
+		{"\xef\xbf\xbd", 3},
+		{"\xf0\x8f\xbf\xbf", 0},
+		{"\xf0\x9f\x98\x80", 4},
+		{"\xf0\x9f\x98", 0},
+		{"\xf4\x8f\xbf\xbf", 4},
+		{"\xf4\x90\x80\x80", 0},
+		{"\xf5\x80\x80\x80", 0},
+		{"\xff", 0},
+	};
+
+	for (size_t i = 0; i < sizeof(chars) / sizeof(chars[0]); i++)
+		INTP_EXPECT_EQ(intp_utf8_len(chars[i].text), chars[i].len);
+}
+
 int main(void)
 {
 	INTP_TEST_BEGIN("output/jsonl-golden");
+	test_utf8();
 
 	struct intp_metric_value vals[5] = {0};
 
@@ -97,6 +138,15 @@ int main(void)
 	HAS(out, "\"system.portable.steal\":-7");
 	HAS(out, "\"system.interference.mbw\":null"); /* NaN -> null */
 	HASNT(out, "system.interference.blk");	      /* NONE omitted */
+
+	/* What a path can have in it: a control character, a byte that is not
+	 * UTF-8, and characters that are. */
+	s.host = "\x01\t\n\\ \xe9t\xe9 \xc3\xa9t\xc3\xa9 \xf0\x9f\x98";
+	vals[3].d = INFINITY;
+	INTP_EXPECT_EQ(emit_to_string("jsonl", &s, out, sizeof(out)), 0);
+	HAS(out, "\"system.interference.mbw\":null");
+	HAS(out, "\"host\":\"\\u0001\\u0009\\u000a\\\\ \\ufffdt\\ufffd "
+		 "\xc3\xa9t\xc3\xa9 \\ufffd\\ufffd\\ufffd\"");
 
 	return INTP_TEST_END();
 }

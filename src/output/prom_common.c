@@ -5,14 +5,22 @@
 
 #include "prom_common.h"
 
+#include <ctype.h>
+#include <stdbool.h>
 #include <stdio.h>
 #include <string.h>
 
-const char *intp_prom_short_name(const char *full)
+#include "output.h"
+
+char *intp_prom_short_name(char *dst, size_t cap, const char *full)
 {
 	const char *dot = strrchr(full, '.');
 
-	return dot ? dot + 1 : full;
+	snprintf(dst, cap, "%s", dot ? dot + 1 : full);
+	for (char *c = dst; *c; c++)
+		if (!isascii((unsigned char)*c) || !isalnum((unsigned char)*c))
+			*c = '_';
+	return dst;
 }
 
 const char *intp_prom_unit_suffix(enum intp_unit u)
@@ -52,41 +60,42 @@ const char *intp_prom_type_for(enum intp_unit u, enum intp_value_kind k)
 	return u == INTP_UNIT_COUNT ? "counter" : "gauge";
 }
 
-char *intp_prom_escape_label(char *dst, size_t cap, const char *src)
+static char *escape(char *dst, size_t cap, const char *src, bool quote)
 {
 	size_t o = 0;
 
 	if (cap == 0)
 		return dst;
-	for (; src && *src; src++) {
-		const char *rep = NULL;
+	while (src && *src) {
+		/* U+FFFD in the place of a byte that is not UTF-8. */
+		int n = intp_utf8_len(src);
+		const char *c = n ? src : "\xef\xbf\xbd";
+		size_t len = n ? (size_t)n : 3;
 
-		switch (*src) {
-		case '\\':
-			rep = "\\\\";
-			break;
-		case '"':
-			rep = "\\\"";
-			break;
-		case '\n':
-			rep = "\\n";
-			break;
-		default:
-			break;
+		if (*src == '\\' || *src == '\n' || (quote && *src == '"')) {
+			c = *src == '\\'  ? "\\\\"
+			    : *src == '"' ? "\\\""
+					  : "\\n";
+			len = 2;
 		}
-		if (rep) {
-			if (o + 2 >= cap)
-				break;
-			dst[o++] = rep[0];
-			dst[o++] = rep[1];
-		} else {
-			if (o + 1 >= cap)
-				break;
-			dst[o++] = *src;
-		}
+		if (o + len >= cap)
+			break;
+		memcpy(dst + o, c, len);
+		o += len;
+		src += n ? n : 1;
 	}
 	dst[o] = '\0';
 	return dst;
+}
+
+char *intp_prom_escape_label(char *dst, size_t cap, const char *src)
+{
+	return escape(dst, cap, src, true);
+}
+
+char *intp_prom_escape_help(char *dst, size_t cap, const char *src)
+{
+	return escape(dst, cap, src, false);
 }
 
 static size_t append(char *dst, size_t cap, size_t n, const char *fmt,

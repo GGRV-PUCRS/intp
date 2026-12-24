@@ -22,6 +22,9 @@ repository-code: "https://github.com/GGRV-PUCRS/intp"
 doi: "10.5281/zenodo.25218705"
 identifiers:
   - type: doi
+    value: "10.5281/zenodo.25565286"
+    description: "Version DOI of release 0.11.0"
+  - type: doi
     value: "10.5281/zenodo.25247177"
     description: "Version DOI of release 0.10.2"
   - type: doi
@@ -42,8 +45,8 @@ keywords:
   - performance monitoring
   - cloud computing
   - observability
-version: "0.11.0"
-date-released: "2026-12-23"
+version: "0.12.0"
+date-released: "2026-12-24"
 # The MSc dissertation (defense expected March 2027) becomes the
 # preferred citation once published:
 # preferred-citation:

@@ -13,6 +13,8 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "../output/output.h"
+
 /* ---- growable string buffer ---- */
 
 struct buf {
@@ -64,30 +66,11 @@ static void buf_json_str(struct buf *b, const char *s)
 	if (b->err)
 		return;
 	buf_appendf(b, "\"");
-	for (const char *c = s ? s : ""; *c; c++) {
-		switch (*c) {
-		case '"':
-			buf_appendf(b, "\\\"");
-			break;
-		case '\\':
-			buf_appendf(b, "\\\\");
-			break;
-		case '\n':
-			buf_appendf(b, "\\n");
-			break;
-		case '\t':
-			buf_appendf(b, "\\t");
-			break;
-		case '\r':
-			buf_appendf(b, "\\r");
-			break;
-		default:
-			if ((unsigned char)*c < 0x20)
-				buf_appendf(b, "\\u%04x", (unsigned)*c);
-			else
-				buf_appendf(b, "%c", *c);
-			break;
-		}
+	while (s && *s) {
+		char c[INTP_JSON_CHAR_LEN];
+
+		s += intp_json_char(s, c);
+		buf_appendf(b, "%s", c);
 	}
 	buf_appendf(b, "\"");
 }
@@ -181,8 +164,8 @@ char *otlp_json_build(const struct intp_sample *sample,
 
 		if (v->kind == INTP_VALUE_NONE)
 			continue; /* unavailable -> omitted */
-		if (v->kind == INTP_VALUE_DOUBLE && isnan(v->d))
-			continue;
+		if (v->kind == INTP_VALUE_DOUBLE && !isfinite(v->d))
+			continue; /* JSON has no number for it */
 
 		buf_appendf(&b, "%s{\"name\":", first ? "" : ",");
 		buf_json_str(&b, v->name);

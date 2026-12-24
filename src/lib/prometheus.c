@@ -41,21 +41,26 @@
 
 #if INTP_HAVE_PROMETHEUS
 
+#include <sys/socket.h>
+
 #include <arpa/inet.h>
 #include <inttypes.h>
 #include <microhttpd.h>
 #include <netinet/in.h>
 #include <pthread.h>
+#include <semaphore.h>
 #include <stdarg.h>
 #include <stdint.h>
 #include <time.h>
 
-static volatile sig_atomic_t prom_stop;
+/* Posted by the signal that ends the server. pause() would miss one that
+ * comes right before it. */
+static sem_t prom_stop;
 
 static void prom_signal_handler(int sig)
 {
 	(void)sig;
-	prom_stop = 1;
+	sem_post(&prom_stop);
 }
 
 /* ---- latest-sample snapshot, shared sampler thread -> handlers ---- */
@@ -261,14 +266,16 @@ static char *prom_render_metrics(struct prom_serve_state *st, size_t *out_len)
 	}
 
 	for (size_t i = 0; i < st->snap.n && !rc; i++) {
-		const char *sname = intp_prom_short_name(st->snap.v[i].name);
+		char sname[INTP_PROM_NAME_LEN], help[INTP_PROM_HELP_LEN];
 		const char *suffix = intp_prom_unit_suffix(st->snap.v[i].unit);
 		const char *type = intp_prom_type_for(st->snap.v[i].unit,
 						      st->snap.v[i].kind);
-		const char *help = st->snap.v[i].help && st->snap.v[i].help[0]
-					   ? st->snap.v[i].help
-					   : st->snap.v[i].name;
+		const char *text = st->snap.v[i].help;
 
+		intp_prom_short_name(sname, sizeof(sname), st->snap.v[i].name);
+		intp_prom_escape_help(help, sizeof(help),
+				      text && text[0] ? text
+						      : st->snap.v[i].name);
 		rc = prom_buf_appendf(&b,
 				      "# HELP intp_%s_%s %s\n"
 				      "# TYPE intp_%s_%s %s\n"
@@ -362,6 +369,21 @@ static void prom_build_labels(struct prom_serve_state *st)
 			 ot.cgroup, ot.pid);
 }
 
+/* Why the server could not start. MHD does not say, and its errno is that
+ * of the clean-up; it is nearly always the address, or else it lacked a
+ * thread or a descriptor. */
+static int bind_error(const struct sockaddr_in *sa)
+{
+	int fd = socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0);
+	int err = 0;
+
+	if (fd < 0 || bind(fd, (const struct sockaddr *)sa, sizeof(*sa)) != 0)
+		err = errno;
+	if (fd >= 0)
+		close(fd);
+	return err ? -err : -EAGAIN;
+}
+
 /* Serve an already-opened context (the CLI path: --serve honors the full
  * targeting/backend-control surface parsed before it). Binds
  * opts->bind_host (NULL/"" => loopback 127.0.0.1; "0.0.0.0" = all
@@ -371,6 +393,8 @@ int intp_core_serve_prometheus_ex(struct intp_ctx *ctx,
 {
 	if (!ctx || !opts)
 		return -EINVAL;
+	if (ctx->n_active == 0)
+		return -ENODEV;
 
 	struct prom_serve_state st;
 
@@ -394,7 +418,8 @@ int intp_core_serve_prometheus_ex(struct intp_ctx *ctx,
 			"intp: --serve host '%s' is not an IPv4 literal; "
 			"binding 127.0.0.1 instead.\n",
 			host);
-		inet_pton(AF_INET, "127.0.0.1", &sa.sin_addr);
+		host = "127.0.0.1";
+		inet_pton(AF_INET, host, &sa.sin_addr);
 	}
 
 	/* MHD_USE_AUTO picks epoll or poll. The default, select(), refuses a
@@ -407,7 +432,7 @@ int intp_core_serve_prometheus_ex(struct intp_ctx *ctx,
 
 	if (!d) {
 		pthread_mutex_destroy(&st.snap.lock);
-		return -EADDRINUSE;
+		return bind_error(&sa);
 	}
 
 	if (pthread_create(&st.sampler, NULL, prom_sampler_main, &st) != 0) {
@@ -421,12 +446,15 @@ int intp_core_serve_prometheus_ex(struct intp_ctx *ctx,
 	struct sigaction old_int, old_term;
 	struct sigaction sa_sig = {.sa_handler = prom_signal_handler};
 
+	sem_init(&prom_stop, 0, 0);
 	sigemptyset(&sa_sig.sa_mask);
 	sigaction(SIGINT, &sa_sig, &old_int);
 	sigaction(SIGTERM, &sa_sig, &old_term);
 
-	while (!prom_stop)
-		pause();
+	if (opts->ready)
+		opts->ready(ctx, host, opts->port);
+	while (sem_wait(&prom_stop) != 0)
+		; /* EINTR */
 
 	st.sampler_stop = 1;
 	/* The sampler blocks in clock_nanosleep inside intp_sample; the
@@ -436,6 +464,7 @@ int intp_core_serve_prometheus_ex(struct intp_ctx *ctx,
 
 	sigaction(SIGINT, &old_int, NULL);
 	sigaction(SIGTERM, &old_term, NULL);
+	sem_destroy(&prom_stop);
 	MHD_stop_daemon(d);
 	pthread_mutex_destroy(&st.snap.lock);
 	return 0;

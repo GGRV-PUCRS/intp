@@ -8,7 +8,10 @@
  */
 
 #include <sys/stat.h>
+#include <sys/wait.h>
 
+#include <errno.h>
+#include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -69,8 +72,9 @@ static int near(double a, double b)
 	return d < 1e-9 && d > -1e-9;
 }
 
-/* --cpu-norm=cgroup divisor: cpuset.cpus.effective count, capped by the
- * tightest cpu.max quota on the path or an ancestor. */
+/* --cpu-norm=cgroup divisor: cpuset.cpus.effective count of the cgroup or
+ * the nearest ancestor that has the file, capped by the tightest cpu.max
+ * quota on the path or an ancestor. */
 static void test_cpu_capacity(void)
 {
 	INTP_EXPECT_EQ(procutil_count_cpulist("0-15\n"), 16);
@@ -106,6 +110,18 @@ static void test_cpu_capacity(void)
 
 	write_cg_file(child, "cpu.max", "100000 100000\n"); /* tighter */
 	INTP_EXPECT(near(procutil_cgroup_cpu_capacity(leaf), 1.0));
+
+	/* Without the cpuset controller. */
+	char p[160];
+
+	snprintf(p, sizeof(p), "%s/cpuset.cpus.effective", leaf);
+	unlink(p);
+	write_cg_file(leaf, "cpu.max", "max 100000\n");
+	write_cg_file(child, "cpu.max", "max 100000\n");
+	INTP_EXPECT(near(procutil_cgroup_cpu_capacity(leaf), 7.0));
+	write_cg_file(top, "cpu.max", "50000 100000\n");
+	INTP_EXPECT(near(procutil_cgroup_cpu_capacity(leaf), 0.5));
+	write_cg_file(top, "cpu.max", "max 100000\n");
 
 	INTP_EXPECT(procutil_cgroup_cpu_capacity(NULL) <= 0.0);
 
@@ -250,22 +266,26 @@ static void test_cgroup_procs_recursion(void)
 	INTP_EXPECT_EQ(procutil_read_all_ids(rmpath, &all), -1);
 
 	/* A subtree that cannot be read is not left out without a word: here
-	 * its path is too long. */
-	char deep[700];
-	size_t at[3], len = strlen(top);
+	 * its path gets too long. */
+	char deep[1300];
+	size_t at[6], len = strlen(top);
 
 	memcpy(deep, top, len + 1);
-	for (int i = 0; i < 3; i++) {
+	for (int i = 0; i < 6; i++) {
 		at[i] = len;
 		memset(deep + len, 'd', 201);
 		deep[len] = '/';
 		len += 201;
 		deep[len] = '\0';
 		INTP_EXPECT(mkdir(deep, 0755) == 0);
+		if (i != 3)
+			continue;
+		INTP_EXPECT_EQ(procutil_read_all_cgroup_procs(top, &all), 1002);
+		free(all);
 	}
 	INTP_EXPECT_EQ(procutil_read_all_cgroup_procs(top, &all), -1);
 	INTP_EXPECT_EQ(procutil_read_cgroup_procs_rec(top, pids, 16), 16);
-	for (int i = 2; i >= 0; i--) {
+	for (int i = 5; i >= 0; i--) {
 		rmdir(deep);
 		deep[at[i]] = '\0';
 	}
@@ -282,6 +302,24 @@ static void test_cgroup_procs_recursion(void)
 	rmdir(leaf);
 	rmdir(dotlxc);
 	rmdir(top);
+}
+
+/* The kernel is asked for the ones that if_nametoindex() has no room for: it
+ * says EINVAL when it does not understand the question. */
+static void test_iface_name(void)
+{
+	char name[IF_NAMESIZE], many[200];
+
+	INTP_EXPECT_EQ(procutil_iface_name("lo", name), 0);
+	INTP_EXPECT_STREQ(name, "lo");
+	for (size_t len = 14; len < sizeof(many); len++) {
+		memset(many, 'n', len);
+		many[len] = '\0';
+		errno = 0;
+		INTP_EXPECT_EQ(procutil_iface_name(many, name), -1);
+		INTP_EXPECT_EQ(errno, ENODEV);
+	}
+	INTP_EXPECT_EQ(procutil_iface_name("", name), -1);
 }
 
 /* cgroup.threads walks the same subtree as cgroup.procs (C38): a fake
@@ -316,11 +354,10 @@ static void test_cgroup_threads_recursion(void)
 		}
 	}
 
-	pid_t tids[16];
+	pid_t *tids;
 
-	INTP_EXPECT_EQ(procutil_read_cgroup_threads_rec(top, tids, 16), 4);
-	/* The cap is honoured. */
-	INTP_EXPECT_EQ(procutil_read_cgroup_threads_rec(top, tids, 2), 2);
+	INTP_EXPECT_EQ(procutil_read_all_cgroup_threads(top, &tids), 4);
+	free(tids);
 
 	for (int i = 2; i >= 0; i--) {
 		snprintf(p, sizeof(p), "%s/cgroup.threads", dirs[i]);
@@ -386,6 +423,49 @@ static void test_ids_missing(void)
 	INTP_EXPECT_EQ((int)miss[0], 3002);
 }
 
+static void *wait_for_end(void *fd)
+{
+	char c;
+
+	(void)!read(*(int *)fd, &c, 1);
+	return NULL;
+}
+
+static int within_10_s(int (*has_ended)(pid_t), pid_t pid)
+{
+	for (int i = 0; i < 1000 && !has_ended(pid); i++)
+		usleep(10000);
+	return has_ended(pid);
+}
+
+/* The first thread of a process stays, as a zombie, until the others have ended
+ * too, and the last one until the parent asks for it. */
+static void test_has_ended(void)
+{
+	static int fds[2]; /* not on the stack of a thread that ends */
+	pthread_t thread;
+
+	INTP_EXPECT(pipe(fds) == 0);
+
+	pid_t pid = fork();
+
+	if (pid == 0) {
+		close(fds[1]);
+		if (pthread_create(&thread, NULL, wait_for_end, fds) != 0)
+			_exit(1);
+		pthread_exit(NULL);
+	}
+	INTP_EXPECT(pid > 0);
+	INTP_EXPECT(!procutil_process_has_ended(getpid()));
+	INTP_EXPECT(within_10_s(procutil_has_ended, pid));
+	INTP_EXPECT(!procutil_process_has_ended(pid));
+	close(fds[1]);
+	INTP_EXPECT(within_10_s(procutil_process_has_ended, pid));
+	INTP_EXPECT(waitpid(pid, NULL, 0) == pid);
+	INTP_EXPECT(procutil_process_has_ended(pid));
+	close(fds[0]);
+}
+
 int main(void)
 {
 	INTP_TEST_BEGIN("backends/procutil");
@@ -413,10 +493,10 @@ int main(void)
 
 	INTP_EXPECT_EQ(procutil_read_net_softirqs(&net_tx, &net_rx), 0);
 
-	unsigned long total = 0, idle = 0;
+	unsigned long long idle = 0;
 
-	INTP_EXPECT_EQ(procutil_read_stat_total(&total, &idle), 0);
-	INTP_EXPECT(total > idle);
+	INTP_EXPECT_EQ(procutil_read_stat_idle(&idle), 0);
+	INTP_EXPECT(idle > 0);
 
 	unsigned long ut = 0, st = 0;
 
@@ -425,10 +505,12 @@ int main(void)
 
 	test_cgroup_procs_recursion();
 	test_cgroup_threads_recursion();
+	test_iface_name();
 	test_proc_tasks();
 	test_ids_missing();
 	test_cpu_capacity();
 	test_has_controller();
+	test_has_ended();
 
 	return INTP_TEST_END();
 }
