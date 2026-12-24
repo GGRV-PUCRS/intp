@@ -650,25 +650,40 @@ static void test_netp_tap(void)
 
 /* ---- blk ---------------------------------------------------------------- */
 
-/* Of each disk "<name> <ms busy> [<requests done> [<waiting>]]", as many reads
- * as writes; "" ends the list. */
+/* Of each disk "<name> <ms busy> [<requests done> [<waiting> [<ms of these
+ * requests> [<discards done>]]]]", as many reads as writes; "" ends the list.
+ * Without the time of the requests it is as long as the disk was busy. The sum
+ * of these times that the kernel has as well, after the ms busy, is 0 on Linux
+ * 5.4 when they are short. */
 static void put_disks(const char *const *d)
 {
 	char text[2048];
 	size_t n = 0;
 
 	for (int i = 0; d[i][0]; i++) {
-		char p[96], name[32], stat[96];
-		unsigned int ms = 0, done = 0, waiting = 0;
+		char p[96], name[32], stat[128];
+		unsigned int ms = 0, done = 0, waiting = 0, took;
+		unsigned int discards = 1;
 
-		(void)sscanf(d[i], "%31s %u %u %u", name, &ms, &done, &waiting);
+		if (sscanf(d[i], "%31s %u %u %u %u %u", name, &ms, &done,
+			   &waiting, &took, &discards) < 5)
+			took = ms;
 		snprintf(stat, sizeof(stat),
-			 "%u 0 40 7 %u 0 48 9 %u %u 16 0 0 0 0 0 0\n",
-			 (done + 1) / 2, done / 2, waiting, ms);
+			 "%u 0 40 %u %u 0 48 %u %u %u 0 %u 0 8 %u 1 9\n",
+			 (done + 1) / 2, took - took / 3 * 2, done / 2,
+			 took / 3, waiting, ms, discards, took / 3);
 		n += (size_t)snprintf(text + n, sizeof(text) - n,
 				      "%4d %7d %s %s", 8, i, name, stat);
 		snprintf(p, sizeof(p), "/sys/class/block/%s/stat", name);
 		put(p, "%s", stat);
+		/* A volume has no queue, and a partition that of its disk. */
+		snprintf(p, sizeof(p), "/sys/class/block/%s/partition", name);
+		if (strncmp(name, "dm-", 3) == 0 ||
+		    access(in_root(p), F_OK) == 0)
+			continue;
+		snprintf(p, sizeof(p), "/sys/class/block/%s/mq/0/cpu_list",
+			 name);
+		put(p, "0\n");
 	}
 	put("/proc/diskstats", "%s", text);
 }
@@ -887,6 +902,7 @@ static void test_blk_waiting(const char *id)
 {
 	const struct intp_core_backend *b = backend("blk", id);
 
+	kernel = "5.15.0-1-generic";
 	set_disk("sdc");
 	put_iostats("sdc", 1);
 	DISKS("sdc 100 5 0");
@@ -901,16 +917,19 @@ static void test_blk_waiting(const char *id)
 	DISKS("sdc 101 9 1");
 	EXPECT_SAMPLE(b, 0.1, 1);
 
-	/* Linux 5.15 counts the time of a long one at its end, and the
-	 * samples until then have no value. The flag is not read. */
-	DISKS("sdc 101 9 1");
+	/* Linux 5.15 counts the time of a long one at its end. The flag is not
+	 * read until then: one that takes half a minute is perhaps not one, but
+	 * many that are not counted. */
+	for (int k = 0; k < 30; k++)
+		EXPECT_SAMPLE(b, 1, 99);
 	EXPECT_SAMPLE(b, 1, REBASED);
 	EXPECT_SAMPLE(b, 1, REBASED);
-	EXPECT_SAMPLE(b, 1, REBASED);
-	DISKS("sdc 3401 10 1");
+	DISKS("sdc 32101 10 1");
 	EXPECT_SAMPLE(b, 0.5, 99);
-	DISKS("sdc 3411 11 0");
+	DISKS("sdc 32111 11 0");
 	EXPECT_SAMPLE(b, 0.5, 2);
+	DISKS("sdc 3411 11 0");
+	EXPECT_SAMPLE(b, 0.5, REBASED);
 
 	/* It shows also those that it does not count. The flag is not read
 	 * again before they end, and is then on, for an idle disk too. */
@@ -934,11 +953,32 @@ static void test_blk_waiting(const char *id)
 	DISKS("sdc 3451 2 0");
 	EXPECT_SAMPLE(b, 1, REBASED);
 	b->cleanup();
+
+	/* Later kernels bring the time up to date when it is read: a request
+	 * without any has just come. Not so when nothing was counted before,
+	 * nor when the flag was off. */
+	kernel = "6.1.0-1-amd64";
+	DISKS("sdc 100 5 1");
+	INTP_EXPECT_EQ(b->init(), 0);
+	EXPECT_SAMPLE(b, 1, REBASED);
+	DISKS("sdc 200 6 1");
+	EXPECT_SAMPLE(b, 1, 10);
+	EXPECT_SAMPLE(b, 1, 0);
+	EXPECT_SAMPLE(b, 1, 0);
+	put_iostats("sdc", 0);
+	DISKS("sdc 200 6 0");
+	EXPECT_SAMPLE(b, 1, REBASED);
+	DISKS("sdc 200 6 1");
+	EXPECT_SAMPLE(b, 1, REBASED);
+	put_iostats("sdc", 1);
+	b->cleanup();
+	kernel = "6.12.0";
 	set_disk(NULL);
 	if (strcmp(id, "sysfs") == 0)
 		return;
 
 	/* One disk that takes long is one disk, and does not hide another. */
+	kernel = "5.15.0-1-generic";
 	DISKS("sda 1000 5 0", "sdc 0 5 1");
 	INTP_EXPECT_EQ(b->init(), 0);
 	DISKS("sda 1100 6 0", "sdc 0 5 1");
@@ -946,7 +986,424 @@ static void test_blk_waiting(const char *id)
 	DISKS("sda 1100 6 0", "sdc 9000 6 0");
 	EXPECT_SAMPLE(b, 10, 90);
 	b->cleanup();
+	kernel = "6.12.0";
 	remove_tree(in_root("/sys/class/block/sdc"));
+}
+
+/* Linux 5.15 counts a whole timer tick when a request starts. */
+static void test_blk_short(const char *id)
+{
+	const struct intp_core_backend *b = backend("blk", id);
+
+	kernel = "5.15.0-1-generic";
+	set_disk("sdc");
+	put_iostats("sdc", 1);
+	DISKS("sdc 1000 100 0 4294967290");
+	INTP_EXPECT_EQ(b->init(), 0);
+	DISKS("sdc 1900 350 0 44");
+	EXPECT_SAMPLE(b, 1, 5);
+
+	/* Eight at a time, and a tick of 10 ms at most from before. */
+	DISKS("sdc 2400 450 0 4044");
+	EXPECT_SAMPLE(b, 1, 51);
+	DISKS("sdc 2900 550 0 8044");
+	EXPECT_SAMPLE(b, 1, 50);
+
+	/* The tick of one that has not ended is of the next sample. */
+	DISKS("sdc 3304 650 1 8094");
+	EXPECT_SAMPLE(b, 1, 5);
+	DISKS("sdc 3310 651 0 8110");
+	EXPECT_SAMPLE(b, 1, 1.6);
+	DISKS("sdc 3314 651 1 8110");
+	EXPECT_SAMPLE(b, 1, 0);
+	DISKS("sdc 3714 652 0 8514");
+	EXPECT_SAMPLE(b, 1, 40.4);
+
+	/* So fast that their time is less than a millisecond, and one that is
+	 * left has nothing to do with what comes much later. */
+	DISKS("sdc 3718 653 0 8514");
+	EXPECT_SAMPLE(b, 1, 0);
+	EXPECT_SAMPLE(b, 1, 0);
+	DISKS("sdc 3818 663 0 9514");
+	EXPECT_SAMPLE(b, 1, 10);
+
+	b->cleanup();
+
+	/* A new disk, busier than it can have been. */
+	if (strcmp(id, "diskstats") == 0) {
+		set_disk(NULL);
+		DISKS("sda 0");
+		INTP_EXPECT_EQ(b->init(), 0);
+		DISKS("sda 0", "sdc 1100 7 0 3");
+		EXPECT_SAMPLE(b, 1, REBASED);
+		b->cleanup();
+		set_disk("sdc");
+	}
+
+	/* Later kernels count the ticks in which one waits: right in the
+	 * mean. */
+	kernel = "6.1.0-1-amd64";
+	DISKS("sdc 1000 100 0 0");
+	INTP_EXPECT_EQ(b->init(), 0);
+	DISKS("sdc 1200 200 0 50");
+	EXPECT_SAMPLE(b, 1, 20);
+	DISKS("sdc 2200 200 1 50");
+	EXPECT_SAMPLE(b, 1, 99);
+	b->cleanup();
+
+	/* A tick is longer than these samples, and the disk does not answer.
+	 * What is left of its ticks does not hide that it is not counted any
+	 * more. */
+	DISKS("sdc 1000 100 0");
+	INTP_EXPECT_EQ(b->init(), 0);
+	DISKS("sdc 1004 100 1");
+	for (int k = 0; k < 3; k++)
+		EXPECT_SAMPLE(b, 0.001, 99);
+	DISKS("sdc 1008 100 1");
+	EXPECT_SAMPLE(b, 0.002, 99);
+	EXPECT_SAMPLE(b, 0.002, 99);
+	EXPECT_SAMPLE(b, 0.002, 50);
+	EXPECT_SAMPLE(b, 0.002, 0);
+	DISKS("sdc 1012 101 0");
+	EXPECT_SAMPLE(b, 0.001, 99);
+	put_iostats("sdc", 0);
+	EXPECT_SAMPLE(b, 0.001, REBASED);
+	put_iostats("sdc", 1);
+	b->cleanup();
+
+	/* Before that they go by the time of the requests too. While none of
+	 * them ends the disk is busy, and none is left when all have. */
+	kernel = "5.15.0-1-generic";
+	DISKS("sdc 1000 100 8 0");
+	INTP_EXPECT_EQ(b->init(), 0);
+	DISKS("sdc 1004 110 8 8");
+	EXPECT_SAMPLE(b, 0.001, 99);
+	DISKS("sdc 1004 120 8 16");
+	EXPECT_SAMPLE(b, 0.001, 99);
+	EXPECT_SAMPLE(b, 0.001, 99);
+	DISKS("sdc 1004 128 0 24");
+	EXPECT_SAMPLE(b, 0.001, 99);
+	EXPECT_SAMPLE(b, 0.001, 0);
+	DISKS("sdc 1008 128 1 24");
+	EXPECT_SAMPLE(b, 0.004, 0);
+	DISKS("sdc 1008 129 0 27");
+	EXPECT_SAMPLE(b, 0.004, 75);
+	DISKS("sdc 1012 130 0 28");
+	EXPECT_SAMPLE(b, 0.004, 25);
+	EXPECT_SAMPLE(b, 0.004, 0);
+	DISKS("sdc 1012 131 0 32");
+	EXPECT_SAMPLE(b, 0.004, 0);
+
+	/* It does not answer, and gets more of them. */
+	DISKS("sdc 1016 131 1 32");
+	EXPECT_SAMPLE(b, 1, 0);
+	DISKS("sdc 1020 131 2 32");
+	EXPECT_SAMPLE(b, 1, 99);
+	DISKS("sdc 1024 131 3 32");
+	EXPECT_SAMPLE(b, 1, 99);
+	DISKS("sdc 1070 134 0 92");
+	EXPECT_SAMPLE(b, 1, 4.6);
+
+	/* One of 250 ms, the count of which comes at its end. The time of the
+	 * samples before is not of the next one, with eight at a time. */
+	DISKS("sdc 1074 134 1 92");
+	EXPECT_SAMPLE(b, 0.1, 0);
+	EXPECT_SAMPLE(b, 0.1, 99);
+	DISKS("sdc 1320 135 0 342");
+	EXPECT_SAMPLE(b, 0.1, 99);
+	DISKS("sdc 1336 143 0 422");
+	EXPECT_SAMPLE(b, 0.1, 16);
+
+	/* As many as before wait, but perhaps not one that was there: then the
+	 * count tells. */
+	DISKS("sdc 1340 143 4 422");
+	EXPECT_SAMPLE(b, 0.1, 0);
+	DISKS("sdc 1360 146 4 722");
+	EXPECT_SAMPLE(b, 0.1, 99);
+	DISKS("sdc 1380 150 4 1122");
+	EXPECT_SAMPLE(b, 0.1, 20);
+	DISKS("sdc 1400 152 2 1522");
+	EXPECT_SAMPLE(b, 0.1, 99);
+	DISKS("sdc 1420 152 0 1922");
+	EXPECT_SAMPLE(b, 0.1, 20);
+	b->cleanup();
+	DISKS("sdc 1420 152 4 1922");
+	INTP_EXPECT_EQ(b->init(), 0);
+	DISKS("sdc 1424 156 5 1926");
+	EXPECT_SAMPLE(b, 0.1, 4);
+
+	/* One of two that were there still is, and nothing new has come. The
+	 * other one is not one that the kernel counts. */
+	DISKS("sdc 1428 160 1 1930");
+	EXPECT_SAMPLE(b, 0.1, 99);
+	DISKS("sdc 1432 160 0 1930");
+	EXPECT_SAMPLE(b, 0.1, 0);
+
+	/* No request has ended: the disk was busy in each of these ticks. That
+	 * of a single one tells nothing yet. */
+	DISKS("sdc 1452 160 3 1930");
+	EXPECT_SAMPLE(b, 0.1, 24);
+	DISKS("sdc 1462 163 0 1960");
+	EXPECT_SAMPLE(b, 0.1, 10);
+	DISKS("sdc 1472 163 1 1960");
+	EXPECT_SAMPLE(b, 0.1, 0);
+	DISKS("sdc 1472 164 0 1968");
+	EXPECT_SAMPLE(b, 0.1, 8);
+	b->cleanup();
+
+	/* That it counts one now does not mean that it counts another one that
+	 * comes later. */
+	DISKS("sdc 1420 153 0 1922");
+	INTP_EXPECT_EQ(b->init(), 0);
+	DISKS("sdc 1424 154 0 1923");
+	EXPECT_SAMPLE(b, 0.1, 1);
+	DISKS("sdc 1424 154 1 1923");
+	EXPECT_SAMPLE(b, 0.1, REBASED);
+	DISKS("sdc 1424 155 0 1923");
+	EXPECT_SAMPLE(b, 0.1, 0);
+	b->cleanup();
+	DISKS("sdc 1420 152 0 1922");
+	INTP_EXPECT_EQ(b->init(), 0);
+
+	/* The kernel counts nothing for one that starts in the same tick as
+	 * the last one: only later it means that the flag is off. */
+	DISKS("sdc 1424 153 0 1923");
+	EXPECT_SAMPLE(b, 0.002, 50);
+	DISKS("sdc 1424 153 1 1923");
+	EXPECT_SAMPLE(b, 0.002, 0);
+	EXPECT_SAMPLE(b, 0.002, 99);
+	DISKS("sdc 1424 154 0 1927");
+	EXPECT_SAMPLE(b, 0.002, 50);
+	EXPECT_SAMPLE(b, 0.011, 0);
+	DISKS("sdc 1424 154 1 1927");
+	EXPECT_SAMPLE(b, 0.002, REBASED);
+	EXPECT_SAMPLE(b, 0.002, REBASED);
+	DISKS("sdc 1424 155 0 1927");
+	EXPECT_SAMPLE(b, 0.002, 0);
+	put_iostats("sdc", 0);
+	EXPECT_SAMPLE(b, 0.002, REBASED);
+	DISKS("sdc 1424 155 1 1927");
+	EXPECT_SAMPLE(b, 0.002, REBASED);
+	EXPECT_SAMPLE(b, 0.002, REBASED);
+	EXPECT_SAMPLE(b, 0.002, REBASED);
+	put_iostats("sdc", 1);
+	DISKS("sdc 1424 155 0 1927");
+	EXPECT_SAMPLE(b, 0.002, REBASED);
+
+	/* Discards have a number of their own. */
+	DISKS("sdc 1428 155 0 1927 2");
+	EXPECT_SAMPLE(b, 0.002, 0);
+	DISKS("sdc 1428 155 0 1928 3");
+	EXPECT_SAMPLE(b, 0.002, 50);
+	DISKS("sdc 1428 155 0 1928 4");
+	EXPECT_SAMPLE(b, 0.002, 0);
+	DISKS("sdc 1428 155 1 1929 5");
+	EXPECT_SAMPLE(b, 0.002, 50);
+	DISKS("sdc 1432 155 1 1934 6");
+	EXPECT_SAMPLE(b, 1, 0.5);
+	b->cleanup();
+
+	/* With a tick of 10 ms a sample lasts for a little less than two of
+	 * them, and the next one has none. */
+	DISKS("sdc 1000 100 1 0");
+	INTP_EXPECT_EQ(b->init(), 0);
+	DISKS("sdc 1020 103 1 9");
+	EXPECT_SAMPLE(b, 0.0099, 9 / 0.099);
+	DISKS("sdc 1020 106 1 18");
+	EXPECT_SAMPLE(b, 0.0099, 9 / 0.099);
+
+	/* What one had counted before is not of the next sample. */
+	DISKS("sdc 1042 107 1 118");
+	EXPECT_SAMPLE(b, 0.0099, 99);
+	DISKS("sdc 1042 108 1 127");
+	EXPECT_SAMPLE(b, 0.0099, 0);
+	b->cleanup();
+
+	/* Another disk does nothing. */
+	if (strcmp(id, "diskstats") == 0) {
+		set_disk(NULL);
+		DISKS("sda 0", "sdc 1000 100 0 0");
+		INTP_EXPECT_EQ(b->init(), 0);
+		DISKS("sda 0", "sdc 1004 100 1 0");
+		EXPECT_SAMPLE(b, 1, 0);
+		EXPECT_SAMPLE(b, 1, 99);
+		DISKS("sda 0", "sdc 1008 100 2 0");
+		EXPECT_SAMPLE(b, 1, 99);
+		b->cleanup();
+		set_disk("sdc");
+	}
+
+	/* Some kernels before 5.18 bring the time up to date as well when it is
+	 * read, and one request can be all that there is. */
+	kernel = "4.18.0-477.27.1.el8_8.x86_64";
+	DISKS("sdc 1000 100 0 0");
+	INTP_EXPECT_EQ(b->init(), 0);
+	DISKS("sdc 1600 100 1 0");
+	EXPECT_SAMPLE(b, 1, 60);
+	DISKS("sdc 2600 100 1 0");
+	EXPECT_SAMPLE(b, 1, 99);
+	DISKS("sdc 2900 101 0 1900");
+	EXPECT_SAMPLE(b, 1, 30);
+
+	/* One that is left has no time yet, but only the tick in which each
+	 * started is uncertain. When more are gone than have ended, all is, and
+	 * when none is left, their time is right. */
+	DISKS("sdc 3500 102 1 2100");
+	EXPECT_SAMPLE(b, 1, 58);
+	DISKS("sdc 4500 103 1 2772");
+	EXPECT_SAMPLE(b, 1, 99);
+	DISKS("sdc 4900 104 3 2777");
+	EXPECT_SAMPLE(b, 1, 37);
+	DISKS("sdc 5300 105 1 2782");
+	EXPECT_SAMPLE(b, 1, 0.5);
+	DISKS("sdc 5310 106 0 2783");
+	EXPECT_SAMPLE(b, 1, 0.1);
+	b->cleanup();
+
+	/* Which kernels do not need the time of the requests. */
+	static const struct {
+		const char *kernel;
+		bool late;
+	} v[] = {
+		{"5.18.0-1-amd64", false},
+		{"5.17.15-76051715-generic", true},
+		{"5.14.0-70.13.1.el9_0.x86_64", true},
+		{"5.14.0-427.42.1.el9_4.x86_64", true},
+		{"5.14.0-503.11.1.el9_5.x86_64", false},
+		{"5.14.0-1054-oem", true},
+		{"5.14.21-150500.55.19-default", true},
+		{"5.15.0-605.1.el9uek.x86_64", true},
+		{"5.4.17-2136.330.7.1.el8uek.x86_64", true},
+		{"5.0.0-65-generic", true},
+		{"4.19.0-27-amd64", false},
+		{"4.18.0-372.9.1.el8.x86_64", true},
+		{"4.18.0-553.el8_10.x86_64", true},
+		{"4.18.0-553.16.1.el8_10.x86_64", true},
+		{"4.18.0-553.22.1.el8_10.x86_64", false},
+	};
+
+	for (size_t i = 0; i < sizeof(v) / sizeof(v[0]); i++) {
+		kernel = v[i].kernel;
+		DISKS("sdc 1000 100 0 0");
+		INTP_EXPECT_EQ(b->init(), 0);
+		DISKS("sdc 1600 200 0 50");
+		EXPECT_SAMPLE(b, 1, v[i].late ? 5 : 60);
+		DISKS("sdc 1600 200 1 50");
+		EXPECT_SAMPLE(b, 1, v[i].late ? REBASED : 0);
+		b->cleanup();
+	}
+	kernel = "6.12.0";
+	set_disk(NULL);
+	remove_tree(in_root("/sys/class/block/sdc"));
+}
+
+/* A volume counts a request when it starts. Its disk does not answer, and more
+ * and more of them come. For a disk the same numbers are of requests that have
+ * ended. */
+static void test_blk_volume(const char *id)
+{
+	static const char *const v[] = {
+		"996 100 0 0",	    "1000 100 1 0",	"1400 200 101 0",
+		"1800 300 201 0",   "2200 400 1 9000",	"2204 402 1 9002",
+		"2208 403 2 9002",  "2708 503 2 29002", "2712 504 3 29002",
+		"2716 509 3 29007", "2720 509 0 29013", "2760 512 3 29013",
+	};
+	static const double busy[2][12] = {
+		{0, 0, 99, 40, 0.2, 0, 50.6, 99, 0.4, 0.4, 0, 99},
+		{0, 99, 99, 40, 0.2, 99, 50, 99, 0.4, 0.4, 4, 99},
+	};
+	static const char *const names[] = {"sdc", "sde1", "dm-0", "sdc"};
+	const struct intp_core_backend *b = backend("blk", id);
+
+	kernel = "5.15.0-1-generic";
+	put("/sys/devices/sde/mq/0/cpu_list", "0\n");
+	put("/sys/devices/sde/sde1/partition", "1\n");
+	INTP_EXPECT(symlink("../../devices/sde/sde1",
+			    in_root("/sys/class/block/sde1")) == 0);
+	for (int k = 0; k < 4; k++) {
+		/* The last one is a disk that /sys does not show. */
+		if (k == 3 && strcmp(id, "sysfs") == 0)
+			break;
+		set_disk(names[k]);
+		for (int i = 0; i < 13; i++) {
+			char line[48];
+
+			snprintf(line, sizeof(line), "%s %s", names[k],
+				 v[i < 12 ? i : 11]);
+			DISKS(line);
+			if (k == 3)
+				remove_tree(in_root("/sys/class/block/sdc"));
+			if (i == 0)
+				INTP_EXPECT_EQ(b->init(), 0);
+			else
+				EXPECT_SAMPLE(b, 1, busy[k == 2][i - 1]);
+		}
+		b->cleanup();
+	}
+	kernel = "6.12.0";
+	set_disk(NULL);
+	take("/sys/class/block/sde1");
+	remove_tree(in_root("/sys/class/block/sdc"));
+	remove_tree(in_root("/sys/class/block/dm-0"));
+}
+
+/* Linux 5.4 shows those that wait for a partition only there. */
+static void test_blk_partitions(void)
+{
+	const struct intp_core_backend *b = backend("blk", "diskstats");
+
+	kernel = "5.4.0-200-generic";
+	put("/sys/class/block/sda1/partition", "1\n");
+	put("/sys/class/block/sda12/partition", "12\n");
+	put("/sys/class/block/nvme0n1p1/partition", "1\n");
+	for (int named = 0; named < 2; named++) {
+		set_disk(named ? "sda" : NULL);
+		DISKS("sda 1000 100 0 0", "sda1 900 90 1 0", "sda12 0 0 1 0",
+		      "sdaa 0 0 0 0");
+		INTP_EXPECT_EQ(b->init(), 0);
+		DISKS("sda 1004 101 0 9", "sda1 904 91 0 9", "sda12 0 0 1 0",
+		      "sdaa 0 0 0 0");
+		EXPECT_SAMPLE(b, 1, 99);
+		DISKS("sda 1008 102 0 2009", "sda1 904 91 0 9",
+		      "sda12 4 1 0 2000", "sdaa 0 0 0 0");
+		EXPECT_SAMPLE(b, 1, 0.4);
+		b->cleanup();
+
+		/* What waits for another disk does not count here. */
+		DISKS("sda 1000 100 0 0", "sdaa 0 0 5 0", "sda1 0 0 5 0");
+		INTP_EXPECT_EQ(b->init(), 0);
+		DISKS("sda 1004 100 0 0", "sdaa 0 0 5 0", "sda1 0 0 5 0");
+		EXPECT_SAMPLE(b, 1, 0);
+		DISKS("sda 1008 100 0 0", "dm-0 0 0 5 0", "sdaa 0 0 5 0");
+		EXPECT_SAMPLE(b, 1, 0);
+		DISKS("sda 1012 100 0 0", "dm-0 0 0 5 0", "sdaa 0 0 5 0");
+		EXPECT_SAMPLE(b, 1, 0);
+		b->cleanup();
+	}
+	DISKS("nvme0n1 1000 100 0 0", "nvme0n1p1 0 0 1 0");
+	set_disk("nvme0n1");
+	INTP_EXPECT_EQ(b->init(), 0);
+	DISKS("nvme0n1 1004 100 0 0", "nvme0n1p1 0 0 1 0");
+	EXPECT_SAMPLE(b, 1, 99);
+	DISKS("nvme0n1 1008 101 0 9", "nvme0n12 0 0 1 0");
+	EXPECT_SAMPLE(b, 1, 0.4);
+	DISKS("nvme0n1 1008 101 0 9", "nvme0n12 0 0 1 0");
+	EXPECT_SAMPLE(b, 1, 0);
+	b->cleanup();
+
+	/* Later ones show them at the disk as well. */
+	kernel = "5.15.0-1-generic";
+	set_disk("sda");
+	DISKS("sda 1000 100 1 0", "sda1 0 0 1 0");
+	INTP_EXPECT_EQ(b->init(), 0);
+	DISKS("sda 1004 101 1 4", "sda1 0 0 1 0");
+	EXPECT_SAMPLE(b, 1, 0.4);
+	b->cleanup();
+	kernel = "6.12.0";
+	set_disk(NULL);
+	remove_tree(in_root("/sys/class/block/sda1"));
+	remove_tree(in_root("/sys/class/block/sda12"));
+	remove_tree(in_root("/sys/class/block/nvme0n1p1"));
 }
 
 /* An NVMe disk with two paths has a line for each of the three. */
@@ -989,6 +1446,20 @@ static void test_blk_paths(void)
 		INTP_EXPECT_EQ(b->init(), 0);
 		EXPECT_SAMPLE(b, 1, REBASED);
 		b->cleanup();
+
+		/* What is left of a tick is of those that counted it. */
+		DISKS("nvme0c0n1 100", "nvme0n1 0");
+		INTP_EXPECT_EQ(b->init(), 0);
+		DISKS("nvme0c0n1 104 0 1", "nvme0n1 0");
+		EXPECT_SAMPLE(b, 0.002, 99);
+		EXPECT_SAMPLE(b, 0.004, 50);
+		DISKS("nvme0c0n1 104 0 1", "nvme0n1 104 0 1");
+		EXPECT_SAMPLE(b, 1, 10.4);
+		DISKS("nvme0c0n1 104 0 1", "nvme0n1 108 0 1");
+		EXPECT_SAMPLE(b, 0.002, 99);
+		DISKS("nvme0c0n1 108 0 1", "nvme0n1 108 0 1");
+		EXPECT_SAMPLE(b, 0.004, 50);
+		b->cleanup();
 	}
 
 	/* Each path belongs to one disk. */
@@ -1028,6 +1499,7 @@ static void test_blk_cgroup(void)
 
 	/* The root has no type, and in its io.stat the counters of the disks. */
 	put(io_stat, "%s", "");
+	put("/sys/fs/cgroup/x/cgroup.controllers", "cpu io\n");
 	INTP_EXPECT(b->probe() != 0);
 	put("/sys/fs/cgroup/x/cgroup.type", "domain\n");
 	INTP_EXPECT_EQ(b->probe(), 0);
@@ -2314,6 +2786,11 @@ int main(void)
 	test_blk_messages();
 	test_blk_waiting("diskstats");
 	test_blk_waiting("sysfs");
+	test_blk_short("diskstats");
+	test_blk_short("sysfs");
+	test_blk_volume("diskstats");
+	test_blk_volume("sysfs");
+	test_blk_partitions();
 	test_blk_paths();
 	test_blk_cgroup();
 	test_blk_cgroup_parts();

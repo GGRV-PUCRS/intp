@@ -14,6 +14,7 @@
 #ifndef INTP_DETECT_H
 #define INTP_DETECT_H
 
+#include <stdbool.h>
 #include <stdio.h>
 
 typedef enum {
@@ -53,6 +54,11 @@ int detect_perf_arm_cmn(void);
 
 /* Kernel and environment */
 int detect_kernel_version(int *major, int *minor);
+bool detect_kernel_before(int major, int minor);
+/* Whether blk has to go by the time of the requests: Linux 5.0 to 5.17 counts a
+ * clock tick as busy time of a disk when a request starts, and the rest when it
+ * ends. Linux 5.18 to 6.9 can do so as well, which its version does not tell. */
+bool detect_disk_time_late(void);
 exec_env_t detect_execution_environment(void);
 int detect_pmu_passthrough(void);
 

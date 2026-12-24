@@ -50,7 +50,11 @@ struct dev {
 
 	/* Of the time. */
 	unsigned long long done; /* requests */
-	bool waits;		 /* for a request that has not ended */
+	unsigned int took;	 /* all of these together, in milliseconds */
+	unsigned int waits;	 /* for so many that have not ended */
+	double left;		 /* what did not fit into the sample */
+	double quiet;		 /* ms since the kernel counted something */
+	bool on;		 /* it counts those that the disk waits for */
 	char path_to[32];	 /* the disk that it is a path to, or "" */
 	enum why why;
 	double silent;	   /* seconds that it waits with no count */
@@ -424,10 +428,9 @@ static int blk_cgroup_probe(void)
 
 	char path[PROCUTIL_CGROUP_FILE_LEN];
 
-	/* The root has no type. Its io.stat is made of the counters of the
-	 * disks, for which there is a backend. */
-	snprintf(path, sizeof(path), "%s/cgroup.type", t->cgroup_path);
-	if (procutil_access(path, F_OK) != 0)
+	/* The io.stat of the root is made of the counters of the disks, for
+	 * which there is a backend. */
+	if (procutil_cgroup_is_root(t->cgroup_path))
 		return -1;
 	snprintf(path, sizeof(path), "%s/io.stat", t->cgroup_path);
 	return (procutil_access(path, R_OK) == 0) ? 0 : -1;
@@ -527,7 +530,6 @@ static long disk_number(const char *disk, const char *file)
 static bool iostats_off(const char *disk)
 {
 	static const char *const free_drivers[] = {"zram", "bcache", "drbd"};
-	int major, minor;
 
 	/* These count it whatever the flag says, and so did the device mapper
 	 * before Linux 6.5. */
@@ -535,9 +537,7 @@ static bool iostats_off(const char *disk)
 		if (strncmp(disk, free_drivers[i], strlen(free_drivers[i])) ==
 		    0)
 			return false;
-	if (strncmp(disk, "dm-", 3) == 0 &&
-	    detect_kernel_version(&major, &minor) == 0 &&
-	    (major < 6 || (major == 6 && minor < 5)))
+	if (strncmp(disk, "dm-", 3) == 0 && detect_kernel_before(6, 5))
 		return false;
 
 	long v = disk_number(disk, "queue/iostats");
@@ -632,6 +632,19 @@ static bool is_part_of_paths(const char *name)
 	return any;
 }
 
+/* sda1 is a partition of sda, and nvme0n1p1 one of nvme0n1. */
+static bool is_part_of(const char *name, const char *disk)
+{
+	size_t len = strlen(disk);
+
+	if (len == 0 || strncmp(name, disk, len) != 0)
+		return false;
+	name += len;
+	if (disk[len - 1] >= '0' && disk[len - 1] <= '9' && *name++ != 'p')
+		return false;
+	return *name && name[strspn(name, "0123456789")] == '\0';
+}
+
 /* The disk `only`, or every whole one when it is empty, with its paths. The
  * list is empty when there is none. Returns -1 when the disks cannot be
  * read. */
@@ -656,8 +669,19 @@ static int read_disks(const char *only, struct devs *l)
 			rc = -1;
 			continue;
 		}
-		d->done = e[i].reads_completed + e[i].writes_completed;
-		d->waits = e[i].in_flight > 0;
+		d->done = e[i].reads_completed + e[i].writes_completed +
+			  e[i].discards_completed;
+		/* time_in_queue is in whole ticks before Linux 5.7, which is 0
+		 * for a short request, and later it has the flushes as well,
+		 * the time of which is also in that of their requests. */
+		d->took = (unsigned int)(e[i].read_ms + e[i].write_ms +
+					 e[i].discard_ms);
+		/* Linux before 5.11 leaves out those that go to a partition.
+		 * The partitions of a disk come right after it. */
+		for (int k = i + 1; k < n && is_part_of(e[k].name, name); k++)
+			d->waits += (unsigned int)e[k].in_flight;
+		if (d->waits < e[i].in_flight)
+			d->waits = (unsigned int)e[i].in_flight;
 		snprintf(d->path_to, sizeof(d->path_to), "%s", disk);
 	}
 	if (n >= 0)
@@ -667,34 +691,103 @@ static int read_disks(const char *only, struct devs *l)
 	return rc;
 }
 
+/* Whether `done` has a request when it starts, as before Linux 6.3 for what has
+ * no queue of its own: a volume, an array. A partition has that of its disk. */
+static bool counts_starts(const char *name)
+{
+	return disk_has(name, "") && !disk_has(name, "mq") &&
+	       !disk_has(name, "../mq");
+}
+
+/* The longest timer tick, and for how long a disk is taken to be busy with a
+ * request of which the kernel shows nothing, in milliseconds. */
+#define TICK_MS	   10.0
+#define PATIENT_MS 30000.0
+
 /* What a disk counted since p, or NULL when it was not there, in
- * milliseconds. Returns 0 when it did not count, and -1 when its count is not
- * all of this time, of which there are `all` ms: it started over, or has more
- * of it than a new disk can have. */
-static int counted_ms(const struct dev *c, const struct dev *p, double all,
+ * milliseconds. Returns 0 when it did not count this time: *ms is then what was
+ * left of the last sample. Returns -1 when its count is not all of this time,
+ * of which there are `all` ms: it started over, or has more of it than a new
+ * disk can have. */
+static int counted_ms(struct dev *c, const struct dev *p, double all,
 		      double *ms)
 {
 	static const struct dev none;
 	const struct dev *b = p ? p : &none;
+	unsigned long long done = c->done - b->done;
+	bool counted = c->count != b->count || done > 0, full = false;
+	double grew = (double)(c->count - b->count), most = all;
 
-	if (c->count == b->count && c->done == b->done)
-		return 0;
-	if (c->count < b->count || c->done < b->done)
-		return -1;
-	*ms = (double)(c->count - b->count);
+	*ms = 0.0;
 	/* The time of a request that lasted for longer comes at its end. */
-	return p || *ms <= all ? 1 : -1;
+	if (c->count < b->count || c->done < b->done || (!p && grew > all))
+		return -1;
+
+	/* Linux 5.0 to 5.17 counts a tick when a request starts, however short
+	 * it is, and from 5.7 on the rest at its end, unless another one has
+	 * started meanwhile. */
+	if (detect_disk_time_late()) {
+		unsigned int took = c->took - b->took;
+		long long ended = (long long)done;
+
+		/* Nothing counts while a request takes its time, nor when one
+		 * starts within the tick of the last one. But a disk of which
+		 * the kernel does not count anything has requests as well. */
+		c->quiet = counted ? 0.0 : b->quiet + all;
+		c->on = counted || (b->on && c->quiet <= (b->waits ? PATIENT_MS
+								   : TICK_MS));
+		/* A time without requests: nothing is left from before. */
+		if (!counted && !c->waits)
+			return 0;
+		counted = c->on;
+		if (counts_starts(c->name)) {
+			ended += (long long)b->waits - c->waits;
+			ended = ended > 0 ? ended : 0;
+		}
+		/* When fewer have ended than there were at the start, one of
+		 * them was there all the time. */
+		full = c->on && b->waits > ended &&
+		       b->waits <= c->waits + ended;
+		/* Else a disk is busy for no longer than its requests take, the
+		 * time of which comes at their end. While none ends, it is busy
+		 * in each tick that counts, but a single one is of the next
+		 * sample: the request can be a short one. */
+		if (!full && (ended > 0 || grew <= TICK_MS))
+			most = took < all ? took : all;
+
+		/* The time of one that is left is not there yet, but some
+		 * kernels count it when intp reads: what counted, without a
+		 * tick for each that started, is certain. */
+		long long began = ended + c->waits - (long long)b->waits;
+		double sure = grew - TICK_MS * (double)began;
+
+		if (c->waits > 0 && began >= c->waits && sure > most)
+			most = sure < all ? sure : all;
+	}
+	/* The kernel counts whole timer ticks, and a short sample can get more
+	 * than it lasts: the next one gets the rest. What is more than a tick
+	 * is of a long request, the time of which was in the samples before.
+	 * A sample can last for a little less than its ticks. */
+	*ms = grew + b->left;
+	if (*ms > most) {
+		if (grew <= all + TICK_MS + 1.0)
+			c->left = *ms - most < TICK_MS ? *ms - most : TICK_MS;
+		*ms = most;
+	}
+	if (full)
+		*ms = all;
+	return counted;
 }
 
 /* The same for a disk that is not counted itself, but on its paths. */
-static int counted_on_paths(const struct devs *prev, const struct devs *cur,
+static int counted_on_paths(const struct devs *prev, struct devs *cur,
 			    const struct dev *disk, double all, double *ms)
 {
 	int rc = 0;
 
 	*ms = 0.0;
 	for (int i = 0; i < cur->n; i++) {
-		const struct dev *c = &cur->v[i];
+		struct dev *c = &cur->v[i];
 		double one = 0.0;
 
 		if (strcmp(c->path_to, disk->name) != 0)
@@ -725,19 +818,24 @@ static bool is_off(const struct devs *l, const struct dev *d)
 static enum why find_why(const struct devs *cur, const struct dev *c,
 			 const struct dev *p)
 {
-	bool waits = c->waits;
+	bool waits = c->waits > 0;
 
 	if (p ? p->why == PART : is_part_of_paths(c->name))
 		return PART;
 	for (int i = 0; i < cur->n; i++)
-		waits |= cur->v[i].waits &&
+		waits |= cur->v[i].waits > 0 &&
 			 strcmp(cur->v[i].path_to, c->name) == 0;
 	/* To read a file of queue/ now could take until the request ends.
 	 * Linux 5.15 counts the time of a request only then, and shows also
-	 * those that it does not count. */
-	if (waits)
-		return p && p->why == OFF ? OFF : WAITS;
-	return is_off(cur, c) ? OFF : IDLE;
+	 * those that it does not count. From 5.18 on it brings the time up to
+	 * date when intp reads it: of a disk that it counted before, and now
+	 * not, it will count the time since then at its next timer tick. */
+	if (!waits)
+		return is_off(cur, c) ? OFF : IDLE;
+	if (p &&
+	    (p->why == OFF || (p->why == IDLE && !detect_disk_time_late())))
+		return p->why;
+	return WAITS;
 }
 
 /* Say once of each disk why it is not measured. */
@@ -798,10 +896,11 @@ static int disks_sample(struct devs *prev, struct devs *cur,
 
 		int got = counted_ms(c, p, all, &ms);
 
-		if (got == 0 && strncmp(c->name, "nvme", 4) == 0)
+		if (got == 0 && ms == 0.0 && strncmp(c->name, "nvme", 4) == 0)
 			got = counted_on_paths(prev, cur, c, all, &ms);
 		if (got == 0)
 			c->why = find_why(cur, c, p);
+		c->on &= c->why != OFF;
 		if (c->why == WAITS)
 			c->silent = (p ? p->silent : 0.0) + interval_sec;
 		c->told = p ? p->told : 0;
@@ -921,21 +1020,24 @@ static int read_sysfs_disk(const char *disk, struct devs *l)
 	if (!f)
 		return procutil_gone() ? 0 : -1;
 
-	unsigned long long v[10]; /* the last one is io_ticks */
+	/* Four each of the reads and of the writes, how many wait, io_ticks,
+	 * time_in_queue, and four of the discards. */
+	unsigned long long v[15] = {0};
 	int n = 0;
 
-	while (n < 10 && fscanf(f, "%llu", &v[n]) == 1)
+	while (n < 15 && fscanf(f, "%llu", &v[n]) == 1)
 		n++;
 	fclose(f);
-	if (n < 10)
+	if (n < 11)
 		return 0;
 
 	struct dev *d = devs_add(l, disk, v[9]);
 
 	if (!d)
 		return -1;
-	d->done = v[0] + v[4];
-	d->waits = v[8] > 0;
+	d->done = v[0] + v[4] + v[11];
+	d->took = (unsigned int)(v[3] + v[7] + v[14]);
+	d->waits = (unsigned int)v[8];
 	return 0;
 }
 

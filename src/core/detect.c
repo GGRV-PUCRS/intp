@@ -449,6 +449,43 @@ int detect_kernel_version(int *major, int *minor)
 	return 0;
 }
 
+bool detect_kernel_before(int major, int minor)
+{
+	int ma, mi;
+
+	return detect_kernel_version(&ma, &mi) == 0 &&
+	       (ma < major || (ma == major && mi < minor));
+}
+
+/* The build of a kernel of Red Hat Enterprise Linux 9, which has changes of
+ * later versions than its own (5.14), or 0. */
+static int rhel9_build(const char *release)
+{
+	int build = 0;
+
+	if (!strstr(release, ".el9") ||
+	    sscanf(release, "5.14.0-%d", &build) != 1)
+		return 0;
+	return build;
+}
+
+bool detect_disk_time_late(void)
+{
+	struct utsname u;
+	int update = 0;
+
+	if (!detect_kernel_before(5, 18) || uname(&u) != 0)
+		return false;
+	/* Red Hat Enterprise Linux 8 counts like Linux 5.0 and later. */
+	if (detect_kernel_before(5, 0) && strncmp(u.release, "4.18.0-", 7) != 0)
+		return false;
+	/* Red Hat has the count of Linux 6.10 since 9.5, and in 8.10 since an
+	 * update. */
+	if (sscanf(u.release, "4.18.0-553.%d", &update) == 1 && update >= 22)
+		return false;
+	return rhel9_build(u.release) < 503;
+}
+
 exec_env_t detect_execution_environment(void)
 {
 	if (file_exists("/sys/hypervisor/type") ||

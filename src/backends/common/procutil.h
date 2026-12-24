@@ -51,8 +51,10 @@ struct diskstats_entry {
 	char name[32];
 	unsigned long reads_completed;
 	unsigned long writes_completed;
+	unsigned long discards_completed;
 	unsigned long read_ms;
 	unsigned long write_ms;
+	unsigned long discard_ms;
 	unsigned long in_flight; /* requests that have not ended */
 	unsigned long io_ticks;	 /* field 13: busy time (ms) */
 	unsigned long time_in_queue;

@@ -119,13 +119,14 @@ int procutil_read_diskstats(struct diskstats_entry *entries, size_t max)
 		char name[32];
 		unsigned long r_compl, r_merg, r_sect, r_ms;
 		unsigned long w_compl, w_merg, w_sect, w_ms;
-		unsigned long inflight, io_ticks, tiq;
-		int matched = sscanf(line,
-				     "%u %u %31s %lu %lu %lu %lu %lu %lu %lu "
-				     "%lu %lu %lu %lu",
-				     &maj, &min, name, &r_compl, &r_merg,
-				     &r_sect, &r_ms, &w_compl, &w_merg, &w_sect,
-				     &w_ms, &inflight, &io_ticks, &tiq);
+		unsigned long inflight, io_ticks, tiq, d_compl = 0, d_ms = 0;
+		int matched =
+			sscanf(line,
+			       "%u %u %31s %lu %lu %lu %lu %lu %lu %lu "
+			       "%lu %lu %lu %lu %lu %*u %*u %lu",
+			       &maj, &min, name, &r_compl, &r_merg, &r_sect,
+			       &r_ms, &w_compl, &w_merg, &w_sect, &w_ms,
+			       &inflight, &io_ticks, &tiq, &d_compl, &d_ms);
 
 		if (matched < 13)
 			continue;
@@ -135,8 +136,10 @@ int procutil_read_diskstats(struct diskstats_entry *entries, size_t max)
 		snprintf(e->name, sizeof(e->name), "%s", name);
 		e->reads_completed = r_compl;
 		e->writes_completed = w_compl;
+		e->discards_completed = d_compl;
 		e->read_ms = r_ms;
 		e->write_ms = w_ms;
+		e->discard_ms = d_ms;
 		e->in_flight = inflight;
 		e->io_ticks = io_ticks;
 		e->time_in_queue = tiq;
