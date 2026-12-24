@@ -121,6 +121,12 @@ int procutil_has_ended(pid_t id);
 /* The same for a process: whether all of its threads have ended. */
 int procutil_process_has_ended(pid_t pid);
 
+/* The last PID that the kernel has given to a thread in the PID namespace of
+ * this process, or -1. While it stays the same no thread has started there,
+ * but for one whose ID its parent chose (clone3). Threads can have moved from
+ * one cgroup to another. */
+long procutil_last_pid(void);
+
 /* Read /proc/<pid>/stat utime + stime in jiffies. */
 int procutil_read_proc_stat(pid_t pid, unsigned long *utime,
 			    unsigned long *stime);

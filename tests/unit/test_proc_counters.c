@@ -7,8 +7,13 @@
  */
 
 #include <sys/syscall.h>
+#include <sys/utsname.h>
+#include <sys/vfs.h>
+
+#include <linux/magic.h>
 
 #include <errno.h>
+#include <fcntl.h>
 #include <math.h>
 #include <net/if.h>
 #include <stdio.h>
@@ -30,15 +35,60 @@ static struct {
 	long ns;   /* what its clock shows, ... */
 	long step; /* ... and how far it goes on whenever it is read */
 	pid_t ended;
+	int reads; /* of the clock of that one before it has ended */
+
+	/* Before its clock is read for the n-th time, the threads do this. */
+	void (*meanwhile)(int n);
+	int n;
 } process;
 
 /* When this is not 0, it is the time of CLOCK_MONOTONIC, in seconds. */
 static int fake_now;
 
+/* This is called whenever intp opens the counters of a thread. */
+static void (*at_thread)(int tid);
+
+FILE *fopen(const char *path, const char *mode)
+{
+	const char *task = strstr(path, "/task/");
+	int tid, flags = O_RDONLY;
+
+	if (*mode != 'r')
+		flags = O_WRONLY | O_CREAT |
+			(*mode == 'a' ? O_APPEND : O_TRUNC);
+	else if (at_thread && task &&
+		 sscanf(task, "/task/%d/schedstat", &tid) == 1)
+		at_thread(tid);
+
+	int fd = open(path, flags, 0644);
+
+	return fd < 0 ? NULL : fdopen(fd, mode);
+}
+
+/* Whether the files of the test are on the proc file system. */
+static bool in_proc = true;
+
+int fstatfs(int fd, struct statfs *fs)
+{
+	(void)fd;
+	fs->f_type = in_proc ? PROC_SUPER_MAGIC : TMPFS_MAGIC;
+	return 0;
+}
+
+/* Its version decides how the kernel counts. */
+static const char *kernel = "6.12.0";
+
+int uname(struct utsname *u)
+{
+	memset(u, 0, sizeof(*u));
+	snprintf(u->release, sizeof(u->release), "%s", kernel);
+	return 0;
+}
+
 int clock_getcpuclockid(pid_t pid, clockid_t *clock)
 {
 	*clock = FAKE_CLOCK + (pid == process.pid);
-	return pid == process.ended ? ESRCH : 0;
+	return pid == process.ended && process.reads-- <= 0 ? ESRCH : 0;
 }
 
 int clock_gettime(clockid_t clock, struct timespec *now)
@@ -50,6 +100,8 @@ int clock_gettime(clockid_t clock, struct timespec *now)
 	else if (clock < FAKE_CLOCK)
 		return (int)syscall(SYS_clock_gettime, clock, now);
 	if (clock > FAKE_CLOCK) {
+		if (process.meanwhile)
+			process.meanwhile(++process.n);
 		now->tv_nsec = process.ns;
 		process.ns += process.step;
 	}
@@ -1240,10 +1292,10 @@ static void put_wait(int tid, long long wait_ns)
 	put_run(tid, 5, wait_ns);
 }
 
-/* The thread 400, and others that have ended, n in all. */
+/* The thread 4200400, and others that have ended, n in all. */
 static void put_threads(int n)
 {
-	put("/sys/fs/cgroup/x/cgroup.threads", "400\n");
+	put("/sys/fs/cgroup/x/cgroup.threads", "4200400\n");
 
 	FILE *f = fopen(in_root("/sys/fs/cgroup/x/cgroup.threads"), "a");
 
@@ -1266,89 +1318,761 @@ static void put_start(int tid, const char *ticks)
 /* Above the limit of the kernel, so that no process of the host has it. */
 #define ENDS 2147480100
 
-/* Threads that no scan has seen, or not to the end, are in the CPU time of the
- * target. Without 5 % of it schedlat and psp have a value, and without more
- * they have none. */
-static void test_short_threads(void)
+static void put_switches(int tid, int preempted)
 {
-	static const long long second = 1000000000;
+	char p[64];
+
+	snprintf(p, sizeof(p), "/proc/%d/task/%d/status", tid, tid);
+	put(p, "nonvoluntary_ctxt_switches:\t%d\n", preempted);
+}
+
+/* A thread of the target: its CPU time and its wait, in microseconds. */
+static void put_thread(int tid, long long cpu, long long wait)
+{
+	put_run(tid, cpu * 1000, wait * 1000);
+	put_switches(tid, 0);
+}
+
+static void put_last_pid(int pid)
+{
+	put("/proc/loadavg", "0.10 0.20 0.30 1/99 %d\n", pid);
+}
+
+/* A scan leaves out what threads did that ended, joined or left. The CPU time
+ * of the target tells, but not how long they waited, so schedlat and psp have
+ * no value then, however small it is. The CPU that there is has a second. */
+static void test_missing_threads(void)
+{
 	size_t i, k;
 
-	put("/sys/devices/system/cpu/online", "1-5\n");
+	fake_now = 1000;
+	put_cpus("0");
 	target.n_pids = 2;
-	target.pids[0] = 300;
+	target.pids[0] = 4200300;
 	target.pids[1] = ENDS;
 	intp_core_target_set(&target);
-	process.pid = 300;
-	put_run(300, 1, 1);
-	put_run(ENDS, 1, 1);
-	put("/proc/300/task/300/status", "nonvoluntary_ctxt_switches:\t0\n");
-	put("/proc/2147480100/task/2147480100/status",
-	    "nonvoluntary_ctxt_switches:\t0\n");
+	process.pid = 4200300;
+	process.ns = 0;
+	put_thread(4200300, 0, 0);
+	put_thread(ENDS, 0, 0);
 	INTP_EXPECT_EQ(intp_portable_select_and_init(), 0);
 	i = portable("schedlat", "schedstat_pid");
 	k = portable("psp", "nonvol_ctxt_pid");
 
-	process.ns = 1000000;
-	put_run(300, 950001, 9000 * second);
-	INTP_EXPECT(read_portable(i) == 100);
-	INTP_EXPECT(read_portable(k) == 0);
-	process.ns = 2000000;
-	put_run(300, 1899001, 18000 * second);
-	INTP_EXPECT(isnan(read_portable(i)));
-	INTP_EXPECT(isnan(read_portable(k)));
-	process.ns = 3000000;
-	put_run(300, 2899001, 27000 * second);
-	INTP_EXPECT(read_portable(i) == 100);
-	INTP_EXPECT(read_portable(k) == 0);
+	/* All of its CPU time is that of its threads, but for a rounding. */
+	process.ns = 100000000;
+	put_thread(4200300, 99991, 200000);
+	INTP_EXPECT(after(1, i) == 20);
+	INTP_EXPECT(after(0, k) == 0);
+	process.ns = 200000000;
+	put_thread(4200300, 199980, 400000);
+	INTP_EXPECT(isnan(after(1, i)));
+	INTP_EXPECT(isnan(after(0, k)));
+	process.ns = 300000000;
+	put_thread(4200300, 299980, 600000);
+	INTP_EXPECT(after(1, i) == 20);
 
-	/* What it uses while intp reads its threads is not missing. */
+	/* A thread that ended between two scans, or was in the last one. */
+	put("/proc/4200300/task/4200301/comm", "a thread\n");
+	put_thread(4200301, 0, 0);
+	put_start(4200301, "99999999999");
+	INTP_EXPECT(after(1, i) == 0);
+	INTP_EXPECT(after(0, k) == 0);
+	remove_tree(in_root("/proc/4200300/task/4200301"));
+	remove_tree(in_root("/proc/4200301"));
+	INTP_EXPECT(isnan(after(1, i)));
+	INTP_EXPECT(isnan(after(0, k)));
+	put_thread(4200300, 299980, 700000);
+	INTP_EXPECT(after(1, i) == 10);
+
+	/* Another one has its ID by now. */
+	process.ns = 300001000;
+	put_thread(4200300, 1, 0);
+	put_start(4200300, "99999999999");
+	INTP_EXPECT(isnan(after(1, i)));
+	put_thread(4200300, 1, 100000);
+	INTP_EXPECT(after(1, i) == 10);
+
+	/* Or it has counted elsewhere, as after an exec by another thread:
+	 * more than the target has used. */
+	process.ns = 400000000;
+	put_thread(4200300, 100011, 200000);
+	INTP_EXPECT(isnan(after(1, i)));
+	process.ns = 500000000;
+	put_thread(4200300, 200015, 300000);
+	INTP_EXPECT(after(1, i) == 10);
+
+	/* The target goes on while intp reads the threads: 1 ms from one of
+	 * the twelve readings of its clock to the next. What it used between
+	 * the last two of them can hide what is missing, ... */
 	process.step = 1000000;
-	process.ns = 10000000;
-	put_run(300, 11000000, 27000 * second);
-	(void)read_portable(i);
-	process.ns = 21000000;
-	put_run(300, 21000000, 36000 * second);
-	INTP_EXPECT(read_portable(i) == 100);
+	process.ns = 600000000;
+	put_thread(4200300, 310015, 400000);
+	INTP_EXPECT(after(1, i) == 10);
+	process.ns = 700000000;
+	put_thread(4200300, 409010, 500000);
+	INTP_EXPECT(after(1, i) == 10);
+	process.ns = 800000000;
+	put_thread(4200300, 507900, 600000);
+	INTP_EXPECT(isnan(after(1, i)));
+
+	/* ... or what it used during the whole scan when no thread has started
+	 * on the host. */
+	put_last_pid(4200400);
+	process.ns = 900000000;
+	put_thread(4200300, 607900, 700000);
+	INTP_EXPECT(after(1, i) == 10);
+	process.ns = 1000000000;
+	put_thread(4200300, 696900, 800000);
+	INTP_EXPECT(after(1, i) == 10);
+	process.ns = 1100000000;
+	put_thread(4200300, 785800, 900000);
+	INTP_EXPECT(isnan(after(1, i)));
+	process.ns = 1200000000;
+	put_thread(4200300, 885800, 1000000);
+	INTP_EXPECT(after(1, i) == 10);
+	put_last_pid(4200401);
+	process.ns = 1300000000;
+	put_thread(4200300, 974800, 1100000);
+	INTP_EXPECT(isnan(after(1, i)));
+	process.ns = 1400000000;
+	put_thread(4200300, 1074800, 1200000);
+	INTP_EXPECT(after(1, i) == 10);
+	in_proc = false;
+	process.ns = 1500000000;
+	put_thread(4200300, 1163800, 1300000);
+	INTP_EXPECT(isnan(after(1, i)));
+	in_proc = true;
+	take("/proc/loadavg");
+
+	/* But no more than a twentieth. */
+	process.step = 10000000;
+	process.ns = 2000000000;
+	put_thread(4200300, 1743800, 1400000);
+	INTP_EXPECT(after(1, i) == 10);
+	process.ns = 2150000000;
+	put_thread(4200300, 1886300, 1500000);
+	INTP_EXPECT(after(1, i) == 10);
+	process.ns = 2300000000;
+	put_thread(4200300, 2028700, 1600000);
+	INTP_EXPECT(isnan(after(1, i)));
+
+	/* None has started on the host, but one of the threads is new here. */
+	process.step = 1000000;
+	put_last_pid(4200400);
+	process.ns = 2900000000;
+	(void)after(1, i);
+	process.ns = 3000000000;
+	put_thread(4200300, 2117700, 1700000);
+	INTP_EXPECT(after(1, i) == 10);
+	put("/proc/4200300/task/4200301/comm", "a thread\n");
+	put_thread(4200301, 0, 0);
+	put_start(4200301, "1");
+	process.ns = 3100000000;
+	put_thread(4200300, 2206700, 1800000);
+	INTP_EXPECT(isnan(after(1, i)));
+	remove_tree(in_root("/proc/4200300/task/4200301"));
+	remove_tree(in_root("/proc/4200301"));
+	take("/proc/loadavg");
 	process.step = 0;
-	process.ns = 3000000;
-	put_run(300, 2899001, 27000 * second);
-	(void)read_portable(i);
+	(void)after(1, i);
+	(void)after(1, i);
 
-	/* A new thread has the ID of one that has ended. */
-	process.ns = 4000000;
-	put_run(300, 999001, 9000 * second);
-	put_start(300, "99999999999");
-	INTP_EXPECT(read_portable(i) == 100);
-
-	/* One of the processes ends, and what it did last is not known. */
+	/* One of the processes ends, and what it did last is not known, also
+	 * when it was there until intp had read its threads. */
 	process.ended = ENDS;
+	process.reads = 1;
+	INTP_EXPECT(isnan(after(1, i)));
 	remove_tree(in_root("/proc/2147480100"));
-	put_run(300, 999001, 18000 * second);
-	INTP_EXPECT(isnan(read_portable(i)));
-	put_run(300, 999001, 27000 * second);
-	INTP_EXPECT(read_portable(i) == 100);
+	INTP_EXPECT(isnan(after(1, i)));
+	INTP_EXPECT(after(1, i) == 0);
 	process.ended = 0;
 	intp_portable_cleanup();
+	remove_tree(in_root("/proc/4200300"));
+	fake_now = 0;
+}
 
-	/* The same with a cgroup, which has its CPU time in microseconds. */
+/* What happens during a scan: the thread `tid` runs before the n-th reading of
+ * the clock, for `us`, and waits 100 ms before that. */
+static struct {
+	int n;
+	int tid;
+	long long cpu, wait; /* that it has by then, in microseconds */
+	long us;
+} runs[3];
+
+static void run_threads(int n)
+{
+	for (int i = 0; i < 3; i++) {
+		if (runs[i].n != n)
+			continue;
+		put_thread(runs[i].tid, runs[i].cpu + runs[i].us,
+			   runs[i].wait + 100000);
+		process.ns += runs[i].us * 1000;
+	}
+}
+
+static double during(size_t i)
+{
+	process.n = 0;
+	return after(1, i);
+}
+
+/* Threads that run while intp reads them, and those that it reads again. */
+static void test_threads_in_scan(void)
+{
+	size_t i;
+
+	fake_now = 1000;
+	put_cpus("0");
+	target.n_pids = 1;
+	target.pids[0] = 4200300;
+	intp_core_target_set(&target);
+	process.pid = 4200300;
+	process.ns = 0;
+	process.meanwhile = run_threads;
+	put_thread(4200300, 1000, 0);
+	for (int k = 4200301; k < 4200304; k++) {
+		char p[64];
+
+		snprintf(p, sizeof(p), "/proc/4200300/task/%d/comm", k);
+		put(p, "a thread\n");
+		put_thread(k, 1000, 0);
+	}
+	INTP_EXPECT_EQ(intp_portable_select_and_init(), 0);
+	i = portable("schedlat", "schedstat_pid");
+
+	/* One that had been idle runs after it was read: intp finds it. */
+	put_thread(4200300, 101000, 100000);
+	process.ns = 100000000;
+	runs[0].n = 3;
+	runs[0].tid = 4200301;
+	runs[0].cpu = 1000;
+	runs[0].us = 500;
+	INTP_EXPECT(during(i) == 20);
+	INTP_EXPECT_EQ(process.n, 7);
+
+	/* Another one runs while intp looks for it, about as long: it counts in
+	 * the next sample. */
+	put_thread(4200300, 201000, 200000);
+	process.ns += 100000000;
+	runs[0].cpu = 1500;
+	runs[0].wait = 100000;
+	runs[1].n = 6;
+	runs[1].tid = 4200302;
+	runs[1].cpu = 1000;
+	runs[1].us = 1500;
+	INTP_EXPECT(during(i) == 20);
+	runs[0].n = runs[1].n = 0;
+	INTP_EXPECT(during(i) == 10);
+
+	/* But what the late one does goes into this one. */
+	put_thread(4200300, 301000, 300000);
+	process.ns += 100000000;
+	runs[0].n = 3;
+	runs[0].cpu = 2000;
+	runs[0].wait = 200000;
+	runs[1].n = 6;
+	runs[1].tid = 4200301;
+	runs[1].cpu = 2500;
+	runs[1].wait = 300000;
+	INTP_EXPECT(during(i) == 30);
+
+	/* More than that is not what a late one did. */
+	put_thread(4200300, 401000, 400000);
+	process.ns += 100000000;
+	runs[0].cpu = 4000;
+	runs[0].wait = 400000;
+	runs[1].tid = 4200302;
+	runs[1].cpu = 2500;
+	runs[1].wait = 100000;
+	runs[1].us = 1520;
+	INTP_EXPECT(isnan(during(i)));
+	runs[0].n = runs[1].n = 0;
+	INTP_EXPECT(during(i) == 10);
+
+	/* Nor is more than a twentieth, however long the late one ran. */
+	runs[0].n = 3;
+	runs[0].us = 2500;
+	runs[0].cpu = 4500;
+	runs[0].wait = 500000;
+	for (int k = 0; k < 2; k++) {
+		put_thread(4200300, 501000 + k * 100000, 500000);
+		process.ns += 105000000 + k * 1000000;
+
+		double v = during(i);
+
+		INTP_EXPECT(k ? isnan(v) : v == 20);
+		runs[0].cpu += 2500;
+		runs[0].wait += 100000;
+	}
+	put_thread(4200300, 401000, 400000);
+	runs[0].n = 0;
+	(void)during(i);
+	(void)during(i);
+
+	/* The clock tick brings the time of a busy one up to date just when it
+	 * is read again. That does not hide a tenth of a millisecond. */
+	put_thread(4200300, 501000, 500000);
+	process.ns += 100000000;
+	runs[2].n = 4;
+	runs[2].tid = 4200300;
+	runs[2].cpu = 501000;
+	runs[2].wait = 400000;
+	runs[2].us = 4000;
+	INTP_EXPECT(during(i) == 10);
+	INTP_EXPECT_EQ(process.n, 6);
+	put_thread(4200300, 601000, 600000);
+	process.ns += 96100000;
+	runs[2].cpu = 601000;
+	runs[2].wait = 500000;
+	INTP_EXPECT(isnan(during(i)));
+	runs[2].n = 0;
+
+	/* One ends after its first reading, and is missing in the next scan. */
+	put_thread(4200300, 705000, 700000);
+	put_thread(4200303, 2000, 100000);
+	process.ns += 101000000;
+	INTP_EXPECT(during(i) == 20);
+	remove_tree(in_root("/proc/4200300/task/4200303"));
+	remove_tree(in_root("/proc/4200303"));
+	INTP_EXPECT(isnan(during(i)));
+
+	/* The more of them have run, the fewer times they are read again: the
+	 * clock goes on all the time. */
+	static const int reads[][2] = {{25, 12}, {26, 6}, {64, 6}, {65, 2}};
+	int has[100] = {0};
+
+	for (int k = 4200300; k < 4200400; k++) {
+		char p[64];
+
+		snprintf(p, sizeof(p), "/proc/4200300/task/%d/comm", k);
+		put(p, "a thread\n");
+		put_thread(k, 0, 0);
+		put_start(k, "99999999999");
+	}
+	(void)during(i);
+	process.step = 1000000;
+	(void)during(i);
+	for (int k = 0; k < 4; k++) {
+		int ran = reads[k][0], n = reads[k][1];
+
+		for (int j = 0; j < ran; j++) {
+			has[j] += 10000;
+			put_thread(4200300 + j, has[j], has[j]);
+		}
+		process.ns += ran * 10000000L - (n - 1) * process.step;
+
+		double v = during(i);
+
+		INTP_EXPECT(fabs(v - ran) < 0.001);
+		INTP_EXPECT_EQ(process.n, n);
+	}
+	process.step = 0;
+	(void)during(i);
+
+	/* With a late one they are too many for that. It counts too. */
+	for (int j = 0; j < 64; j++) {
+		has[j] += 10000;
+		put_thread(4200300 + j, has[j], has[j]);
+	}
+	process.ns += 640000000;
+	runs[0].n = 3;
+	runs[0].tid = 4200399;
+	runs[0].cpu = 0;
+	runs[0].wait = 0;
+	runs[0].us = 5000;
+	INTP_EXPECT(fabs(during(i) - 74) < 0.001);
+	INTP_EXPECT_EQ(process.n, 5);
+	runs[0].n = 0;
+	process.meanwhile = NULL;
+	intp_portable_cleanup();
+	remove_tree(in_root("/proc/4200300"));
+	for (int k = 4200301; k < 4200400; k++) {
+		char p[64];
+
+		snprintf(p, sizeof(p), "/proc/%d", k);
+		remove_tree(in_root(p));
+	}
+	target.n_pids = 0;
+	intp_core_target_set(&target);
+	fake_now = 0;
+}
+
+/* A second goes by before the `jump`-th reading of the clock: the thread
+ * 4200300 runs and waits for a tenth of it, and is preempted ten times. */
+static const int jump = 2;
+
+static void run_on(int n)
+{
+	static int seconds;
+
+	if (n != jump)
+		return;
+	seconds++;
+	fake_now++;
+	process.ns += 100000000;
+	put_run(4200300, seconds * 100000000LL, seconds * 100000000LL);
+	put_switches(4200300, seconds * 10);
+}
+
+/* When all threads have been read, one can no longer be. */
+static void block_status(int n)
+{
+	if (n == jump)
+		block("/proc/4200301/task/4200301/status");
+}
+
+static void test_steady_load(void)
+{
+	size_t both[2], psp;
+
+	fake_now = 1000;
+	put_cpus("0");
+	target.n_pids = 1;
+	target.pids[0] = 4200300;
+	intp_core_target_set(&target);
+	process.pid = 4200300;
+	process.ns = 0;
+	process.meanwhile = run_on;
+	put("/proc/4200300/task/4200301/comm", "a thread\n");
+	put_thread(4200301, 1000, 0);
+	run_on(jump);
+	INTP_EXPECT_EQ(intp_portable_select_and_init(), 0);
+	both[0] = portable("schedlat", "schedstat_pid");
+	both[1] = psp = portable("psp", "nonvol_ctxt_pid");
+
+	/* All samples have the same value, also when the thread was read a
+	 * second later in one of them. */
+	for (int k = 0; k < 6; k++) {
+		run_on(jump);
+		process.n = k % 3 == 1 ? 0 : jump;
+		INTP_EXPECT(read_portable(both[k / 3]) == 10);
+	}
+
+	/* One that has not run was not preempted: intp does not read that, nor
+	 * when it looks for what is missing. */
+	block("/proc/4200301/task/4200301/status");
+	run_on(jump);
+	INTP_EXPECT(read_portable(psp) == 10);
+	run_on(jump);
+	process.ns += 20000;
+	INTP_EXPECT(isnan(read_portable(psp)));
+	run_on(jump);
+	INTP_EXPECT(read_portable(psp) == 10);
+	put_run(4200301, 1001000, 0);
+	process.ns += 1000;
+	INTP_EXPECT(isnan(read_portable(psp)));
+	put_switches(4200301, 5);
+	run_on(jump);
+	INTP_EXPECT(read_portable(psp) == 15);
+
+	/* Nor again when it has not run since the first reading. */
+	process.meanwhile = block_status;
+	process.n = 0;
+	process.ns += 1000000;
+	put_run(4200301, 2001000, 0);
+	put_switches(4200301, 25);
+	fake_now++;
+	INTP_EXPECT(read_portable(psp) == 20);
+	INTP_EXPECT_EQ(process.n, 4);
+
+	process.meanwhile = NULL;
+	intp_portable_cleanup();
+	remove_tree(in_root("/proc/4200300"));
+	remove_tree(in_root("/proc/4200301"));
+	target.n_pids = 0;
+	intp_core_target_set(&target);
+	fake_now = 0;
+}
+
+/* It takes intp a second to read the counters of a thread. Forty of them, which
+ * have the same file, wait for a hundredth of the time each and hardly run. */
+#define THREADS 70
+#define WAITERS 40
+
+static void go_on(int tid)
+{
+	static long long seconds;
+
+	(void)tid;
+	seconds++;
+	fake_now++;
+	process.ns += WAITERS;
+	put("/proc/waiter", "%lld %lld 1\n", seconds, seconds * 10000000);
+}
+
+/* The threads 4200300 to 4200369 of a process, for schedlat; none has run so
+ * far. */
+static size_t begin_threads(void)
+{
+	fake_now = 1000;
+	put_cpus("0");
+	target.n_pids = 1;
+	target.pids[0] = 4200300;
+	intp_core_target_set(&target);
+	process.pid = 4200300;
+	process.ns = 0;
+	for (int k = 4200300; k < 4200300 + THREADS; k++) {
+		char p[64];
+
+		snprintf(p, sizeof(p), "/proc/4200300/task/%d/comm", k);
+		put(p, "a thread\n");
+		put_thread(k, 0, 0);
+	}
+	INTP_EXPECT_EQ(intp_portable_disable_metric("psp"), 0);
+	INTP_EXPECT_EQ(intp_portable_select_and_init(), 0);
+	fake_now++;
+	return portable("schedlat", "schedstat_pid");
+}
+
+static void end_threads(void)
+{
+	at_thread = NULL;
+	intp_portable_cleanup();
+	for (int k = 4200300; k < 4200300 + THREADS; k++) {
+		char p[64];
+
+		snprintf(p, sizeof(p), "/proc/%d", k);
+		remove_tree(in_root(p));
+	}
+	target.n_pids = 0;
+	intp_core_target_set(&target);
+	fake_now = 0;
+}
+
+/* Each thread is read at a time of its own, and how often depends on how many
+ * have run. */
+static void test_thread_times(void)
+{
+	size_t i = begin_threads();
+	char file[256];
+
+	go_on(0);
+	snprintf(file, sizeof(file), "%s", in_root("/proc/waiter"));
+	for (int k = 4200300 + THREADS - WAITERS; k < 4200300 + THREADS; k++) {
+		char p[64];
+
+		snprintf(p, sizeof(p), "/proc/%d/task/%d/schedstat", k, k);
+		take(p);
+		INTP_EXPECT(symlink(file, in_root(p)) == 0);
+	}
+	at_thread = go_on;
+	(void)read_portable(i);
+	for (int n = 1; n < 5; n++) {
+		/* The others run too: these are too many to read them again. */
+		for (int k = 4200300; n % 2 && k < 4200300 + THREADS - WAITERS;
+		     k++)
+			put_run(k, n, 0);
+		INTP_EXPECT(fabs(read_portable(i) - WAITERS) < 0.001);
+	}
+	end_threads();
+}
+
+static void one_second(int tid)
+{
+	(void)tid;
+	fake_now++;
+}
+
+/* In each sample another one of them runs, after it has waited for a second. To
+ * read it once more takes time as well, which is not of this sample. */
+static void test_rare_threads(void)
+{
+	size_t i = begin_threads();
+
+	at_thread = one_second;
+	(void)read_portable(i);
+	for (int n = 0; n < 10; n++) {
+		put_run(4200300 + n * 7, 1000, 1000000000);
+		process.ns += 1000;
+
+		double waited = read_portable(i) / 100 * (THREADS + 1);
+
+		INTP_EXPECT(n == 0 || fabs(waited - 1) < 1e-6);
+	}
+	end_threads();
+}
+
+/* In the order in which intp reads them. The one at `late` runs, after it has
+ * waited for a second, when intp has read it and looks at the next one. Then it
+ * has to look at all of them again. */
+static int order[THREADS], reads, late;
+
+/* One that runs for the n-th time. */
+static void run(int tid, int n)
+{
+	put_run(tid, n * 1000000LL, n * 1000000000LL);
+	process.ns += 1000000;
+}
+
+static int late_runs;
+
+static void run_late(int tid)
+{
+	fake_now++;
+	if (reads < THREADS)
+		order[reads] = tid;
+	if (reads++ == late + 1)
+		run(order[late], late_runs);
+}
+
+static double read_late(size_t i, int which, int n)
+{
+	reads = 0;
+	late = which;
+	late_runs = n;
+	return read_portable(i);
+}
+
+static void test_late_threads(void)
+{
+	size_t i = begin_threads();
+
+	/* The same one each time. */
+	at_thread = run_late;
+	for (int n = 0; n < 5; n++) {
+		double waited = read_late(i, 0, n + 1) / 100;
+
+		INTP_EXPECT(n == 0 ||
+			    fabs(waited * (2 * THREADS + 1) - 1) < 1e-6);
+	}
+	end_threads();
+
+	/* Every other time, and each time one that has run before. In between
+	 * intp looks at them once: from the second look at a thread to that one
+	 * is half of the time from there to the next second look. */
+	i = begin_threads();
+	at_thread = run_late;
+	(void)read_late(i, -2, 0);
+	for (int n = 0; n < 8; n++) {
+		int looks = n % 2 + 1;
+
+		run(order[n * 7], 1);
+
+		double waited =
+			read_late(i, looks == 2 ? n * 7 + 3 : -2, 1) / 100;
+
+		INTP_EXPECT(n < 2 ||
+			    fabs(waited * looks * THREADS - looks) < 0.05);
+	}
+	end_threads();
+}
+
+/* The same with a cgroup, which has its CPU time in microseconds, and whose
+ * threads can move. */
+static void test_missing_in_cgroup(void)
+{
+	static const char list[] = "/sys/fs/cgroup/x/cgroup.threads";
+	static const char stat[] = "/sys/fs/cgroup/x/cpu.stat";
+	size_t i;
+
+	fake_now = 1000;
 	target.n_pids = 0;
 	target.cgroup_path = "/sys/fs/cgroup/x";
 	intp_core_target_set(&target);
-	put("/sys/fs/cgroup/x/cgroup.threads", "300\n");
-	put("/sys/fs/cgroup/x/cpu.stat", "usage_usec 7000\n");
+
+	/* It is empty at first, and nothing in it waits. */
+	remove_tree(in_root("/sys/fs/cgroup/x"));
+	put(list, "%s", "");
+	put(stat, "usage_usec 7000\n");
 	INTP_EXPECT_EQ(intp_portable_select_and_init(), 0);
 	i = portable("schedlat", "schedstat_pid");
-	put("/sys/fs/cgroup/x/cpu.stat", "usage_usec 8000\n");
-	put_run(300, 999001 + 940000, 36000 * second);
-	INTP_EXPECT(isnan(read_portable(i)));
-	put("/sys/fs/cgroup/x/cpu.stat", "usage_usec 9000\n");
-	put_run(300, 999001 + 1900000, 45000 * second);
-	INTP_EXPECT(read_portable(i) == 100);
+	(void)portable("psp", "nonvol_ctxt_pid");
+	INTP_EXPECT(after(1, i) == 0);
+
+	/* What one waited elsewhere is not of the cgroup. */
+	put_thread(4200300, 500, 600000);
+	put_start(4200300, "1");
+	put(list, "4200300\n");
+	put(stat, "usage_usec 7100\n");
+	INTP_EXPECT(isnan(after(1, i)));
+	put_thread(4200300, 1500, 800000);
+	put(stat, "usage_usec 8100\n");
+	INTP_EXPECT(after(1, i) == 20);
+
+	/* The kernel can list one twice. */
+	put(list, "4200300\n4200300\n");
+	put_thread(4200300, 2500, 900000);
+	put(stat, "usage_usec 9100\n");
+	INTP_EXPECT(after(1, i) == 10);
+
+	/* One percent is missing. */
+	put(list, "4200300\n");
+	put_thread(4200300, 12400, 1000000);
+	put(stat, "usage_usec 19100\n");
+	INTP_EXPECT(isnan(after(1, i)));
+
+	/* So it is when no thread has started on the host since then: one can
+	 * have joined and left. */
+	put_last_pid(4200400);
+	(void)after(1, i);
+	put_thread(4200300, 22300, 1100000);
+	put(stat, "usage_usec 29100\n");
+	INTP_EXPECT(isnan(after(1, i)));
+	put_thread(4200300, 32290, 1200000);
+	put(stat, "usage_usec 39100\n");
+	INTP_EXPECT(after(1, i) == 10);
+
+	/* One that /proc hides is there, and has not ended. */
+	put(list, "4200300\n%d\n", (int)getpid());
+	INTP_EXPECT(isnan(after(1, i)));
+	put(list, "4200300\n");
+	INTP_EXPECT(after(1, i) == 0);
+
+	/* Or it was away, and has counted there. */
+	put_thread(4200300, 42320, 1300000);
+	put(stat, "usage_usec 49100\n");
+	INTP_EXPECT(isnan(after(1, i)));
+
+	/* The cgroup is created again, and gets the same thread. */
+	put_thread(4200300, 43100, 1400000);
+	put(stat, "usage_usec 900\n");
+	INTP_EXPECT(isnan(after(1, i)));
+
+	/* One that is older joins, and one leaves. */
+	put_thread(4200301, 700, 900000);
+	put_start(4200301, "1");
+	put(list, "4200300\n4200301\n");
+	put(stat, "usage_usec 1000\n");
+	INTP_EXPECT(isnan(after(1, i)));
+	put(list, "4200301\n");
+	INTP_EXPECT(isnan(after(1, i)));
+	put(list, "%s", "");
+	INTP_EXPECT(isnan(after(1, i)));
+	INTP_EXPECT(after(1, i) == 0);
+
+	/* One ran in the empty cgroup, or is there and not in the list: cgroup
+	 * v1 leaves out those of another PID namespace. */
+	put(stat, "usage_usec 1100\n");
+	INTP_EXPECT(isnan(after(1, i)));
+	put(stat, "usage_usec 1200\n");
+	INTP_EXPECT(isnan(after(1, i)));
+	intp_portable_cleanup();
+	take("/proc/loadavg");
+
+	/* A cgroup without a list of its threads is not an empty one. */
+	take(list);
+	INTP_EXPECT_EQ(intp_portable_select_and_init(), 0);
+	INTP_EXPECT(!intp_portable_backend(i) ||
+		    strcmp(intp_portable_backend(i), "schedstat_pid") != 0);
 	intp_portable_cleanup();
 
+	/* The CPU time of the root is not that of its threads. */
+	put(list, "4200300\n");
+	put("/sys/fs/cgroup/x/cgroup.controllers", "cpu io\n");
+	INTP_EXPECT_EQ(intp_portable_select_and_init(), 0);
+	for (i = 0; i < intp_portable_count(); i++)
+		INTP_EXPECT(!intp_portable_backend(i) ||
+			    (strcmp(intp_portable_backend(i),
+				    "schedstat_pid") != 0 &&
+			     strcmp(intp_portable_backend(i),
+				    "nonvol_ctxt_pid") != 0));
+	intp_portable_cleanup();
+	take("/sys/fs/cgroup/x/cgroup.controllers");
+
 	/* Without CONFIG_SCHED_INFO the kernel has 0 for all threads. */
-	put("/proc/300/task/300/schedstat", "0 0 0\n");
+	put("/proc/self/schedstat", "0 0 0\n");
 	INTP_EXPECT_EQ(intp_portable_select_and_init(), 0);
 	for (i = 0; i < intp_portable_count(); i++)
 		if (strstr(intp_portable_name(i), "schedlat"))
@@ -1356,10 +2080,14 @@ static void test_short_threads(void)
 				    strcmp(intp_portable_backend(i),
 					   "schedstat_pid") != 0);
 	intp_portable_cleanup();
+	put("/proc/self/schedstat", "7 7 7\n");
 	target.cgroup_path = NULL;
 	intp_core_target_set(&target);
-	remove_tree(in_root("/proc/300"));
+	remove_tree(in_root("/proc/4200300"));
+	remove_tree(in_root("/proc/4200301"));
 	remove_tree(in_root("/sys/fs/cgroup/x"));
+	take("/sys/devices/system/cpu/online");
+	fake_now = 0;
 }
 
 /* schedlat follows each thread. One that a scan leaves out must not count
@@ -1372,24 +2100,24 @@ static void test_threads(void)
 
 	put("/sys/devices/system/cpu/online", "1-5\n");
 	target.n_pids = 2;
-	target.pids[0] = 300;
-	target.pids[1] = 400;
+	target.pids[0] = 4200300;
+	target.pids[1] = 4200400;
 	intp_core_target_set(&target);
-	put_wait(400, 5000);
-	put_wait(300, 5000);
-	put("/proc/300/task/301/comm", "a thread\n");
-	put_wait(301, 9000000000000);
+	put_wait(4200400, 5000);
+	put_wait(4200300, 5000);
+	put("/proc/4200300/task/4200301/comm", "a thread\n");
+	put_wait(4200301, 9000000000000);
 	t[0] = intp_core_now();
 	INTP_EXPECT_EQ(intp_portable_select_and_init(), 0);
 	t[1] = intp_core_now();
 	i = portable("schedlat", "schedstat_pid");
 
-	put_wait(300, 6000);
-	block("/proc/301/task/301/schedstat");
+	put_wait(4200300, 6000);
+	block("/proc/4200301/task/4200301/schedstat");
 	INTP_EXPECT(isnan(read_portable(i)));
 
 	/* 1000 and 5000 ns since the start. */
-	put_wait(301, 9000000005000);
+	put_wait(4200301, 9000000005000);
 	t[2] = intp_core_now();
 	v = read_portable(i);
 	t[3] = intp_core_now();
@@ -1398,18 +2126,18 @@ static void test_threads(void)
 
 	/* Two that were not in the list: one is new, with 6000 ns, and the
 	 * other one was there before. */
-	put("/proc/300/task/302/comm", "a thread\n");
-	put_wait(302, 6000);
-	put_start(302, "99999999999");
-	put("/proc/300/task/303/comm", "a thread\n");
-	put_wait(303, 9000000000000);
-	put_start(303, "1");
+	put("/proc/4200300/task/4200302/comm", "a thread\n");
+	put_wait(4200302, 6000);
+	put_start(4200302, "99999999999");
+	put("/proc/4200300/task/4200303/comm", "a thread\n");
+	put_wait(4200303, 9000000000000);
+	put_start(4200303, "1");
 	t[0] = intp_core_now();
 	v = read_portable(i);
 	t[1] = intp_core_now();
 	INTP_EXPECT(v >= all / (t[1] - t[2]) * 0.999 &&
 		    v <= all / (t[0] - t[3]) * 1.001);
-	put_wait(303, 9000000006000);
+	put_wait(4200303, 9000000006000);
 	t[2] = intp_core_now();
 	v = read_portable(i);
 	t[3] = intp_core_now();
@@ -1418,11 +2146,11 @@ static void test_threads(void)
 
 	/* A value is the share of 10 CPUs from now on. */
 	put("/sys/devices/system/cpu/online", "1-10\n");
-	put_wait(303, 9000000012000);
+	put_wait(4200303, 9000000012000);
 	t[0] = intp_core_now();
 	INTP_EXPECT(isnan(read_portable(i)));
 	t[1] = intp_core_now();
-	put_wait(303, 9000000018000);
+	put_wait(4200303, 9000000018000);
 	t[2] = intp_core_now();
 	v = read_portable(i);
 	t[3] = intp_core_now();
@@ -1430,8 +2158,8 @@ static void test_threads(void)
 		    v <= all / 2 / (t[2] - t[1]) * 1.001);
 
 	/* The list of the threads of one of the processes. */
-	remove_tree(in_root("/proc/300/task"));
-	put("/proc/300/task", "not a directory\n");
+	remove_tree(in_root("/proc/4200300/task"));
+	put("/proc/4200300/task", "not a directory\n");
 	INTP_EXPECT(isnan(read_portable(i)));
 	intp_portable_cleanup();
 
@@ -1442,7 +2170,7 @@ static void test_threads(void)
 	INTP_EXPECT_EQ(intp_portable_select_and_init(), 0);
 	i = portable("schedlat", "schedstat_pid");
 	remove_tree(in_root(proc_dir(getpid())));
-	put_wait(400, 6000);
+	put_wait(4200400, 6000);
 	INTP_EXPECT(isnan(read_portable(i)));
 	intp_portable_cleanup();
 	target.n_pids = 0;
@@ -1451,28 +2179,28 @@ static void test_threads(void)
 	 * of it. */
 	target.cgroup_path = "/sys/fs/cgroup/x";
 	intp_core_target_set(&target);
-	put("/sys/fs/cgroup/x/cgroup.threads", "400\n");
+	put("/sys/fs/cgroup/x/cgroup.threads", "4200400\n");
 	put("/sys/fs/cgroup/x/cpu.stat", "usage_usec 0\n");
 	INTP_EXPECT_EQ(intp_portable_select_and_init(), 0);
 	i = portable("schedlat", "schedstat_pid");
 	INTP_EXPECT(read_portable(i) == 0);
-	put("/sys/fs/cgroup/x/cgroup.threads", "400\n0\n");
-	put_wait(400, 9000000000000);
+	put("/sys/fs/cgroup/x/cgroup.threads", "4200400\n0\n");
+	put_wait(4200400, 9000000000000);
 	INTP_EXPECT(isnan(read_portable(i)));
-	put("/sys/fs/cgroup/x/cgroup.threads", "400\n");
+	put("/sys/fs/cgroup/x/cgroup.threads", "4200400\n");
 	INTP_EXPECT(read_portable(i) == 100);
 
 	/* More threads than one scan takes: the wait of a part of them is too
 	 * low, and later that of those that have ended. */
-	put_wait(400, 18000000000000);
+	put_wait(4200400, 18000000000000);
 	put_threads(16384);
 	INTP_EXPECT(isnan(read_portable(i)));
 	put_threads(1);
 	INTP_EXPECT(isnan(read_portable(i)));
-	put_wait(400, 27000000000000);
+	put_wait(4200400, 27000000000000);
 	INTP_EXPECT(read_portable(i) == 100);
 	intp_portable_cleanup();
-	put_wait(400, 18000000000000);
+	put_wait(4200400, 18000000000000);
 
 	/* So many when it starts: the first scan that has all of them is what
 	 * the next one is compared with. */
@@ -1483,7 +2211,7 @@ static void test_threads(void)
 	put_threads(1);
 	INTP_EXPECT(isnan(read_portable(i)));
 	INTP_EXPECT(read_portable(i) == 0);
-	put_wait(400, 27000000000000);
+	put_wait(4200400, 27000000000000);
 	INTP_EXPECT(read_portable(i) == 100);
 	intp_portable_cleanup();
 	target.cgroup_path = NULL;
@@ -1569,6 +2297,7 @@ int main(void)
 	if (begin_fake_files() != 0)
 		return INTP_TEST_END();
 
+	put("/proc/self/schedstat", "7 7 7\n");
 	test_cpu_system();
 	test_cpu_root();
 	test_cpu_cgroup();
@@ -1589,7 +2318,13 @@ int main(void)
 	test_blk_cgroup();
 	test_blk_cgroup_parts();
 	test_steal();
-	test_short_threads();
+	test_missing_threads();
+	test_threads_in_scan();
+	test_steady_load();
+	test_thread_times();
+	test_rare_threads();
+	test_late_threads();
+	test_missing_in_cgroup();
 	test_threads();
 	test_portable_disabled();
 

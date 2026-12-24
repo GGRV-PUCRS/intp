@@ -705,6 +705,23 @@ int procutil_process_has_ended(pid_t pid)
 	return ended(pid, &threads) && threads <= 1;
 }
 
+long procutil_last_pid(void)
+{
+	FILE *f = procutil_open("/proc/loadavg");
+	struct statfs fs;
+	long pid = -1;
+
+	if (!f)
+		return -1;
+	/* A container can have a file of its own there (lxcfs), which is not
+	 * always up to date. */
+	if (fstatfs(fileno(f), &fs) != 0 || fs.f_type != PROC_SUPER_MAGIC ||
+	    fscanf(f, "%*s %*s %*s %*s %ld", &pid) != 1)
+		pid = -1;
+	fclose(f);
+	return pid;
+}
+
 int procutil_read_proc_stat(pid_t pid, unsigned long *utime,
 			    unsigned long *stime)
 {
