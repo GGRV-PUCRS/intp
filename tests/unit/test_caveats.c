@@ -385,6 +385,8 @@ int main(void)
 
 	INTP_EXPECT_STREQ(said(), "");
 	test_kernel();
+	/* The directory is gone by now, so nothing here is of this host. */
+	procutil_set_root(root);
 	INTP_EXPECT_STREQ(said(), "");
 
 	/* Of the whole host, although there is a target. */
@@ -567,7 +569,6 @@ int main(void)
 
 	/* Without its own io controller a cgroup has nothing by which the
 	 * kernel tells whose data it writes back. */
-	procutil_set_root(root);
 	use("blk", "ebpf_svctm", "cgroup");
 	INTP_EXPECT_STREQ(said(), "");
 	ctx.target.cgroup_path = "/nonexistent";
