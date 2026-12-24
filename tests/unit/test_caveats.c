@@ -75,6 +75,7 @@ static const char *said(void)
 	"read 0 or far too much (eBPF measures it"
 #define BY_TICK	       TICK ")\n"
 #define BY_TICK_OF_ONE TICK ", but blk only of all disks)\n"
+#define BY_TICK_UNSEEN TICK ", but not the I/O of zram, pmem and RAM disks)\n"
 #define SEVERAL	       "when several requests start at the same moment after a pause\n"
 #define SEVERAL_PARTITIONS                                                  \
 	"intp: blk: too low while several partitions of a disk are in use " \
@@ -149,6 +150,15 @@ static void test_kernel(void)
 	INTP_EXPECT_STREQ(
 		said(), "intp: nets, blk: " BY_TICK_OF_ONE SEVERAL_PARTITIONS);
 	use("nets", NULL, NULL);
+	static const char *const without_requests[] = {"zram0", "pmem0s",
+						       "ram0"};
+
+	for (int i = 0; i < 3; i++) {
+		ctx.target.disk = without_requests[i];
+		INTP_EXPECT_STREQ(
+			said(),
+			"intp: blk: " BY_TICK_UNSEEN SEVERAL_PARTITIONS);
+	}
 	ctx.target.disk = "dm-0";
 	INTP_EXPECT_STREQ(said(), tick_of_one);
 
@@ -186,6 +196,30 @@ static void test_kernel(void)
 	ctx.target.disk = "sda";
 	INTP_EXPECT_STREQ(said(), "intp: blk: of all disks, --disk does not "
 				  "pick one (it does with --engine=stable)\n");
+	/* --force-backend goes before --engine. */
+	size_t m = 0;
+
+	while (strcmp(intp_core_metric_short_names[m], "blk") != 0)
+		m++;
+	ctx.sel[m].forced = ctx.sel[m].active;
+	INTP_EXPECT_STREQ(said(), "intp: blk: of all disks, --disk does not "
+				  "pick one\n");
+	/* That one did not start, and another one took its place. */
+	static const struct intp_core_backend other = {.metric = "blk",
+						       .id = "sysfs"};
+
+	ctx.sel[m].forced = &other;
+	INTP_EXPECT_STREQ(said(), "intp: blk: of all disks, --disk does not "
+				  "pick one (it does with --engine=stable)\n");
+	ctx.sel[m].forced = NULL;
+	ctx.target.disk = "zram0";
+	INTP_EXPECT_STREQ(said(), "intp: blk: of all disks but zram and RAM "
+				  "disks, --disk does not pick one (it does "
+				  "with --engine=stable)\n");
+	ctx.target.disk = "ram0";
+	INTP_EXPECT_STREQ(said(), "intp: blk: of all disks but zram and RAM "
+				  "disks, --disk does not pick one\n");
+	ctx.target.disk = "sda";
 	use("nets", NULL, NULL);
 	ctx.target.n_pids = 1;
 	ctx.opts.target.kind = INTP_TARGET_PID;
@@ -213,6 +247,22 @@ static void test_kernel(void)
 	ctx.target.disk = "";
 	INTP_EXPECT_STREQ(said(), "");
 	ctx.target.disk = NULL;
+
+	/* A pmem disk has no requests for the BPF programs. */
+	static const char unseen[] =
+		"intp: blk: without the pmem disks, whose I/O the BPF programs "
+		"do not see\n";
+
+	put("/sys/block/sda/dev", "8:0\n");
+	put("/sys/block/zram0/dev", "251:0\n");
+	use("blk", "ebpf_svctm", "system");
+	INTP_EXPECT_STREQ(said(), "");
+	put("/sys/block/pmem1s/dev", "259:0\n");
+	INTP_EXPECT_STREQ(said(), unseen);
+	use("blk", "ebpf_svctm", "cgroup");
+	INTP_EXPECT_STREQ(said(), unseen);
+	use("blk", "diskstats", "system");
+	INTP_EXPECT_STREQ(said(), blk);
 	use("blk", NULL, NULL);
 	use("nets", "procfs_softirq", "system");
 	INTP_EXPECT_STREQ(said(), "intp: nets: " BY_TICK);
@@ -378,6 +428,14 @@ int main(void)
 	INTP_EXPECT_STREQ(said(), "intp: netp: of all interfaces, --iface does "
 				  "not pick one (it does with "
 				  "--engine=stable)\n");
+	size_t n = 0;
+
+	while (strcmp(intp_core_metric_short_names[n], "netp") != 0)
+		n++;
+	ctx.sel[n].forced = ctx.sel[n].active;
+	INTP_EXPECT_STREQ(said(), "intp: netp: of all interfaces, --iface does "
+				  "not pick one\n");
+	ctx.sel[n].forced = NULL;
 	ctx.target.n_pids = 1;
 	ctx.opts.target.kind = INTP_TARGET_PID;
 	INTP_EXPECT_STREQ(said(), "intp: netp, nets, cpu: of the whole host, "
@@ -509,6 +567,7 @@ int main(void)
 
 	/* Without its own io controller a cgroup has nothing by which the
 	 * kernel tells whose data it writes back. */
+	procutil_set_root(root);
 	use("blk", "ebpf_svctm", "cgroup");
 	INTP_EXPECT_STREQ(said(), "");
 	ctx.target.cgroup_path = "/nonexistent";
@@ -519,6 +578,7 @@ int main(void)
 	INTP_EXPECT_STREQ(said(), "");
 	ctx.target.cgroup_path = NULL;
 	use("blk", NULL, NULL);
+	procutil_set_root("");
 
 	/* The portable ones, where the kernel has the file. */
 	size_t i = 0;

@@ -15,6 +15,7 @@
 
 #include <sys/stat.h>
 
+#include <dirent.h>
 #include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -692,22 +693,29 @@ static bool is_by_tick(const struct intp_ctx *ctx,
 /* When b counts all disks or interfaces although one is given, or only one
  * disk although none is. */
 static void print_all_counted(FILE *f, const struct intp_ctx *ctx,
-			      const struct intp_core_backend *b)
+			      const struct intp_core_selection *sel)
 {
 	static const char stable[] = " (it does with --engine=stable)";
+	const struct intp_core_backend *b = sel->active;
 	const char *scope = b->scope ? b->scope : "";
 	bool blk = strcmp(b->metric, "blk") == 0;
 	bool netp = strcmp(b->metric, "netp") == 0;
 	bool disk = ctx->target.disk && ctx->target.disk[0];
 	bool iface = ctx->target.iface && ctx->target.iface[0];
-	bool host = strcmp(scope, "system") == 0;
+	/* --force-backend goes before --engine. */
+	bool host = strcmp(scope, "system") == 0 && sel->forced != b;
+	/* A backend that counts all disks leaves these out, and none counts a
+	 * RAM disk. */
+	bool ram = disk && strncmp(ctx->target.disk, "ram", 3) == 0;
+	bool zram = disk && strncmp(ctx->target.disk, "zram", 4) == 0;
 	char first[64];
 
 	if (blk && disk && !is_blk_by_kernel(b))
 		fprintf(f,
-			"intp: blk: of all disks, --disk does not pick "
+			"intp: blk: of all disks%s, --disk does not pick "
 			"one%s\n",
-			host ? stable : "");
+			ram || zram ? " but zram and RAM disks" : "",
+			host && !ram ? stable : "");
 	if (blk && !disk && strcmp(b->id, "sysfs") == 0 &&
 	    detect_default_disk(first, sizeof(first)) == 0)
 		fprintf(f, "intp: blk: only of %s (--disk picks another one)\n",
@@ -725,10 +733,28 @@ static void print_all_counted(FILE *f, const struct intp_ctx *ctx,
 				: "");
 }
 
+/* The BPF programs count requests, which a pmem disk does not have. Nor do
+ * zram and RAM disks, but without --disk no backend counts these. */
+static void print_pmem(FILE *f, const struct intp_core_backend *b)
+{
+	DIR *d = strcmp(b->id, "ebpf_svctm") == 0
+			 ? procutil_opendir("/sys/block")
+			 : NULL;
+	bool any = false;
+
+	for (struct dirent *e; d && !any && (e = readdir(d));)
+		any = strncmp(e->d_name, "pmem", 4) == 0;
+	if (d)
+		closedir(d);
+	if (any)
+		fprintf(f, "intp: blk: without the pmem disks, whose I/O the "
+			   "BPF programs do not see\n");
+}
+
 static void print_by_tick(FILE *f, const struct intp_ctx *ctx)
 {
-	const char *disk = ctx->target.disk;
-	bool any = false, one_disk = false;
+	const char *disk = ctx->target.disk, *but = "";
+	bool any = false;
 
 	for (size_t m = 0; m < INTP_CORE_METRICS_COUNT; m++) {
 		const struct intp_core_backend *b = ctx->sel[m].active;
@@ -738,14 +764,20 @@ static void print_by_tick(FILE *f, const struct intp_ctx *ctx)
 		fprintf(f, "%s%s",
 			any ? ", " : "intp: ", intp_core_metric_short_names[m]);
 		any = true;
-		one_disk |= is_blk_by_kernel(b) && disk && disk[0];
+		if (is_blk_by_kernel(b) && disk && disk[0])
+			but = strncmp(disk, "zram", 4) == 0 ||
+					      strncmp(disk, "pmem", 4) == 0 ||
+					      strncmp(disk, "ram", 3) == 0
+				      ? ", but not the I/O of zram, pmem and "
+					"RAM disks"
+				      : ", but blk only of all disks";
 	}
 	if (any)
 		fprintf(f,
 			": by the clock tick of the kernel: short work in step "
 			"with it can read 0 or far too much (eBPF measures "
 			"it%s)\n",
-			one_disk ? ", but blk only of all disks" : "");
+			but);
 }
 
 /* When the kernel does not bring the CPU time of all tasks up to date in time
@@ -774,7 +806,8 @@ void intp_core_print_caveats(FILE *f, const struct intp_ctx *ctx)
 		if (!b)
 			continue;
 		print_guess(f, &ctx->target, metric, b->id);
-		print_all_counted(f, ctx, b);
+		print_all_counted(f, ctx, &ctx->sel[m]);
+		print_pmem(f, b);
 		/* The raw codes, which are for Intel, count the same. */
 		if (strcmp(metric, "llcmr") == 0 && family &&
 		    strcmp(family, "ll_read") != 0)
