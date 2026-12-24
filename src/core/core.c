@@ -599,11 +599,43 @@ static void print_guess(FILE *f, const struct intp_core_target *t,
 			detect_memory_bandwidth_source());
 }
 
+/* While a CPU has counters of a cgroup, the kernel does extra work at each
+ * change of cgroup there, which changes a load that goes idle very often
+ * (ADR-0021). */
+static void print_cgroup_counters(FILE *f, const struct intp_ctx *ctx)
+{
+	bool any = false;
+
+	for (size_t m = 0; m < INTP_CORE_METRICS_COUNT; m++) {
+		const struct intp_core_backend *b = ctx->sel[m].active;
+
+		if (!b ||
+		    strcmp(intp_core_metric_short_names[m], "llcmr") != 0 ||
+		    strcmp(b->id, "cgroup") != 0)
+			continue;
+		fprintf(f, "intp: llcmr");
+		any = true;
+	}
+	for (size_t i = 0; ctx->portable_enabled && i < intp_portable_count();
+	     i++) {
+		const char *id = intp_portable_backend(i);
+
+		if (!id || strcmp(id, "membw_cgroup") != 0)
+			continue;
+		fprintf(f, "%smembw_est", any ? ", " : "intp: ");
+		any = true;
+	}
+	if (any)
+		fprintf(f, ": the counters can change a network load, and then "
+			   "read too low\n");
+}
+
 void intp_core_print_caveats(FILE *f, const struct intp_ctx *ctx)
 {
 	const char *family = intp_llcmr_event_family();
 
 	print_host_metrics(f, ctx);
+	print_cgroup_counters(f, ctx);
 	for (size_t m = 0; m < INTP_CORE_METRICS_COUNT; m++) {
 		const struct intp_core_backend *b = ctx->sel[m].active;
 		const char *metric = intp_core_metric_short_names[m];

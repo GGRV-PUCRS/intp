@@ -155,6 +155,12 @@ int main(void)
 			  "intp: llcmr: from the generic cache events, not "
 			  "comparable with other hosts\n");
 	intp_core_set_llcmr_family("ll_read");
+	/* The counters of a cgroup change some loads. */
+	use("llcmr", "cgroup", "cgroup");
+	INTP_EXPECT_STREQ(said(), "intp: llcmr: the counters can change a "
+				  "network load, and then read too low\n");
+	use("llcmr", "perf_hwcache", NULL);
+	INTP_EXPECT_STREQ(said(), "");
 	use("llcocc", "proxy_from_miss_ratio", NULL);
 	INTP_EXPECT_STREQ(said(), "intp: llcocc: repeats llcmr, it is not the "
 				  "occupancy of the cache\n");
