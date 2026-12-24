@@ -129,16 +129,22 @@ if get_option('with_examples')
              args: ['-c', '''
                 BIN=@0@
                 DIR=@1@
-                OUT=$($BIN --plugin-dir "$DIR" -i 50ms -d 160ms -f jsonl 2>/dev/null)
+                run() { # sets OUT; an error of intp is one of the test
+                        OUT=$($BIN --plugin-dir "$DIR" "$@") || exit 1
+                }
+                run -i 50ms -d 160ms -f jsonl
                 echo "$OUT" | grep -q '"app.hello.tick":0' || exit 1
                 # Its metric is enough to run.
                 NONE=$(printf -- '--disable-metric=%s ' netp nets blk mbw llcmr llcocc cpu)
-                $BIN --plugin-dir "$DIR" --enable-plugin hello-world $NONE -i 20ms -d 1ms -f jsonl | grep -q "app.hello.tick" || exit 1
-                $BIN --plugin-dir "$DIR" --disable-plugin hello-world -i 20ms -d 1ms -f jsonl 2>/dev/null | grep -q "app.hello.tick" && exit 1
+                run --enable-plugin hello-world $NONE -i 20ms -d 1ms -f jsonl
+                echo "$OUT" | grep -q "app.hello.tick" || exit 1
+                run --disable-plugin hello-world -i 20ms -d 1ms -f jsonl
+                echo "$OUT" | grep -q "app.hello.tick" && exit 1
                 schema() {
                         n=$1
                         shift
-                        $BIN --plugin-dir "$DIR" --enable-plugin hello-world --print-schema "$@" | @2@ -c "
+                        run --enable-plugin hello-world --print-schema "$@"
+                        echo "$OUT" | @2@ -c "
 import json, sys
 m = json.load(sys.stdin)['metrics']
 sys.exit(len(m) != $n or m['app.hello.tick']['plugin'] != 'hello-world')"
@@ -146,7 +152,7 @@ sys.exit(len(m) != $n or m['app.hello.tick']['plugin'] != 'hello-world')"
                 schema 8 || exit 1
                 schema 16 --experimental --portable-metrics || exit 1
                 for list in --enable-plugin --disable-plugin; do
-                        ERR=$($BIN --plugin-dir "$DIR" $list hello-world,hello-world,nope --print-schema 2>&1 >/dev/null)
+                        ERR=$($BIN --plugin-dir "$DIR" $list hello-world,hello-world,nope --print-schema 2>&1 >/dev/null) || exit 1
                         echo "$ERR" | grep -q -e "$list nope: no such plugin" || exit 1
                         echo "$ERR" | grep -q hello-world && exit 1
                 done

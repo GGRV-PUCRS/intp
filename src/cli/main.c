@@ -531,7 +531,8 @@ static void add_name(const char **list, const char *name)
 }
 
 /* The same for each name of a comma-separated list (e.g. --enable-plugin
- * a,b). The copy of the option is never freed. */
+ * a,b). The copy of the option is never freed, so the list is static: else a
+ * leak sanitizer reports the copy when main() returns. */
 static void add_names(const char **list, const char *option)
 {
 	char *save = NULL, *copy = strdup(option);
@@ -709,8 +710,8 @@ int main(int argc, char *argv[])
 	const char *disabled_backends[MAX_NAMES + 1] = {NULL};
 	const char *disabled_metrics[MAX_NAMES + 1] = {NULL};
 	const char *plugin_dirs[MAX_NAMES + 1] = {NULL};
-	const char *enabled_plugins[MAX_NAMES + 1] = {NULL};
-	const char *disabled_plugins[MAX_NAMES + 1] = {NULL};
+	static const char *enabled_plugins[MAX_NAMES + 1];
+	static const char *disabled_plugins[MAX_NAMES + 1];
 	struct intp_core_force forces[MAX_NAMES];
 	struct intp_core_extras extras = {0};
 	static pid_t pid_list[INTP_CORE_MAX_PIDS + 1]; /* 1 more: too many */
