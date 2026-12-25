@@ -335,8 +335,9 @@ test('cli/caveats',
      depends: intp_exe,
 )
 
-# When no process of the target is left, there is nothing to measure any more,
-# and intp says so once.
+# When no process of the target is left, there is nothing to measure any more.
+# intp says so once, and gives no value for it. Through 0.12.0 cpu went on
+# with 0.
 test('cli/target-ended',
      find_program('sh'),
      args: ['-c', '''
@@ -350,6 +351,23 @@ test('cli/target-ended',
         [ "$(said $pid 2s)" -eq 1 ] || exit 1
         sleep 60 & pid=$!
         [ "$(said $pid,$$ 500ms)" -eq 0 ] || exit 1
+        # No value from the second sample without it on.
+        silent() {
+                @0@ --experimental --portable-metrics --pid $1 -f prometheus \
+                                -i 50ms -d 1s 2>/dev/null |
+                        { read -r line; kill $1; cat; } |
+                        awk '/^intp_target_up/ { if ($2) up++; else gone++ }
+                             /^intp_(cpu_ratio|schedlat|psp)/ {
+                                     if (gone > 1) after++; else before++ }
+                             END { exit !(up && before && gone > 1 && !after) }'
+        }
+        sleep 60 & silent $! || exit 1
+        # Its parent does not collect it: it stays in /proc.
+        set -- $(sh -c 'sleep 60 >/dev/null & echo $! $$
+                        exec sleep 60 >/dev/null' &)
+        silent $1; rc=$?
+        kill $2
+        exit $rc
      '''.format(meson.project_build_root() / 'src/cli/intp')],
      suite: 'integration',
      depends: intp_exe,

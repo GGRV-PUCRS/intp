@@ -67,6 +67,8 @@ static int prom_emit(struct intp_plugin_ctx *ctx,
 		"# TYPE intp_build_info gauge\n"
 		"intp_build_info{version=\"%s\",schema=\"%s\"} 1\n",
 		INTP_VERSION, INTP_SCHEMA_VERSION_STR);
+	if (ot.up >= 0)
+		fprintf(g_out, INTP_PROM_TARGET_UP, labels, ot.up);
 
 	for (size_t i = 0; i < sample->values_len; i++) {
 		const struct intp_metric_value *v = &sample->values[i];

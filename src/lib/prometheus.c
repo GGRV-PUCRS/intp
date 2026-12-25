@@ -83,6 +83,7 @@ struct prom_snapshot {
 	} v[SNAP_MAX];
 	struct timespec taken; /* CLOCK_REALTIME of the last sample */
 	int have_sample;
+	int target_up; /* of struct intp_output_target */
 };
 
 struct prom_serve_state {
@@ -100,6 +101,7 @@ static void *prom_sampler_main(void *arg)
 	struct prom_serve_state *st = arg;
 
 	while (!st->sampler_stop) {
+		struct intp_output_target ot;
 		struct intp_sample s;
 		int rc = intp_sample(st->ctx, &s);
 
@@ -107,6 +109,7 @@ static void *prom_sampler_main(void *arg)
 			continue;
 		if (rc)
 			break; /* -ENODEV etc.: leave the last snapshot */
+		intp_core_output_target(&ot);
 
 		pthread_mutex_lock(&st->snap.lock);
 		st->snap.n = 0;
@@ -140,6 +143,7 @@ static void *prom_sampler_main(void *arg)
 		}
 		st->snap.taken = s.ts;
 		st->snap.have_sample = 1;
+		st->snap.target_up = ot.up;
 		pthread_mutex_unlock(&st->snap.lock);
 	}
 	return NULL;
@@ -264,6 +268,9 @@ static char *prom_render_metrics(struct prom_serve_state *st, size_t *out_len)
 			"intp_scrape_staleness_seconds%s %.3f\n",
 			st->inst_label, age < 0 ? 0.0 : age);
 	}
+	if (!rc && st->snap.have_sample && st->snap.target_up >= 0)
+		rc = prom_buf_appendf(&b, INTP_PROM_TARGET_UP, st->full_label,
+				      st->snap.target_up);
 
 	for (size_t i = 0; i < st->snap.n && !rc; i++) {
 		char sname[INTP_PROM_NAME_LEN], help[INTP_PROM_HELP_LEN];

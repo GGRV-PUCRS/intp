@@ -118,9 +118,10 @@ int main(void)
 		 "42");
 	HAS(out, "intp_steal_percent{"); /* PERCENT suffix, int64 below */
 	HAS(out, "} -7");
-	HASNT(out, "intp_blk"); /* NONE omitted */
-	HASNT(out, "intp_mbw"); /* NaN omitted */
-	HASNT(out, "_value");	/* no "value" suffix leaked into a name */
+	HASNT(out, "intp_blk");	      /* NONE omitted */
+	HASNT(out, "intp_mbw");	      /* NaN omitted */
+	HASNT(out, "_value");	      /* no "value" suffix leaked into a name */
+	HASNT(out, "intp_target_up"); /* the whole host is no target */
 
 	/* U+FFFD for a byte that is not UTF-8. */
 	s.host = "\xe9t\xc3\xa9";

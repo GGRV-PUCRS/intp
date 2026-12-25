@@ -108,6 +108,8 @@ struct intp_output_target {
 	const char *kind;   /* "system" | "pid" | "cgroup" | "vm" */
 	long pid;	    /* > 0 only when kind == "pid" */
 	const char *cgroup; /* non-NULL only when a cgroup path is bound */
+	int up; /* whether its cgroup is there, or any of its processes; -1
+		 * when it is not made of these */
 };
 int intp_core_output_target(struct intp_output_target *out);
 
@@ -350,6 +352,8 @@ struct intp_ctx {
 	bool deadline_armed;
 	double readings_sec; /* that those of the last sample took */
 	int n_ended;	     /* of the target.pids, from the first one on */
+	bool target_gone;    /* no cgroup or process of the target is there */
+	bool told_gone;	     /* and intp has said so */
 
 	/* The portable-metrics provider is active for this ctx (requires
 	 * opts.experimental AND extras->portable_metrics; ADR-0008/0009). */
@@ -436,6 +440,10 @@ struct intp_serve_opts {
 };
 int intp_core_serve_prometheus_ex(struct intp_ctx *ctx,
 				  const struct intp_serve_opts *opts);
+
+/* What the values of a backend are of: "system", "pid", "cgroup" or "vm". */
+const char *intp_core_scope(const struct intp_ctx *ctx,
+			    const struct intp_core_backend *b);
 
 /* Registry helpers (also used by the unit tests). */
 int intp_core_registry_build(struct intp_ctx *ctx);

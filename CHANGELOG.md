@@ -17,6 +17,9 @@ in any minor release and will be flagged in the relevant section below.
   for `intp --serve`, fed by Prometheus: one for a host, and one for its
   services, each measured by an `intp` of its own. The scrape config and the
   files that set up Grafana are there too.
+- With a cgroup or processes as the target, `--serve` and `--format prometheus`
+  have the series `intp_target_up`: 0 while the cgroup, or every process, is
+  gone.
 
 ### Changed
 
@@ -40,6 +43,12 @@ in any minor release and will be flagged in the relevant section below.
   `sys-fs-resctrl.mount`, which is installed with it. Nothing mounts it at
   boot: `llcocc` then repeated `llcmr`, and with `User=root` systemd ended intp
   again and again, since intp tried to mount it, which the unit forbids.
+- When all processes of the target had ended, `cpu` read 0 from then on, like
+  that of a process at rest, next to counters of what the processes had started.
+  After the sample in which they end, no metric of the processes has a value any
+  more: `--cgroup` measures what they started, too. When the cgroup of the target
+  goes, intp says so: up to now only the metrics of the whole host went on,
+  without a word.
 - `intp_sample_find()` returned a metric without a value too, which a program
   then read as 0. It returns NULL, as `intp/metrics.h` says.
 

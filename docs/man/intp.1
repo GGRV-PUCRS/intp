@@ -71,7 +71,7 @@ with a message, and one that \fI/proc\fR hides from the user (its
 Profile every process whose \fI/proc/<pid>/comm\fR equals \fINAME\fR when
 intp starts. One that starts later does not count: for a service that
 restarts, use \fB\-\-cgroup\fR. When all processes of the target have ended,
-intp says so on standard error.
+intp says so on standard error, and only the metrics of the whole host go on.
 \fB\-\-pids\fR and \fB\-\-comm\fR take up to 4096 processes; for more,
 use a cgroup.
 .TP

@@ -649,9 +649,13 @@ The full hardware compatibility matrix is in
   running could read 0. The processes are those that exist when intp starts,
   also with `--comm`. `cpu` has no value for the sample in which one of them
   ends, and intp says when all have ended: a service that restarts needs `-c`.
+  From the next sample on only the metrics of the whole host have a value, also
+  when something that the processes started still runs, which `-c` measures.
+  Through 0.12.0 `cpu` went on with 0, and those that come from counters with
+  what the processes had started, or with 0.
   Another program that gets the ID of one that has ended is not measured,
   unless it gets it within the same interval.
-  The two counters and the resctrl group also follow the
+  Up to then the two counters and the resctrl group also follow the
   threads and processes that the target creates later. When a thread starts
   while the counters open, intp opens them again. After eight times, which
   takes a program that starts threads all the time, it goes on with a message
@@ -685,12 +689,12 @@ The full hardware compatibility matrix is in
   `psp` and the counters per thread are unavailable. So is `schedlat`, or
   it comes from the PSI of the cgroup when such a thread is there at the
   start. A cgroup that
-  is removed and created again, as when a service or a container restarts,
+  is removed and created again under the same path, as when a service restarts,
   goes on being measured. What is read per cgroup is unavailable while it is
-  gone and in the first sample after that. The CPU time and the I/O of the
-  root cgroup are those of the host, so `cpu` reads as without a target.
-  Without eBPF so does `blk`, `schedlat` comes from PSI, and `psp` is
-  unavailable.
+  gone, which intp says the first time, and in the first sample after that. The
+  CPU time and the I/O of the root cgroup are those of the host, so `cpu` reads
+  as without a target. Without eBPF so does `blk`, `schedlat` comes from PSI,
+  and `psp` is unavailable.
   A cgroup v1 directory is measured
   without eBPF, which knows the cgroups of v2 only. Without the `cpuacct`
   controller its `cpu` and `psp` are unavailable, and `schedlat` is that of

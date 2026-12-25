@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT
 """serve.py INTP DASHBOARD...: --serve says that it serves once it answers, does
-not say it when it cannot, and ends with a signal. Each dashboard asks for all
-core metrics, and for nothing that intp does not export."""
+not say it when it cannot, and ends with a signal. Its page says when the target
+is gone. Each dashboard asks for all core metrics, and for nothing that intp
+does not export."""
 
+import atexit
 import http.client
 import json
 import os
@@ -12,6 +14,7 @@ import signal
 import socket
 import subprocess
 import sys
+import tempfile
 import time
 
 
@@ -23,10 +26,17 @@ def bound(port=0):
     return s
 
 
+def start(*command, **how):
+    """A program that ends with this one at the latest."""
+    program = subprocess.Popen(command, **how)
+    atexit.register(program.kill)
+    return program
+
+
 def serve(port, *options):
-    return subprocess.Popen(
-        [sys.argv[1], "-i", "20ms", f"--serve=prometheus://127.0.0.1:{port}",
-         *options], stderr=subprocess.PIPE, text=True)
+    return start(sys.argv[1], "-i", "20ms",
+                 f"--serve=prometheus://127.0.0.1:{port}", *options,
+                 stderr=subprocess.PIPE, text=True)
 
 
 def serving(port, *options, before=""):
@@ -40,6 +50,26 @@ def serving(port, *options, before=""):
     if before not in said:
         sys.exit(f"no {before!r} before it serves: {said!r}")
     return intp
+
+
+def page(port, ready):
+    """The metrics, once they are `ready`: at first there is no sample yet."""
+    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=60)
+    end = time.monotonic() + 20
+    while True:
+        conn.request("GET", "/metrics")
+        text = conn.getresponse().read().decode()
+        if ready(text):
+            return text
+        if time.monotonic() > end:
+            sys.exit(f"never ready: {text}")
+        time.sleep(0.01)
+
+
+def stop(intp):
+    intp.send_signal(signal.SIGTERM)
+    if intp.wait(timeout=60):
+        sys.exit(f"exit {intp.returncode} after SIGTERM")
 
 
 try:
@@ -68,26 +98,49 @@ if intp.returncode != 1 or "no metric can be measured" not in said:
 # Up to 0.11.0 intp could miss a signal that came right after the message.
 end = time.monotonic() + 1
 while time.monotonic() < end:
-    intp = serving(port)
-    intp.send_signal(signal.SIGTERM)
-    if intp.wait(timeout=60):
-        sys.exit(f"exit {intp.returncode} after SIGTERM")
+    stop(serving(port))
 
 intp = serving(port, f"--pid={os.getpid()}",
                before=": of the whole host, not only of the target")
-try:
-    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=60)
-    page = ""
-    end = time.monotonic() + 60
-    while "intp_scrape_staleness_seconds" not in page:  # no sample yet
-        if time.monotonic() > end:
-            sys.exit(f"serving, but without the metrics: {page!r}")
-        conn.request("GET", "/metrics")
-        page = conn.getresponse().read().decode()
-finally:
-    intp.send_signal(signal.SIGTERM)
-if intp.wait(timeout=60):
-    sys.exit(f"exit {intp.returncode} after SIGTERM")
+served = page(port, lambda text: "intp_scrape_staleness_seconds" in text)
+stop(intp)
+
+
+def target_up(is_up):
+    """Whether a page says so, and has the CPU of the target only then."""
+    return lambda text: (
+        re.search(r"^intp_target_up\{.*\} (\d)$", text, re.M) or "  ")[1] == \
+        str(int(is_up)) and ("\nintp_cpu_ratio{" in text) == is_up
+
+
+# A process ends for good, and a cgroup can come back.
+child = start("sleep", "600")
+intp = serving(port, f"--pid={child.pid}")
+page(port, target_up(True))
+child.kill()
+child.wait()
+page(port, target_up(False))
+stop(intp)
+with tempfile.TemporaryDirectory() as top:
+    cgroup = os.path.join(top, "x.service")
+
+    def create():
+        os.mkdir(cgroup)
+        for name, text in ("cgroup.procs", ""), ("cpu.stat", "usage_usec 9\n"):
+            with open(os.path.join(cgroup, name), "w", encoding="ascii") as f:
+                f.write(text)
+
+    create()
+    intp = serving(port, f"--cgroup={cgroup}")
+    page(port, target_up(True))
+    os.rename(cgroup, cgroup + ".old")
+    page(port, target_up(False))
+    create()
+    page(port, target_up(True))
+    stop(intp)
+    said = intp.stderr.read()
+    if said.count("the cgroup of the target is gone") != 1:
+        sys.exit(f"the cgroup was gone once: {said!r}")
 
 # In a dashboard, a name that intp does not have looks like a metric that the
 # host cannot provide. This host may not provide all of the core metrics, but
@@ -96,8 +149,8 @@ schema = json.loads(subprocess.check_output([sys.argv[1], "--print-schema"]))
 ratios = {f"intp_{name.rpartition('.')[2]}_{m['unit']}"
           for name, m in schema["metrics"].items()
           if name.startswith("system.interference.")}
-exported = set(re.findall(r"^# TYPE (\S+)", page, re.M))
-here = int(re.search(r"^intp_metrics_implemented.* (\d+)$", page, re.M)[1])
+exported = set(re.findall(r"^# TYPE (\S+)", served, re.M))
+here = int(re.search(r"^intp_metrics_implemented.* (\d+)$", served, re.M)[1])
 if len(ratios & exported) != here:
     sys.exit(f"{here} core metrics, but {ratios & exported} of {ratios}")
 exported |= ratios

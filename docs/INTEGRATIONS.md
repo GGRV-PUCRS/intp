@@ -51,6 +51,11 @@ host cannot provide is left out, never exported as 0, and
 `intp_scrape_staleness_seconds` is the age of the sample, and
 `intp_build_info` carries the version and the schema.
 
+With a cgroup or processes as the target, `intp_target_up` is 1 while the cgroup
+or any of the processes is there, and then 0. The sample in which it becomes 0
+can still have the metrics of the target, for the time up to the end. After it
+they are left out, and those of the whole host go on.
+
 ### Grafana
 
 [`integrations/grafana/`](https://github.com/GGRV-PUCRS/intp/tree/main/integrations/grafana)

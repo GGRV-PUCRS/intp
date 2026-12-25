@@ -469,6 +469,12 @@ static const char *target_scope(const struct intp_core_target *t)
 	return t->n_pids > 0 ? "pid" : "system";
 }
 
+const char *intp_core_scope(const struct intp_ctx *ctx,
+			    const struct intp_core_backend *b)
+{
+	return b->scope ? b->scope : target_scope(&ctx->target);
+}
+
 /* --print-schema: the mbw normalization ceiling and where it came from,
  * so a fallback ceiling (across-intp C34) is visible up front. */
 static void print_mbw_ceiling(FILE *f, const struct intp_ctx *ctx)
@@ -545,10 +551,8 @@ static void print_host_metrics(FILE *f, const struct intp_ctx *ctx)
 		return;
 	for (size_t m = 0; m < INTP_CORE_METRICS_COUNT; m++) {
 		const struct intp_core_backend *b = ctx->sel[m].active;
-		const char *scope =
-			b && b->scope ? b->scope : target_scope(&ctx->target);
 
-		if (!b || strcmp(scope, "system") != 0)
+		if (!b || strcmp(intp_core_scope(ctx, b), "system") != 0)
 			continue;
 		fprintf(f, "%s%s",
 			any ? ", " : "intp: ", intp_core_metric_short_names[m]);
@@ -875,6 +879,7 @@ int intp_core_output_target(struct intp_output_target *out)
 	out->kind = "system";
 	out->pid = 0;
 	out->cgroup = NULL;
+	out->up = -1;
 	if (!g_open_ctx)
 		return -1;
 
@@ -886,6 +891,8 @@ int intp_core_output_target(struct intp_output_target *out)
 	if (ctx->opts.target.kind == INTP_TARGET_CGROUP &&
 	    ctx->cgroup_path_buf[0])
 		out->cgroup = ctx->cgroup_path_buf;
+	if (ctx->target.cgroup_path || ctx->target.n_pids > 0)
+		out->up = !ctx->target_gone;
 	return 0;
 }
 
@@ -978,8 +985,7 @@ int intp_core_print_schema(struct intp_ctx *ctx, int fd)
 			fprintf(f, "      \"model\": \"%s\",\n",
 				b->model ? b->model : "unspecified");
 			fprintf(f, "      \"scope\": \"%s\",\n",
-				b->scope ? b->scope
-					 : target_scope(&ctx->target));
+				intp_core_scope(ctx, b));
 			const char *metric = intp_core_metric_short_names[m];
 			const char *family = intp_llcmr_event_family();
 

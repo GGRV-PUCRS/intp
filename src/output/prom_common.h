@@ -47,4 +47,12 @@ char *intp_prom_escape_help(char *dst, size_t cap, const char *src);
 size_t intp_prom_labels(char *dst, size_t cap, const char *host,
 			const char *target_kind, const char *cgroup, long pid);
 
+/* The series of a target, when it is a cgroup or processes: a format for that
+ * label block and `up` of struct intp_output_target. */
+#define INTP_PROM_TARGET_UP                                               \
+	"# HELP intp_target_up 1 while the cgroup of the target, or any " \
+	"of its processes, is there; else 0.\n"                           \
+	"# TYPE intp_target_up gauge\n"                                   \
+	"intp_target_up%s %d\n"
+
 #endif /* INTP_OUTPUT_PROM_COMMON_H */

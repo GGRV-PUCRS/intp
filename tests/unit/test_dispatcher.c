@@ -2,10 +2,11 @@
 /*
  * test_dispatcher.c — sampling pipeline: ratio conversion, frozen
  * metric order, unavailable metrics carried as INTP_VALUE_NONE, the
- * first interval, the end of a target process, and the sample-buffer
- * append helpers.
+ * first interval, the end of a target process or cgroup, and the
+ * sample-buffer append helpers.
  */
 
+#include <sys/stat.h>
 #include <sys/wait.h>
 
 #include <errno.h>
@@ -163,6 +164,22 @@ static int reads_nothing(struct intp_ctx *ctx, int samples)
 	return ok;
 }
 
+/* Whether the sample has a value of the target (cpu), and one of the whole host
+ * (mbw); and what the outputs are told of the target. */
+static int has(const struct intp_sample *s, int cpu, int mbw)
+{
+	return !intp_sample_find(s, INTP_METRIC_CPU) == !cpu &&
+	       !intp_sample_find(s, INTP_METRIC_MBW) == !mbw;
+}
+
+static int target_up(void)
+{
+	struct intp_output_target ot;
+
+	intp_core_output_target(&ot);
+	return ot.up;
+}
+
 static pid_t sleeping_child(void)
 {
 	pid_t pid = fork();
@@ -190,6 +207,8 @@ static void test_target_ends(void)
 	const pid_t *now = intp_core_target_get()->pids;
 
 	INTP_EXPECT(now[0] == pids[0] && now[1] == pids[1]);
+	INTP_EXPECT(has(&s, 1, 1));
+	INTP_EXPECT_EQ(target_up(), 1);
 
 	siginfo_t ended;
 
@@ -207,6 +226,7 @@ static void test_target_ends(void)
 	INTP_EXPECT_EQ(intp_sample(ctx, &s), 0);
 	INTP_EXPECT(now[0] == pids[0] && now[1] == INTP_CORE_NO_PID);
 	INTP_EXPECT_EQ(ctx->n_ended, 0);
+	INTP_EXPECT_EQ(target_up(), 1);
 
 	/* No call of a backend takes it for another process. */
 	unsigned long long ns;
@@ -221,14 +241,78 @@ static void test_target_ends(void)
 	INTP_EXPECT_EQ(ctx->target.pids[1], 1);
 	ctx->target.pids[1] = INTP_CORE_NO_PID;
 
-	/* Also when intp has said that none is left. */
+	/* The sample in which the last one ends has what it did up to then. */
 	kill(pids[0], SIGKILL);
 	waitid(P_PID, (id_t)pids[0], &ended, WEXITED | WNOWAIT);
 	INTP_EXPECT_EQ(intp_sample(ctx, &s), 0);
 	INTP_EXPECT(ctx->n_ended == 2 && now[0] == pids[0]);
+	INTP_EXPECT(has(&s, 1, 1));
+	INTP_EXPECT_EQ(target_up(), 0);
+	/* After it nothing is measured of them, which is not 0. What is of the
+	 * whole host goes on. */
+	INTP_EXPECT_EQ(intp_sample(ctx, &s), 0);
+	INTP_EXPECT(has(&s, 0, 1));
+	INTP_EXPECT_EQ(target_up(), 0);
+	/* Also when intp has said that none is left. */
 	waitpid(pids[0], NULL, 0);
 	INTP_EXPECT_EQ(intp_sample(ctx, &s), 0);
 	INTP_EXPECT(now[0] == INTP_CORE_NO_PID);
+	INTP_EXPECT(has(&s, 0, 1));
+	INTP_EXPECT_EQ(target_up(), 0);
+	intp_close(ctx);
+
+	/* Nor in the first sample, when they ended before it. */
+	pids[0] = sleeping_child();
+	extras.n_pids = 1;
+	INTP_EXPECT_EQ(intp_core_open_ex(&opts, &extras, &ctx), 0);
+	kill(pids[0], SIGKILL);
+	waitid(P_PID, (id_t)pids[0], &ended, WEXITED | WNOWAIT);
+	INTP_EXPECT_EQ(intp_sample(ctx, &s), 0);
+	INTP_EXPECT(has(&s, 0, 1));
+	INTP_EXPECT_EQ(target_up(), 0);
+	waitpid(pids[0], NULL, 0);
+	intp_close(ctx);
+}
+
+/* The cgroup of the target is removed, and created again. */
+static void test_target_cgroup_goes(void)
+{
+	char dir[] = "/tmp/intp-test-dispatcher-XXXXXX";
+	char procs[64], stat[64];
+	struct intp_options opts = {
+		.target = {.kind = INTP_TARGET_CGROUP, .cgroup_path = dir},
+		.interval_ms = 20,
+	};
+	struct intp_ctx *ctx = NULL;
+	struct intp_sample s;
+
+	INTP_EXPECT_NOT_NULL(mkdtemp(dir));
+	snprintf(procs, sizeof(procs), "%s/cgroup.procs", dir);
+	snprintf(stat, sizeof(stat), "%s/cpu.stat", dir);
+	for (int i = 0; i < 2; i++) {
+		FILE *f = fopen(procs, "w");
+
+		fclose(f);
+		f = fopen(stat, "w");
+		fputs("usage_usec 1000\n", f);
+		fclose(f);
+		if (!ctx)
+			INTP_EXPECT_EQ(intp_open(&opts, &ctx), 0);
+		/* It has no baseline yet in the first one after a pause. */
+		INTP_EXPECT_EQ(intp_sample(ctx, &s), 0);
+		INTP_EXPECT_EQ(intp_sample(ctx, &s), 0);
+		INTP_EXPECT(has(&s, 1, 1));
+		INTP_EXPECT_EQ(target_up(), 1);
+
+		unlink(procs);
+		unlink(stat);
+		INTP_EXPECT_EQ(rmdir(dir), 0);
+		INTP_EXPECT_EQ(intp_sample(ctx, &s), 0);
+		INTP_EXPECT(has(&s, 0, 1));
+		INTP_EXPECT_EQ(target_up(), 0);
+		INTP_EXPECT_EQ(mkdir(dir, 0700), 0);
+	}
+	rmdir(dir);
 	intp_close(ctx);
 }
 
@@ -394,8 +478,10 @@ int main(void)
 	}
 	accrual_steady = 0;
 
+	INTP_EXPECT_EQ(target_up(), -1);
 	intp_close(ctx);
 	test_target_ends();
+	test_target_cgroup_goes();
 
 	return INTP_TEST_END();
 }
