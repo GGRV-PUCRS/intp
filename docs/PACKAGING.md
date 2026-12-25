@@ -159,8 +159,9 @@ tag, change only `packaging/debian/`, and build with that tarball in
 The PPA follows the releases, with the tag and the orig tarball that go to
 Debian. Only 0.11.0 was left out: the PPA goes from 0.10.2 to 0.12.0.
 
-Human-gated: pushes, tags and uploads are performed by the maintainer,
-never by automation. Two PPAs are in play:
+Human-gated: no push, tag or upload happens without the maintainer's
+approval, and no CI workflow uploads to a PPA or to Debian. Two PPAs are
+in play:
 
 | PPA | Purpose |
 | --- | --- |
