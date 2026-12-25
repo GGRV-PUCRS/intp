@@ -2,12 +2,17 @@
 # Prometheus /metrics endpoint on loopback.
 #
 # Not auto-enabled by the package (the collector runs with elevated
-# capabilities and binds a port — that is an operator decision). Install with:
+# capabilities and binds a port — that is an operator decision). Install with,
+# as root and in the top directory of the repository:
 #
 #   install -m644 packaging/systemd/intp-sysusers.conf /usr/lib/sysusers.d/intp.conf
 #   systemd-sysusers
 #   install -m644 packaging/systemd/intp-collector.service /etc/systemd/system/
+#   install -m644 packaging/systemd/sys-fs-resctrl.mount /etc/systemd/system/
 #   systemctl daemon-reload && systemctl enable --now intp-collector
+#
+# Leave the mount unit out where /etc/fstab mounts resctrl: it would take the
+# place of that line.
 #
 # It binds 127.0.0.1:10067, since the default port of intp, 9100, is also the
 # one of node_exporter. To scrape from another host, put a reverse proxy in
@@ -18,7 +23,9 @@
 [Unit]
 Description=intp interference profiler (Prometheus exposition)
 Documentation=man:intp(1) https://github.com/GGRV-PUCRS/intp
-After=network.target
+# llcocc comes from resctrl, which has to be there when intp starts.
+Wants=sys-fs-resctrl.mount
+After=network.target sys-fs-resctrl.mount
 
 [Service]
 Type=simple
@@ -29,8 +36,8 @@ RestartSec=2
 # --- identity -------------------------------------------------------------
 # Static, unprivileged service account (see intp-sysusers.conf). It cannot
 # read the speed of the memory, so 100 % of mbw is a guess (--mem-bw-max-bps
-# sets it), and it cannot use the eBPF programs, so the /proc backends serve
-# the other metrics. User=root and Group=root give both; the capabilities
+# sets it), and it cannot use the eBPF programs for the network, so netp and
+# nets come from /proc. User=root and Group=root give both; the capabilities
 # stay limited to those below.
 User=intp
 Group=intp
@@ -72,8 +79,11 @@ RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
 SystemCallArchitectures=native
 # Curated service allow-list plus the two privileged syscalls intp needs.
 # MemoryDenyWriteExecute is intentionally NOT set — it breaks the BPF JIT.
+# Any other one fails, instead of ending intp: as root it tries to mount
+# resctrl where that is not mounted.
 SystemCallFilter=@system-service
 SystemCallFilter=bpf perf_event_open
+SystemCallErrorNumber=EPERM
 
 # --- network exposure -----------------------------------------------------
 # Belt-and-braces: the binary already binds loopback, and this confines the

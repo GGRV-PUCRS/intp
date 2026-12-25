@@ -800,7 +800,8 @@ unmounted meanwhile. Through 0.11.0 only the PID in the name told that, so an
 that measures a process or a cgroup in a container still removes those of the
 older versions outside.
 
-`intp` mounts `/sys/fs/resctrl` when nobody has, and leaves it mounted. The
+`intp` mounts `/sys/fs/resctrl` when nobody has, which needs root, and leaves
+it mounted. For a service, `packaging/systemd/sys-fs-resctrl.mount` does it. The
 kernel mounts it only once. When it was unmounted, but a service that had
 started before still has it in a mount namespace of its own, mounting it fails
 (`mount` says "already mounted or mount point busy"). `intp` goes on without

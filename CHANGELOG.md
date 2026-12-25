@@ -29,6 +29,10 @@ in any minor release and will be flagged in the relevant section below.
   counters that had ended. The values that intp did give were right. On Linux
   6.2 to 6.6.1 and Red Hat Enterprise Linux 9.3 and 9.4 `mbw` can still be
   missing, since the kernel stops those counters too.
+- The example unit `intp-collector.service` has resctrl mounted, by the new
+  `sys-fs-resctrl.mount`, which is installed with it. Nothing mounts it at
+  boot: `llcocc` then repeated `llcmr`, and with `User=root` systemd ended intp
+  again and again, since intp tried to mount it, which the unit forbids.
 
 ## [0.12.0] — 2026-12-24
 
