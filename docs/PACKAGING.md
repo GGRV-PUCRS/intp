@@ -463,8 +463,9 @@ possible.
 
 Distros do not always update at the same cadence. We commit to:
 
-- Backporting *security fixes* to the previous LTS-compatible major
-  version for the lifetime of the supported Debian / Ubuntu LTS.
+- Backporting *security fixes*, as small patches, to the version in each
+  supported Debian release that contains `intp` (see
+  [SECURITY.md](../SECURITY.md#supported-versions)).
 - Clearly tagging which `intp` version corresponds to which kernel
   ABI assumptions in [`docs/ARCHITECTURE.md`](ARCHITECTURE.md) and
   [`docs/METRICS.md`](METRICS.md).
