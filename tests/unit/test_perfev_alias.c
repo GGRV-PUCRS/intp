@@ -3,7 +3,8 @@
  * test_perfev_alias.c — the events of the memory controllers: sysfs
  * event-alias resolution for the uncore IMC backend (ADR-0016), and the
  * events of AMD and ARM, on the fake trees in tests/fixtures/sysfs/. A
- * syscall() and an ioctl() of the test stand for the kernel that opens them.
+ * syscall() and an ioctl() of the test stand for the kernel that opens them,
+ * and see that a counter of a CPU is on from the start.
  */
 
 #include <sys/ioctl.h>
@@ -25,13 +26,17 @@
 
 static char g_dir[1024];
 static int opened[256]; /* events on each CPU */
+static int off;		/* events that are not on from the start */
 
 long syscall(long number, ...)
 {
 	va_list ap;
 
 	va_start(ap, number);
-	(void)va_arg(ap, const struct perf_event_attr *);
+
+	const struct perf_event_attr *attr =
+		va_arg(ap, const struct perf_event_attr *);
+
 	(void)va_arg(ap, pid_t);
 
 	int cpu = va_arg(ap, int);
@@ -42,6 +47,7 @@ long syscall(long number, ...)
 		return -1;
 	}
 	opened[cpu]++;
+	off += attr->disabled;
 	return open("/dev/null", O_RDONLY | O_CLOEXEC);
 }
 
@@ -239,6 +245,7 @@ static void test_every_socket(void)
 	INTP_EXPECT_EQ(n, 2 * PERFEV_AMD_DF_EVENTS);
 	INTP_EXPECT_EQ(opened[0], PERFEV_AMD_DF_EVENTS);
 	INTP_EXPECT_EQ(opened[64], PERFEV_AMD_DF_EVENTS);
+	INTP_EXPECT_EQ(off, 0);
 	for (int i = 0; i < n; i++)
 		close(fds[i]);
 	free(fds);
@@ -256,6 +263,18 @@ static void test_every_socket(void)
 	end_fake_files();
 }
 
+/* One that is switched on later can stay off while another program counts a
+ * cgroup on that CPU. */
+static void test_on_from_the_start(void)
+{
+	int fd = perfev_open(PERF_TYPE_HARDWARE, 0, -1, 3);
+
+	INTP_EXPECT(fd >= 0);
+	INTP_EXPECT_EQ(opened[3], 1);
+	INTP_EXPECT_EQ(off, 0);
+	close(fd);
+}
+
 int main(void)
 {
 	INTP_TEST_BEGIN("backends/perfev-alias");
@@ -263,5 +282,6 @@ int main(void)
 	test_imc_events();
 	test_other_vendors();
 	test_every_socket();
+	test_on_from_the_start();
 	return INTP_TEST_END();
 }

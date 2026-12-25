@@ -727,8 +727,16 @@ The full hardware compatibility matrix is in
   and a suspend does it to all CPUs but one. intp opens them again when a
   CPU goes or comes and after a suspend, so `llcmr`, `membw_est` and the
   `mbw` of the memory controllers have no value in one sample. For a cgroup
-  it does not notice a CPU that was offline for less than an interval.
-  Through 0.11.0 these metrics left out such a CPU to the end of the run.
+  it does not notice a CPU that was offline for less than an interval. When
+  such a CPU read the memory controllers, `mbw` of the whole host can miss
+  what the memory of its socket moved for some 10 ms, until another CPU took
+  over. Through 0.11.0 these metrics left out a CPU that had been offline to
+  the end of the run. In 0.12.0 `llcmr` and `membw_est` of the whole host had
+  no value while a load on some CPU slept and woke up very often and any
+  program counted a cgroup, as another `intp` with `-c` does. `mbw` could have
+  none when that CPU was one of those that read the memory controllers. It
+  still can on Linux 6.2 to 6.6.1 and Red Hat Enterprise Linux 9.3 and 9.4,
+  where the kernel stops these counters too, and not only their times.
   `cpu`, `steal` and `schedlat` (not from PSI) are shares of the CPUs that
   are online, and have no value in the sample in which their number changes.
   `cpu` of the whole host also has none in one in which a CPU went offline and

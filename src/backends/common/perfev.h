@@ -56,7 +56,8 @@ struct perfev_set {
 
 	/* What perfev_set_outdated() goes by. */
 	bool per_cpu;
-	bool steady;	    /* their times never stand still */
+	bool steady;	    /* their times do not stand still for long */
+	bool stops_count;   /* what happens while they do is not counted */
 	char *online;	    /* the CPUs that were there, or NULL if unknown */
 	double slept;	    /* how long (s) the machine had been suspended */
 	const char *cgroup; /* the one whose threads they count, or NULL */
@@ -96,8 +97,8 @@ int perfev_pair_read(struct perfev_set *loads, struct perfev_set *misses,
 void perfev_set_advance(struct perfev_set *s);
 
 /* The counters are there for each CPU, or for a PMU of the whole machine: note
- * which CPUs are online. steady: nothing but their end stops their times, as
- * the absence of a cgroup does. */
+ * which CPUs are online. steady: nothing but their end stops their times for
+ * longer than a moment, as the absence of a cgroup does. */
 void perfev_set_watch_cpus(struct perfev_set *s, bool steady);
 
 /* Whether, as of the last reading, the counters are no longer those that the
