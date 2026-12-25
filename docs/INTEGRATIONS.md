@@ -55,8 +55,8 @@ metric (`backend`, `model`), of what (`scope`), and for a share of a speed
 whether that speed is a guess (`ceiling_fallback`). Look at it before you compare
 two series:
 
-- Some metrics can be those of the whole host although the target is a service:
-  `nets` always is without eBPF. This leaves such values out:
+- Some metrics can be those of the whole host (`system`) although the target is
+  a service: `nets` always is without eBPF. This leaves such values out:
 
   ```promql
   intp_nets_ratio{target_kind="cgroup"}
@@ -67,6 +67,12 @@ two series:
 - Without RDT, `intp_llcocc_ratio` repeats `intp_llcmr_ratio`. Its `backend` is
   then `proxy_from_miss_ratio`
   ([METRICS.md](METRICS.md#semantic-models-adr-0010)).
+
+On a host with containers, virtual machines or a VPN, `intp_netp_ratio` of the
+whole host counts a packet at each interface that it passes. With `intp
+--force-backend netp:procfs --iface eth0`, where `eth0` is the network card, it
+counts once. Without eBPF, that of an `intp` in a container with a network of
+its own is only of that network: its `scope` is `netns`.
 
 With a cgroup or processes as the target, `intp_target_up` is 1 while the cgroup
 or any of the processes is there, and then 0. The sample in which it becomes 0

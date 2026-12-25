@@ -18,6 +18,7 @@
 
 #include <sys/ioctl.h>
 #include <sys/mount.h>
+#include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/syscall.h>
 #include <sys/utsname.h>
@@ -27,6 +28,9 @@
 #include <ctype.h>
 #include <dirent.h>
 #include <errno.h>
+#include <limits.h>
+#include <net/if.h>
+#include <net/if_arp.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -710,9 +714,9 @@ long detect_nic_speed_bps(const char *iface)
 
 	snprintf(path, sizeof(path), "/sys/class/net/%.63s/speed", iface);
 
-	long mbps = 0;
+	long mbps = procutil_read_long(path);
 
-	if (read_long_file(path, &mbps) < 0 || mbps <= 0)
+	if (mbps <= 0)
 		return -1;
 	return mbps * 1000000L / 8; /* Mbps -> bytes/sec */
 }
@@ -1190,11 +1194,12 @@ int detect_memory_bandwidth_is_fallback(void)
 }
 
 /* Interface of the IPv4 default route with the lowest metric in a
- * /proc/net/route table. Returns 0 and fills out, or -1 when the table
- * has no usable default route. Exposed for the unit tests. */
-int detect_route_iface(const char *route_path, char *out, size_t out_sz)
+ * /proc/net/route table, or with the lowest one of those that fit. Returns 0
+ * and fills out, or -1 when the table has no such default route. */
+static int route_iface(const char *route_path, char *out, size_t out_sz,
+		       bool (*fits)(const char *iface))
 {
-	FILE *f = fopen(route_path, "r");
+	FILE *f = procutil_open(route_path);
 
 	if (!f)
 		return -1;
@@ -1216,7 +1221,8 @@ int detect_route_iface(const char *route_path, char *out, size_t out_sz)
 			continue;
 		if (dest != 0 || mask != 0 || !(flags & 0x1UL)) /* RTF_UP */
 			continue;
-		if (!best[0] || metric < best_metric) {
+		if ((!best[0] || metric < best_metric) &&
+		    (!fits || fits(ifn))) {
 			best_metric = metric;
 			snprintf(best, sizeof(best), "%s", ifn);
 		}
@@ -1226,6 +1232,11 @@ int detect_route_iface(const char *route_path, char *out, size_t out_sz)
 		return -1;
 	snprintf(out, out_sz, "%s", best);
 	return 0;
+}
+
+int detect_route_iface(const char *route_path, char *out, size_t out_sz)
+{
+	return route_iface(route_path, out, out_sz, NULL);
 }
 
 /* The interface whose speed is the netp denominator. The default-route
@@ -1282,6 +1293,262 @@ const char *detect_default_iface(void)
 		 : any[0] ? any
 			  : "eth0");
 	return iface;
+}
+
+bool detect_own_netns(void)
+{
+	/* What holds for all of them the kernel shows only in the first. */
+	return procutil_access("/proc/sys/net/core/somaxconn", F_OK) == 0 &&
+	       procutil_access("/proc/sys/net/core/netdev_budget", F_OK) != 0;
+}
+
+static bool iface_has(const char *iface, const char *file)
+{
+	char path[128];
+
+	snprintf(path, sizeof(path), "/sys/class/net/%.63s/%s", iface, file);
+	return procutil_access(path, F_OK) == 0;
+}
+
+static bool iface_in_use(const char *iface)
+{
+	char path[128], state[16] = "";
+	FILE *f;
+
+	snprintf(path, sizeof(path), "/sys/class/net/%.63s/operstate", iface);
+	f = procutil_open(path);
+	if (!f)
+		return false; /* bonding_masters is no interface */
+	if (fscanf(f, "%15s", state) != 1)
+		state[0] = '\0';
+	fclose(f);
+	/* That of a tunnel in use is "unknown". */
+	return strcmp(state, "up") == 0 || strcmp(state, "unknown") == 0;
+}
+
+enum iface_kind {
+	IFACE_CARD = 1, /* or what leads out of a container */
+	IFACE_OVER = 2, /* made of others: a bridge, a bond, a VLAN, or what
+			 * stands for a network card and its spare */
+	IFACE_OTHER = 4,
+};
+
+/* What iface is, or 0 when it has no traffic that could be seen twice. */
+static int iface_kind(const char *iface)
+{
+	bool bridge = iface_has(iface, "brif"), over = bridge;
+	char path[128];
+	DIR *d;
+
+	/* A bridge is down until it gets a port, and what goes to a dummy
+	 * interface goes nowhere else. */
+	if ((!bridge && !iface_in_use(iface)) || strcmp(iface, "lo") == 0 ||
+	    strncmp(iface, "dummy", 5) == 0)
+		return 0;
+	snprintf(path, sizeof(path), "/sys/class/net/%.63s", iface);
+	d = procutil_opendir(path);
+	for (struct dirent *e; d && !over && (e = readdir(d)) != NULL;)
+		over = strncmp(e->d_name, "lower_", 6) == 0;
+	if (d)
+		closedir(d);
+	if (over)
+		return IFACE_OVER;
+	if (iface_has(iface, "device"))
+		return IFACE_CARD;
+	/* What leads out of a container looks like Ethernet: one end of a veth
+	 * pair, a macvlan or a tap. So do the ends that lead to containers in
+	 * it, but these are ports of a bridge. A tunnel does not. */
+	snprintf(path, sizeof(path), "/sys/class/net/%.63s/type", iface);
+	return detect_own_netns() && procutil_read_long(path) == ARPHRD_ETHER &&
+			       !iface_has(iface, "brport")
+		       ? IFACE_CARD
+		       : IFACE_OTHER;
+}
+
+/* Keep in first[64] the first of the names by its letters. */
+static void keep_first(char *first, const char *name)
+{
+	if (name[0] && (!first[0] || strcmp(name, first) < 0))
+		snprintf(first, 64, "%.63s", name);
+}
+
+/* detect_card_below(), and whether there is nothing but cards below. With
+ * links, also what leads out of a container stands for a card. */
+static bool card_below(const char *iface, char *card, int levels, bool links)
+{
+	char path[128];
+	bool all = true;
+	int below = 0;
+	DIR *d;
+
+	card[0] = '\0';
+	if (iface_has(iface, "device") ||
+	    (links && iface_kind(iface) == IFACE_CARD)) {
+		keep_first(card, iface);
+		return true;
+	}
+	snprintf(path, sizeof(path), "/sys/class/net/%.63s", iface);
+	d = levels > 0 ? procutil_opendir(path) : NULL;
+	for (struct dirent *e; d && (e = readdir(d)) != NULL;) {
+		char one[64];
+
+		if (strncmp(e->d_name, "lower_", 6) != 0)
+			continue;
+		below++;
+		all &= card_below(e->d_name + 6, one, levels - 1, links);
+		if (iface_in_use(e->d_name + 6))
+			keep_first(card, one);
+	}
+	if (d)
+		closedir(d);
+	/* A bridge is a switch: each of its ports has its own traffic. */
+	if (below > 1 && all && !iface_has(iface, "brif"))
+		snprintf(card, 64, "%.63s", iface);
+	return below > 0 && all;
+}
+
+void detect_card_below(const char *iface, char *card)
+{
+	card_below(iface, card, 8, false); /* the kernel stacks no more */
+}
+
+static bool leads_out(const char *iface)
+{
+	char card[64];
+
+	card_below(iface, card, 8, true);
+	return card[0] != '\0';
+}
+
+/* Whether /sys has another number or hardware address for the interface than
+ * the kernel gives. An ipvlan has the address of its card, and the first
+ * interface of a container can have the number of the card. */
+static bool iface_differs(int sock, const char *iface)
+{
+	struct ifreq r = {0};
+	char path[128], text[64] = "", *end = text;
+	FILE *f;
+	long index;
+
+	snprintf(r.ifr_name, sizeof(r.ifr_name), "%.15s", iface);
+	snprintf(path, sizeof(path), "/sys/class/net/%.63s/ifindex", iface);
+	index = procutil_read_long(path);
+	if (index > 0 && ioctl(sock, SIOCGIFINDEX, &r) == 0 &&
+	    r.ifr_ifindex != index)
+		return true;
+	snprintf(path, sizeof(path), "/sys/class/net/%.63s/address", iface);
+	f = procutil_open(path);
+	if (!f)
+		return false;
+	if (!fgets(text, sizeof(text), f))
+		text[0] = '\0';
+	fclose(f);
+	if (ioctl(sock, SIOCGIFHWADDR, &r) != 0)
+		return false;
+	/* That of InfiniBand is longer than what the kernel gives here. */
+	for (size_t i = 0; i < sizeof(r.ifr_hwaddr.sa_data); i++) {
+		const char *byte = i ? end + 1 : text;
+		unsigned long v = strtoul(byte, &end, 16);
+
+		if (end == byte)
+			break;
+		if (v != (unsigned char)r.ifr_hwaddr.sa_data[i])
+			return true;
+		if (*end != ':')
+			break;
+	}
+	return false;
+}
+
+/* Whether /sys has other interfaces than /proc/net/dev. That is always of the
+ * network namespace of the reader, and /sys of the one that mounted it. Podman
+ * can give the interface of a container the name of the network card. */
+static bool sys_is_foreign(void)
+{
+	struct netdev_entry *e;
+	int n = procutil_read_all_netdev("/proc/net/dev", &e), left = n;
+	int sock = socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0);
+	DIR *d = procutil_opendir("/sys/class/net/");
+	bool foreign = false;
+
+	for (int i = 0; i < n; i++)
+		foreign |= !iface_has(e[i].iface, "operstate") ||
+			   iface_differs(sock, e[i].iface);
+	for (struct dirent *f; d && (f = readdir(d)) != NULL;)
+		left -= f->d_name[0] != '.' &&
+			iface_has(f->d_name, "operstate");
+	foreign = n > 0 && d && (foreign || left != 0);
+	if (d)
+		closedir(d);
+	if (sock >= 0)
+		close(sock);
+	free(e);
+	return foreign;
+}
+
+/* Find the first interface but one of these kinds by its letters. */
+static void first_iface(int kinds, const char *but, char *first)
+{
+	DIR *d = procutil_opendir("/sys/class/net/");
+
+	first[0] = '\0';
+	for (struct dirent *e; d && (e = readdir(d)) != NULL;)
+		if (strcmp(e->d_name, but) != 0 &&
+		    (iface_kind(e->d_name) & kinds))
+			keep_first(first, e->d_name);
+	if (d)
+		closedir(d);
+}
+
+/* Without /sys: whether at least two have had traffic. */
+static bool several_used(void)
+{
+	struct netdev_entry *e;
+	int n = procutil_read_all_netdev("/proc/net/dev", &e), used = 0;
+
+	for (int i = 0; i < n; i++)
+		used += strcmp(e[i].iface, "lo") != 0 &&
+			strncmp(e[i].iface, "dummy", 5) != 0 &&
+			e[i].rx_bytes + e[i].tx_bytes > 0;
+	free(e);
+	return used > 1;
+}
+
+void detect_ifaces_here(struct detect_ifaces *found)
+{
+	char route[64];
+
+	memset(found, 0, sizeof(*found));
+	/* An interface can come or go meanwhile: look twice. */
+	found->foreign = sys_is_foreign() && sys_is_foreign();
+	if (found->foreign) {
+		found->several = several_used();
+		return;
+	}
+	/* The default route can start at a bridge, which does not count what
+	 * it passes on between its ports, or at a VPN, whose own packets take
+	 * the next one. */
+	if (route_iface("/proc/net/route", route, sizeof(route), leads_out) ==
+	    0) {
+		card_below(route, found->main, 8, true);
+	} else {
+		first_iface(IFACE_CARD, "", found->main);
+		first_iface(IFACE_CARD, found->main, route);
+		if (route[0])
+			found->main[0] = '\0'; /* which of them? */
+	}
+	/* Another network card has traffic of its own. */
+	first_iface(IFACE_OVER | IFACE_OTHER, found->main, found->other);
+	if (!found->other[0] && iface_kind(found->main) == IFACE_OVER)
+		keep_first(found->other, found->main);
+	/* One alone is not several, but a bridge gets others. */
+	if (!found->main[0] && iface_kind(found->other) == IFACE_OTHER) {
+		first_iface(IFACE_CARD | IFACE_OVER | IFACE_OTHER, found->other,
+			    route);
+		if (!route[0])
+			found->other[0] = '\0';
+	}
+	found->several = found->other[0] != '\0';
 }
 
 int detect_default_disk(char *out, size_t out_sz)

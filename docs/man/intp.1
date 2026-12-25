@@ -259,7 +259,10 @@ when the kind cannot be detected.
 .B \-\-iface \fINAME\fR
 Network interface whose speed netp is divided by, also by an alternative
 name. For the whole host, the stable-ABI backends also count the traffic of
-this interface only.
+this interface only, where they otherwise add up all of them: what passes
+through a bridge or a tunnel then counts more than once.
+.B \-\-force\-backend netp:procfs
+picks one of these backends.
 .TP
 .B \-\-disk \fINAME\fR
 Disk that the stable-ABI backends of blk read for the whole host. Without

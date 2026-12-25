@@ -106,6 +106,25 @@ long detect_mbw_ceiling(const struct detect_mbw_found *f, const char *cpuinfo);
 /* netp denominator interface: the default route first, then a physical
  * interface that is up (see detect.c). Static storage; never NULL. */
 const char *detect_default_iface(void);
+/* Whether the network namespace of intp is not the first one, that of the host,
+ * as in a container. */
+bool detect_own_netns(void);
+/* The interfaces in the network namespace of intp. */
+struct detect_ifaces {
+	bool foreign;	/* /sys has those of another one, as after nsenter -n */
+	bool several;	/* the same traffic can pass more than one of them */
+	char main[64];	/* the network card of the default route, or what leads
+			 * out of a container, or "" when that is not known */
+	char other[64]; /* one whose traffic passes others too, as that of a
+			 * bridge or a tunnel does, or "" */
+};
+void detect_ifaces_here(struct detect_ifaces *found);
+/* Find the network card[64] that the traffic of iface passes, or "": that of a
+ * VLAN, or the first port in use of a bridge that is one. The interface that
+ * several cards are bonded to stands for them. */
+void detect_card_below(const char *iface, char *card);
+/* The interface of the IPv4 default route in a table like /proc/net/route, or
+ * -1 when it has none. */
 int detect_route_iface(const char *route_path, char *out, size_t out_sz);
 int detect_default_disk(char *out, size_t out_sz);
 /* The path of a file of a disk in /sys/class/block, where the slash that a

@@ -116,7 +116,8 @@ struct intp_core_origin {
 	const char *metric;  /* the full name */
 	const char *backend; /* its id */
 	const char *model;   /* of ADR-0010; NULL for a portable metric */
-	const char *scope;   /* as intp_core_scope() has it */
+	const char *scope;   /* as intp_core_scope() has it, or "netns": only
+			      * of the network namespace of intp */
 	int guess;	     /* whether 100 % is one; -1 where it is no speed */
 };
 

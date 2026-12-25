@@ -219,11 +219,12 @@ front.
   sample* in the dashboard of a host shows this; the dashboard of the services
   does not.
 - What has the name of something else is left out: `llcocc` where `intp`
-  repeats `llcmr`, as it does without RDT or the vendor's equivalent, and the
-  metrics of a service that are those of the whole host. The dashboards know
-  this from `intp_metric_info`, which 0.12.0 does not have: with it `llcocc` is
-  always left out, and the others are not. When `intp` starts again with another
-  source, the step with values of both is left out, too.
+  repeats `llcmr`, as it does without RDT or the vendor's equivalent, the
+  metrics of a service that are those of the whole host, and those of the host
+  that an `intp` in a container has only of the network of that container. The
+  dashboards know this from `intp_metric_info`, which 0.12.0 does not have: with
+  it `llcocc` is always left out, and the others are not. When `intp` starts
+  again with another source, the step with values of both is left out, too.
 - The dashboard of a host shows the `intp` that measures all of it. One with a
   target is only in the dashboard of the services, if the target is a cgroup.
 - The portable metrics (`--experimental --portable-metrics`) are exported,

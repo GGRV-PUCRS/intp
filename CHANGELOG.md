@@ -24,6 +24,14 @@ in any minor release and will be flagged in the relevant section below.
   labels what measures it, of what, and whether its 100 % is a guess. Up to now
   only `--print-schema` and the messages of the start said that `nets` of a
   service is the one of the whole host without eBPF. The dashboards go by it.
+- When it starts, intp also says that the target is the root of all cgroups, and
+  so the whole host, as with the path that a stopped container has; that `netp`
+  counts what passes through several interfaces, as the packets of a container
+  do, for each of them, and which options count it once; that 100 % of `netp` is
+  a guess where the default route is on a tunnel, or on a bridge with
+  containers; and that `netp` without eBPF is not that of the host where intp
+  runs in a network namespace of its own, as in a container. Its `scope` is then
+  `netns`, and no longer `system`.
 - `--print-schema` has these messages too (`caveats`), the `scope` of the
   portable metrics, and what 100 % is of `netp` and of the `blk` of a cgroup
   without eBPF (`ceiling_bps`, `ceiling_source`, `ceiling_fallback`).
@@ -73,6 +81,9 @@ in any minor release and will be flagged in the relevant section below.
   them from plugins the last ones were missing, without a word.
 - When a plugin fails 8 times in a row, intp stops calling it. It says so now
   without `-v` too.
+- For `--iface` and `--disk` with eBPF, which counts all interfaces and disks,
+  intp named `--engine=stable`, which gives up eBPF for the other metrics too.
+  It names `--force-backend netp:procfs` and `--force-backend blk:diskstats`.
 - JSONL has `0.0` and `1.0` where it had `0` and `1`. Elasticsearch takes the
   type of a field from its first value: when that was a `0`, it stored all later
   values of the metric without their decimals, so as 0.

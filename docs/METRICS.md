@@ -269,16 +269,22 @@ model family:
 
 - **netp** divides the traffic by the speed of the default-route
   interface, or 1 Gbit/s when the kernel reports none (a virtual
-  interface). For the whole host it adds the traffic of every interface
-  except `lo`, so on a container host the bytes that cross a veth pair,
-  a bridge and the NIC count more than once. For a cgroup eBPF counts what
+  interface). A bridge has the speed of its fastest port, which is 10 Gbit/s
+  with a container on it. For the whole host `netp` adds the traffic of every
+  interface except `lo`, so on a container host the bytes that cross a veth
+  pair, a bridge and the NIC count more than once, and so do those of a VPN.
+  `--force-backend netp:procfs --iface eth0` counts one interface. Give the
+  NIC, also where it is a port of a bridge: the bridge does not count what it
+  passes on for a container. For a cgroup eBPF counts what
   the sockets that were made in it send and receive, but for the traffic on
   `lo`. An accepted connection belongs to the cgroup of the listening
   socket, and a socket stays in its cgroup when the process moves. `--iface`
   picks the
   interface whose speed is used, and for the whole host with the `procfs`
   and `sysfs` backends also the only one counted. These two read only the
-  interfaces in the network namespace of intp. For a target in network
+  interfaces in the network namespace of intp: in a container that is its own
+  (`scope` is `netns`), unless it runs with `--network=host`. eBPF counts those
+  of all namespaces. For a target in network
   namespaces of its own, the `cgroup` backend adds the traffic of each
   namespace once, also that of processes outside the target.
   With `--target-vm` it is the traffic of the interface of that name in
@@ -425,17 +431,22 @@ model family:
   tested).
 
 The samples have no place for such limits. When it starts to sample or to
-serve, intp therefore says on stderr, and `--print-schema` in `caveats`, which
-values
+serve, intp therefore says on stderr which values have them, and
+`--print-schema` says it in `caveats`. These are the values that
 
 - go by a guess: 100 % of `netp`, of `mbw`, or of the `blk` of a cgroup
   without eBPF, and `nets` from `procfs_throughput`, which takes 1 µs for
   each packet, or of a cgroup, by its bytes;
 - are of more than the target: of the whole host, or `netp` of all processes
   in the network namespace of the target; or of all disks or interfaces,
-  although `--disk` or `--iface` names one;
+  although `--disk` or `--iface` names one; or everything of the whole host,
+  since the target is the root of all cgroups, as when `podman inspect` gives
+  no path for a container that does not run;
+- count the same traffic more than once: `netp` of the whole host, where
+  packets pass through several interfaces, as those of a container do;
 - are of less: `netp` and `nets` of the sockets that were made in the
-  cgroup, `blk` with eBPF without what the kernel writes back later, for a
+  cgroup, `netp` without eBPF of the network of a container that intp runs in,
+  `blk` with eBPF without what the kernel writes back later, for a
   cgroup without the `io` controller, `blk` with eBPF without the `pmem` disks
   of the host, and `blk` from `sysfs` of one disk only, although no `--disk` is
   given;

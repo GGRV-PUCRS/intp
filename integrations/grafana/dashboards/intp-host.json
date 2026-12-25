@@ -403,7 +403,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "avg_over_time(intp_netp_ratio{exported_instance=\"$host\",instance=\"$instance\",target_kind=\"system\"}[$__interval]) or intp_netp_ratio{exported_instance=\"$host\",instance=\"$instance\",target_kind=\"system\"} * 1 and last_over_time(intp_netp_ratio{exported_instance=\"$host\",instance=\"$instance\",target_kind=\"system\"}[$__rate_interval])",
+          "expr": "(avg_over_time(intp_netp_ratio{exported_instance=\"$host\",instance=\"$instance\",target_kind=\"system\"}[$__interval]) or intp_netp_ratio{exported_instance=\"$host\",instance=\"$instance\",target_kind=\"system\"} * 1 and last_over_time(intp_netp_ratio{exported_instance=\"$host\",instance=\"$instance\",target_kind=\"system\"}[$__rate_interval])) unless on (instance, exported_instance, target_kind, cgroup) last_over_time(intp_metric_info{metric=\"netp\",scope=\"netns\"}[$__rate_interval])",
           "editorMode": "code",
           "instant": false,
           "range": true,
@@ -415,7 +415,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "avg_over_time(intp_nets_ratio{exported_instance=\"$host\",instance=\"$instance\",target_kind=\"system\"}[$__interval]) or intp_nets_ratio{exported_instance=\"$host\",instance=\"$instance\",target_kind=\"system\"} * 1 and last_over_time(intp_nets_ratio{exported_instance=\"$host\",instance=\"$instance\",target_kind=\"system\"}[$__rate_interval])",
+          "expr": "(avg_over_time(intp_nets_ratio{exported_instance=\"$host\",instance=\"$instance\",target_kind=\"system\"}[$__interval]) or intp_nets_ratio{exported_instance=\"$host\",instance=\"$instance\",target_kind=\"system\"} * 1 and last_over_time(intp_nets_ratio{exported_instance=\"$host\",instance=\"$instance\",target_kind=\"system\"}[$__rate_interval])) unless on (instance, exported_instance, target_kind, cgroup) last_over_time(intp_metric_info{metric=\"nets\",scope=\"netns\"}[$__rate_interval])",
           "editorMode": "code",
           "instant": false,
           "range": true,
@@ -779,7 +779,7 @@
       "id": 9,
       "type": "timeseries",
       "title": "Network",
-      "description": "netp: bytes sent and received on all interfaces but lo, as a share of the speed of the link, or of 1 Gbit/s, a guess, where the kernel does not know that speed, as in many virtual machines and on Wi-Fi. On a host with containers the same bytes count at every interface that they pass. nets: time of the kernel on packets; 100 % is the time of one CPU.",
+      "description": "netp: bytes sent and received on all interfaces but lo, as a share of the speed of the link, or of 1 Gbit/s, a guess, where the kernel does not know that speed, as in many virtual machines and on Wi-Fi. On a host with containers the same bytes count at every interface that they pass. An intp without eBPF in a container can have only the netp of that container, which this panel leaves out. nets: time of the kernel on packets; 100 % is the time of one CPU.",
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"
@@ -797,7 +797,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "avg_over_time(intp_netp_ratio{exported_instance=\"$host\",instance=\"$instance\",target_kind=\"system\"}[$__interval]) or intp_netp_ratio{exported_instance=\"$host\",instance=\"$instance\",target_kind=\"system\"} * 1 and last_over_time(intp_netp_ratio{exported_instance=\"$host\",instance=\"$instance\",target_kind=\"system\"}[$__rate_interval])",
+          "expr": "(avg_over_time(intp_netp_ratio{exported_instance=\"$host\",instance=\"$instance\",target_kind=\"system\"}[$__interval]) or intp_netp_ratio{exported_instance=\"$host\",instance=\"$instance\",target_kind=\"system\"} * 1 and last_over_time(intp_netp_ratio{exported_instance=\"$host\",instance=\"$instance\",target_kind=\"system\"}[$__rate_interval])) unless on (instance, exported_instance, target_kind, cgroup) last_over_time(intp_metric_info{metric=\"netp\",scope=\"netns\"}[$__rate_interval])",
           "editorMode": "code",
           "instant": false,
           "range": true,
@@ -809,7 +809,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "avg_over_time(intp_nets_ratio{exported_instance=\"$host\",instance=\"$instance\",target_kind=\"system\"}[$__interval]) or intp_nets_ratio{exported_instance=\"$host\",instance=\"$instance\",target_kind=\"system\"} * 1 and last_over_time(intp_nets_ratio{exported_instance=\"$host\",instance=\"$instance\",target_kind=\"system\"}[$__rate_interval])",
+          "expr": "(avg_over_time(intp_nets_ratio{exported_instance=\"$host\",instance=\"$instance\",target_kind=\"system\"}[$__interval]) or intp_nets_ratio{exported_instance=\"$host\",instance=\"$instance\",target_kind=\"system\"} * 1 and last_over_time(intp_nets_ratio{exported_instance=\"$host\",instance=\"$instance\",target_kind=\"system\"}[$__rate_interval])) unless on (instance, exported_instance, target_kind, cgroup) last_over_time(intp_metric_info{metric=\"nets\",scope=\"netns\"}[$__rate_interval])",
           "editorMode": "code",
           "instant": false,
           "range": true,

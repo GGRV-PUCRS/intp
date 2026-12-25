@@ -513,6 +513,21 @@ const char *intp_core_scope(const struct intp_ctx *ctx,
 	return b->scope ? b->scope : target_scope(&ctx->target);
 }
 
+/* The same for people and programs outside. Some backends read the counters of
+ * the interfaces that intp sees. These are not those of the host in a container
+ * with a network of its own. */
+static const char *told_scope(const struct intp_ctx *ctx,
+			      const struct intp_core_backend *b)
+{
+	bool netp = strcmp(b->metric, "netp") == 0;
+	bool by_iface = (netp && strcmp(b->id, "procfs") == 0) ||
+			(netp && strcmp(b->id, "sysfs") == 0) ||
+			strcmp(b->id, "procfs_throughput") == 0;
+
+	return by_iface && detect_own_netns() ? "netns"
+					      : intp_core_scope(ctx, b);
+}
+
 /* What 100 % is for a metric that is a share of a speed. */
 struct ceiling {
 	long bps; /* bytes per second */
@@ -538,16 +553,27 @@ static bool ceiling_of(const struct intp_ctx *ctx,
 		snprintf(c->source, sizeof(c->source), "%s",
 			 detect_memory_bandwidth_source());
 	} else if (strcmp(b->metric, "netp") == 0) {
+		struct detect_ifaces here;
+		char card[64];
 		int assumed;
 
 		over = t->nic_speed_bps_override;
 		c->option = "--nic-speed-bps";
 		c->bps = netp_resolve_speed(iface, &assumed);
-		c->guess = assumed;
-		snprintf(c->source, sizeof(c->source),
-			 assumed ? "1 Gbit/s: the speed of %s is not known"
-				 : "the speed of %s",
-			 iface[0] ? iface : "the network");
+		detect_ifaces_here(&here);
+		detect_card_below(iface, card);
+		/* That of a veth is always 10 Gbit/s, and that of a bridge the
+		 * highest one of its ports. */
+		c->guess = assumed || here.foreign ||
+			   detect_nic_speed_bps(card) != c->bps;
+		snprintf(
+			c->source, sizeof(c->source),
+			assumed ? "1 Gbit/s: the speed of %s is not known"
+			: here.foreign
+				? "the speed of %s in another network namespace"
+			: c->guess ? "the speed of %s, which is no network card"
+				   : "the speed of %s",
+			iface[0] ? iface : "the network");
 	} else if (strcmp(b->metric, "blk") == 0 &&
 		   strcmp(b->id, "cgroup") == 0) {
 		long bps = detect_disk_max_bps(t->disk);
@@ -631,20 +657,37 @@ static const char *blk_attribution(const struct intp_ctx *ctx,
 							     : "submitter";
 }
 
+/* The root cgroup has all processes. */
+static bool target_is_root(const struct intp_ctx *ctx)
+{
+	return ctx->target.cgroup_path &&
+	       procutil_cgroup_is_root(ctx->target.cgroup_path);
+}
+
 /* The metrics that a backend of the whole host serves although intp has a
- * target. The root cgroup has all processes. */
+ * target. */
 static void print_host_metrics(FILE *f, const struct intp_ctx *ctx)
 {
-	const char *cgroup = ctx->target.cgroup_path;
 	bool any = false;
 
-	if (ctx->opts.target.kind == INTP_TARGET_SYSTEM ||
-	    (cgroup && procutil_cgroup_is_root(cgroup)))
+	if (ctx->opts.target.kind == INTP_TARGET_SYSTEM)
 		return;
+	/* As the path of a container that does not run, which is empty. */
+	if (target_is_root(ctx)) {
+		fprintf(f,
+			"intp: the target is the root of all cgroups, so the "
+			"whole host%s\n",
+			ctx->opts.target.kind == INTP_TARGET_VM
+				? ", but for netp"
+			: ctx->target.exact
+				? ", but for what --exact leaves out"
+				: "");
+		return;
+	}
 	for (size_t m = 0; m < INTP_CORE_METRICS_COUNT; m++) {
 		const struct intp_core_backend *b = ctx->sel[m].active;
 
-		if (!b || strcmp(intp_core_scope(ctx, b), "system") != 0)
+		if (!b || strcmp(told_scope(ctx, b), "system") != 0)
 			continue;
 		fprintf(f, "%s%s",
 			any ? ", " : "intp: ", intp_core_metric_short_names[m]);
@@ -763,20 +806,14 @@ static bool is_by_tick(const struct intp_ctx *ctx,
 		  !disk_has(disk, "../mq"))));
 }
 
-/* When b counts all disks or interfaces although one is given, or only one
- * disk although none is. */
-static void print_all_counted(FILE *f, const struct intp_ctx *ctx,
-			      const struct intp_core_selection *sel)
+/* When b counts all disks although one is given, or only one although none
+ * is. */
+static void print_disks(FILE *f, const struct intp_ctx *ctx,
+			const struct intp_core_backend *b)
 {
-	static const char stable[] = " (it does with --engine=stable)";
-	const struct intp_core_backend *b = sel->active;
-	const char *scope = b->scope ? b->scope : "";
 	bool blk = strcmp(b->metric, "blk") == 0;
-	bool netp = strcmp(b->metric, "netp") == 0;
 	bool disk = ctx->target.disk && ctx->target.disk[0];
-	bool iface = ctx->target.iface && ctx->target.iface[0];
-	/* --force-backend goes before --engine. */
-	bool host = strcmp(scope, "system") == 0 && sel->forced != b;
+	bool host = b->scope && strcmp(b->scope, "system") == 0;
 	/* A backend that counts all disks leaves these out, and none counts a
 	 * RAM disk. */
 	bool ram = disk && strncmp(ctx->target.disk, "ram", 3) == 0;
@@ -788,22 +825,69 @@ static void print_all_counted(FILE *f, const struct intp_ctx *ctx,
 			"intp: blk: of all disks%s, --disk does not pick "
 			"one%s\n",
 			ram || zram ? " but zram and RAM disks" : "",
-			host && !ram ? stable : "");
+			host && !ram ? " (it does with --force-backend "
+				       "blk:diskstats)"
+				     : "");
 	if (blk && !disk && strcmp(b->id, "sysfs") == 0 &&
 	    detect_default_disk(first, sizeof(first)) == 0)
 		fprintf(f, "intp: blk: only of %s (--disk picks another one)\n",
 			first);
+}
+
+/* Which interfaces netp and nets are of, when that can surprise. */
+static void print_interfaces(FILE *f, const struct intp_ctx *ctx,
+			     const struct intp_core_backend *b)
+{
+	const char *scope = b->scope ? b->scope : "";
+	bool given = ctx->target.iface && ctx->target.iface[0];
+	bool all = strcmp(scope, "system") == 0;
+	bool host = all && (ctx->opts.target.kind == INTP_TARGET_SYSTEM ||
+			    target_is_root(ctx));
+	bool ebpf = strcmp(b->id, "ebpf_bytes") == 0;
+	bool from_container = ebpf && detect_own_netns();
+	const char *remedy = ebpf ? "--force-backend netp:procfs " : "";
+	struct detect_ifaces here;
+
+	if (strcmp(told_scope(ctx, b), "netns") == 0)
+		fprintf(f, "intp: %s: %s\n", b->metric,
+			host ? "only of the network namespace of intp, not of "
+			       "the host"
+			     : "of the whole network namespace of intp, not "
+			       "only of the target");
+	if (strcmp(b->metric, "netp") != 0)
+		return;
+	detect_ifaces_here(&here);
+	/* From there, --iface cannot pick an interface of the host. */
+	if (from_container)
+		here.main[0] = '\0';
+	/* The BPF programs see all network namespaces. The interface of a
+	 * container can leave no trace in this one, as a macvlan. */
+	if (all && !given && (ebpf || here.several)) {
+		fprintf(f,
+			"intp: netp: what passes through several interfaces");
+		if (ebpf || here.other[0])
+			fprintf(f, ", as the traffic of %s does,",
+				here.other[0] ? here.other : "a container");
+		/* What the BPF programs see of a packet that is received
+		 * through a bond or a VLAN is only one of the interfaces. */
+		fprintf(f, " %s for each of them",
+			ebpf ? "can count" : "counts");
+		if (here.main[0])
+			fprintf(f, " (%s--iface %s counts only that one)",
+				remedy, here.main);
+		else if (!from_container)
+			fprintf(f, " (%s--iface picks one)", remedy);
+		fprintf(f, "\n");
+	}
 	/* A process can have a network namespace of its own. Of that the other
-	 * engine counts all interfaces, too. */
-	if (netp && iface &&
-	    (strcmp(b->id, "cgroup") == 0 ||
-	     (strcmp(b->id, "ebpf_bytes") == 0 && strcmp(scope, "vm") != 0)))
+	 * backends count all interfaces, too. */
+	if (given && (strcmp(b->id, "cgroup") == 0 ||
+		      (ebpf && strcmp(scope, "vm") != 0)))
 		fprintf(f,
 			"intp: netp: of all interfaces, --iface does not "
 			"pick one%s\n",
-			host && ctx->opts.target.kind == INTP_TARGET_SYSTEM
-				? stable
-				: "");
+			host ? " (it does with --force-backend netp:procfs)"
+			     : "");
 }
 
 /* The BPF programs count requests, which a pmem disk does not have. Nor do
@@ -879,7 +963,8 @@ void intp_core_print_caveats(FILE *f, const struct intp_ctx *ctx)
 		if (!b)
 			continue;
 		print_guess(f, ctx, b);
-		print_all_counted(f, ctx, &ctx->sel[m]);
+		print_disks(f, ctx, b);
+		print_interfaces(f, ctx, b);
 		print_pmem(f, b);
 		/* The raw codes, which are for Intel, count the same. */
 		if (strcmp(metric, "llcmr") == 0 && family &&
@@ -1009,7 +1094,7 @@ int intp_core_origin(size_t i, struct intp_core_origin *out)
 		out->metric = ctx->sel[i].full_name;
 		out->backend = b->id;
 		out->model = b->model;
-		out->scope = intp_core_scope(ctx, b);
+		out->scope = told_scope(ctx, b);
 		out->guess = ceiling_of(ctx, b, &c) ? c.guess : -1;
 		return 1;
 	}
@@ -1114,7 +1199,7 @@ int intp_core_print_schema(struct intp_ctx *ctx, int fd)
 			fprintf(f, "      \"model\": \"%s\",\n",
 				b->model ? b->model : "unspecified");
 			fprintf(f, "      \"scope\": \"%s\",\n",
-				intp_core_scope(ctx, b));
+				told_scope(ctx, b));
 			const char *metric = intp_core_metric_short_names[m];
 			const char *family = intp_llcmr_event_family();
 

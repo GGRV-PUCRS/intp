@@ -22,7 +22,7 @@ def ratio(metric: str, labels: str) -> str:
 def meant(values: str, metric: str, labels: str) -> str:
     """The values without those that are not what the panel says, as intp tells:
     without RDT llcocc repeats llcmr, and without eBPF some metrics of a service
-    are those of the whole host."""
+    are those of the whole host, and in a container they can be only its own."""
 
     info = f'intp_metric_info{{metric="{metric}"'
     address = "instance, exported_instance"
@@ -42,6 +42,8 @@ def meant(values: str, metric: str, labels: str) -> str:
         return f"({values}) and on ({address}) ({told})"
     if metric in ("blk", "netp", "nets") and "cgroup" in labels:
         values = but('target_kind="cgroup",scope="system"')
+    if metric in ("netp", "nets"):
+        values = but('scope="netns"')
     return values
 
 
@@ -454,8 +456,9 @@ def host_dashboard() -> dict:
                 "netp: bytes sent and received on all interfaces but lo, as a share of the speed "
                 "of the link, or of 1 Gbit/s, a guess, where the kernel does not know that speed, "
                 "as in many virtual machines and on Wi-Fi. On a host with containers the same "
-                "bytes count at every interface that they pass. nets: time of the kernel on "
-                "packets; 100 % is the time of one CPU.",
+                "bytes count at every interface that they pass. An intp without eBPF in a "
+                "container can have only the netp of that container, which this panel leaves out. "
+                "nets: time of the kernel on packets; 100 % is the time of one CPU.",
                 (12, 20, 12, 8),
                 [
                     ("netp", "Network link (netp)", BLUE),

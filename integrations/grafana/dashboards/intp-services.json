@@ -232,7 +232,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "avg by (service, instance) (label_replace(label_replace(avg_over_time(((avg_over_time(intp_netp_ratio{exported_instance=\"$host\",target_kind=~\"system|cgroup\",cgroup=~\"$service|\"}[$__interval])) unless on (instance, exported_instance, target_kind, cgroup) last_over_time(intp_metric_info{metric=\"netp\",target_kind=\"cgroup\",scope=\"system\"}[$__rate_interval]))[$__range:$__interval]), \"service\", \"whole host\", \"cgroup\", \"\"), \"service\", \"$1\", \"cgroup\", \".*/([^/]+)/*\"))",
+          "expr": "avg by (service, instance) (label_replace(label_replace(avg_over_time((((avg_over_time(intp_netp_ratio{exported_instance=\"$host\",target_kind=~\"system|cgroup\",cgroup=~\"$service|\"}[$__interval])) unless on (instance, exported_instance, target_kind, cgroup) last_over_time(intp_metric_info{metric=\"netp\",target_kind=\"cgroup\",scope=\"system\"}[$__rate_interval])) unless on (instance, exported_instance, target_kind, cgroup) last_over_time(intp_metric_info{metric=\"netp\",scope=\"netns\"}[$__rate_interval]))[$__range:$__interval]), \"service\", \"whole host\", \"cgroup\", \"\"), \"service\", \"$1\", \"cgroup\", \".*/([^/]+)/*\"))",
           "editorMode": "code",
           "instant": true,
           "range": false,
@@ -245,7 +245,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "avg by (service, instance) (label_replace(label_replace(avg_over_time(((avg_over_time(intp_nets_ratio{exported_instance=\"$host\",target_kind=~\"system|cgroup\",cgroup=~\"$service|\"}[$__interval])) unless on (instance, exported_instance, target_kind, cgroup) last_over_time(intp_metric_info{metric=\"nets\",target_kind=\"cgroup\",scope=\"system\"}[$__rate_interval]))[$__range:$__interval]), \"service\", \"whole host\", \"cgroup\", \"\"), \"service\", \"$1\", \"cgroup\", \".*/([^/]+)/*\"))",
+          "expr": "avg by (service, instance) (label_replace(label_replace(avg_over_time((((avg_over_time(intp_nets_ratio{exported_instance=\"$host\",target_kind=~\"system|cgroup\",cgroup=~\"$service|\"}[$__interval])) unless on (instance, exported_instance, target_kind, cgroup) last_over_time(intp_metric_info{metric=\"nets\",target_kind=\"cgroup\",scope=\"system\"}[$__rate_interval])) unless on (instance, exported_instance, target_kind, cgroup) last_over_time(intp_metric_info{metric=\"nets\",scope=\"netns\"}[$__rate_interval]))[$__range:$__interval]), \"service\", \"whole host\", \"cgroup\", \"\"), \"service\", \"$1\", \"cgroup\", \".*/([^/]+)/*\"))",
           "editorMode": "code",
           "instant": true,
           "range": false,
@@ -876,7 +876,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "label_replace((avg_over_time(intp_netp_ratio{exported_instance=\"$host\",target_kind=\"cgroup\",cgroup=~\"$service\"}[$__interval]) or intp_netp_ratio{exported_instance=\"$host\",target_kind=\"cgroup\",cgroup=~\"$service\"} * 1 and last_over_time(intp_netp_ratio{exported_instance=\"$host\",target_kind=\"cgroup\",cgroup=~\"$service\"}[$__rate_interval])) unless on (instance, exported_instance, target_kind, cgroup) last_over_time(intp_metric_info{metric=\"netp\",target_kind=\"cgroup\",scope=\"system\"}[$__rate_interval]) or (intp_cpu_ratio{exported_instance=\"$host\",target_kind=\"cgroup\",cgroup=~\"$service\"} * NaN and on() ((last_over_time(intp_netp_ratio{exported_instance=\"$host\",target_kind=\"cgroup\",cgroup=~\"$service\"}[$__rate_interval])) unless on (instance, exported_instance, target_kind, cgroup) last_over_time(intp_metric_info{metric=\"netp\",target_kind=\"cgroup\",scope=\"system\"}[$__rate_interval]))), \"service\", \"$1\", \"cgroup\", \".*/([^/]+)/*\")",
+          "expr": "label_replace(((avg_over_time(intp_netp_ratio{exported_instance=\"$host\",target_kind=\"cgroup\",cgroup=~\"$service\"}[$__interval]) or intp_netp_ratio{exported_instance=\"$host\",target_kind=\"cgroup\",cgroup=~\"$service\"} * 1 and last_over_time(intp_netp_ratio{exported_instance=\"$host\",target_kind=\"cgroup\",cgroup=~\"$service\"}[$__rate_interval])) unless on (instance, exported_instance, target_kind, cgroup) last_over_time(intp_metric_info{metric=\"netp\",target_kind=\"cgroup\",scope=\"system\"}[$__rate_interval])) unless on (instance, exported_instance, target_kind, cgroup) last_over_time(intp_metric_info{metric=\"netp\",scope=\"netns\"}[$__rate_interval]) or (intp_cpu_ratio{exported_instance=\"$host\",target_kind=\"cgroup\",cgroup=~\"$service\"} * NaN and on() (((last_over_time(intp_netp_ratio{exported_instance=\"$host\",target_kind=\"cgroup\",cgroup=~\"$service\"}[$__rate_interval])) unless on (instance, exported_instance, target_kind, cgroup) last_over_time(intp_metric_info{metric=\"netp\",target_kind=\"cgroup\",scope=\"system\"}[$__rate_interval])) unless on (instance, exported_instance, target_kind, cgroup) last_over_time(intp_metric_info{metric=\"netp\",scope=\"netns\"}[$__rate_interval]))), \"service\", \"$1\", \"cgroup\", \".*/([^/]+)/*\")",
           "editorMode": "code",
           "instant": false,
           "range": true,
@@ -888,7 +888,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "avg_over_time(intp_netp_ratio{exported_instance=\"$host\",target_kind=\"system\"}[$__interval]) or intp_netp_ratio{exported_instance=\"$host\",target_kind=\"system\"} * 1 and last_over_time(intp_netp_ratio{exported_instance=\"$host\",target_kind=\"system\"}[$__rate_interval])",
+          "expr": "(avg_over_time(intp_netp_ratio{exported_instance=\"$host\",target_kind=\"system\"}[$__interval]) or intp_netp_ratio{exported_instance=\"$host\",target_kind=\"system\"} * 1 and last_over_time(intp_netp_ratio{exported_instance=\"$host\",target_kind=\"system\"}[$__rate_interval])) unless on (instance, exported_instance, target_kind, cgroup) last_over_time(intp_metric_info{metric=\"netp\",scope=\"netns\"}[$__rate_interval])",
           "editorMode": "code",
           "instant": false,
           "range": true,
@@ -980,7 +980,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "label_replace((avg_over_time(intp_nets_ratio{exported_instance=\"$host\",target_kind=\"cgroup\",cgroup=~\"$service\"}[$__interval]) or intp_nets_ratio{exported_instance=\"$host\",target_kind=\"cgroup\",cgroup=~\"$service\"} * 1 and last_over_time(intp_nets_ratio{exported_instance=\"$host\",target_kind=\"cgroup\",cgroup=~\"$service\"}[$__rate_interval])) unless on (instance, exported_instance, target_kind, cgroup) last_over_time(intp_metric_info{metric=\"nets\",target_kind=\"cgroup\",scope=\"system\"}[$__rate_interval]) or (intp_cpu_ratio{exported_instance=\"$host\",target_kind=\"cgroup\",cgroup=~\"$service\"} * NaN and on() ((last_over_time(intp_nets_ratio{exported_instance=\"$host\",target_kind=\"cgroup\",cgroup=~\"$service\"}[$__rate_interval])) unless on (instance, exported_instance, target_kind, cgroup) last_over_time(intp_metric_info{metric=\"nets\",target_kind=\"cgroup\",scope=\"system\"}[$__rate_interval]))), \"service\", \"$1\", \"cgroup\", \".*/([^/]+)/*\")",
+          "expr": "label_replace(((avg_over_time(intp_nets_ratio{exported_instance=\"$host\",target_kind=\"cgroup\",cgroup=~\"$service\"}[$__interval]) or intp_nets_ratio{exported_instance=\"$host\",target_kind=\"cgroup\",cgroup=~\"$service\"} * 1 and last_over_time(intp_nets_ratio{exported_instance=\"$host\",target_kind=\"cgroup\",cgroup=~\"$service\"}[$__rate_interval])) unless on (instance, exported_instance, target_kind, cgroup) last_over_time(intp_metric_info{metric=\"nets\",target_kind=\"cgroup\",scope=\"system\"}[$__rate_interval])) unless on (instance, exported_instance, target_kind, cgroup) last_over_time(intp_metric_info{metric=\"nets\",scope=\"netns\"}[$__rate_interval]) or (intp_cpu_ratio{exported_instance=\"$host\",target_kind=\"cgroup\",cgroup=~\"$service\"} * NaN and on() (((last_over_time(intp_nets_ratio{exported_instance=\"$host\",target_kind=\"cgroup\",cgroup=~\"$service\"}[$__rate_interval])) unless on (instance, exported_instance, target_kind, cgroup) last_over_time(intp_metric_info{metric=\"nets\",target_kind=\"cgroup\",scope=\"system\"}[$__rate_interval])) unless on (instance, exported_instance, target_kind, cgroup) last_over_time(intp_metric_info{metric=\"nets\",scope=\"netns\"}[$__rate_interval]))), \"service\", \"$1\", \"cgroup\", \".*/([^/]+)/*\")",
           "editorMode": "code",
           "instant": false,
           "range": true,
@@ -992,7 +992,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "avg_over_time(intp_nets_ratio{exported_instance=\"$host\",target_kind=\"system\"}[$__interval]) or intp_nets_ratio{exported_instance=\"$host\",target_kind=\"system\"} * 1 and last_over_time(intp_nets_ratio{exported_instance=\"$host\",target_kind=\"system\"}[$__rate_interval])",
+          "expr": "(avg_over_time(intp_nets_ratio{exported_instance=\"$host\",target_kind=\"system\"}[$__interval]) or intp_nets_ratio{exported_instance=\"$host\",target_kind=\"system\"} * 1 and last_over_time(intp_nets_ratio{exported_instance=\"$host\",target_kind=\"system\"}[$__rate_interval])) unless on (instance, exported_instance, target_kind, cgroup) last_over_time(intp_metric_info{metric=\"nets\",scope=\"netns\"}[$__rate_interval])",
           "editorMode": "code",
           "instant": false,
           "range": true,
