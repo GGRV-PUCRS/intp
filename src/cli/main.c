@@ -96,7 +96,7 @@ static const char usage_text[] =
 	"on\n"
 	"                             127.0.0.1:9100)\n"
 	"                             URI examples: prometheus  "
-	"prometheus://:9090\n"
+	"prometheus://:10067\n"
 	"                             (note: must use --serve=URI, not --serve "
 	"URI)\n"
 	"\n"

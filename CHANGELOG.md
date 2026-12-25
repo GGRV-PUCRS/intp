@@ -11,6 +11,14 @@ in any minor release and will be flagged in the relevant section below.
 
 ## [Unreleased]
 
+### Changed
+
+- The example unit `intp-collector.service` listens on port 10067 and samples
+  every 5 s. It was 9100, which is also the port of node_exporter, and 1 s. The
+  default of `--serve` is still 9100. Where the unit is already installed, copy
+  the new one, run `systemctl daemon-reload` and `systemctl restart
+  intp-collector`, and change the port in the scrape config.
+
 ### Fixed
 
 - In 0.12.0, `llcmr` and `membw_est` of the whole host, and its `mbw` from the

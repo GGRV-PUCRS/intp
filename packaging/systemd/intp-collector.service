@@ -9,9 +9,11 @@
 #   install -m644 packaging/systemd/intp-collector.service /etc/systemd/system/
 #   systemctl daemon-reload && systemctl enable --now intp-collector
 #
-# It binds 127.0.0.1:9100 by default. To scrape from another host, put a
-# reverse proxy in front, or change the ExecStart bind address to a routable
-# IP and widen IPAddressAllow below.
+# It binds 127.0.0.1:10067, since the default port of intp, 9100, is also the
+# one of node_exporter. To scrape from another host, put a reverse proxy in
+# front, or change the ExecStart bind address to a routable IP and widen
+# IPAddressAllow below. A scrape gets only the last sample: give -i the
+# interval of the scrapes.
 
 [Unit]
 Description=intp interference profiler (Prometheus exposition)
@@ -20,12 +22,16 @@ After=network.target
 
 [Service]
 Type=simple
-ExecStart=/usr/bin/intp --serve=prometheus://127.0.0.1:9100
+ExecStart=/usr/bin/intp -i 5s --serve=prometheus://127.0.0.1:10067
 Restart=on-failure
 RestartSec=2
 
 # --- identity -------------------------------------------------------------
-# Static, unprivileged service account (see intp-sysusers.conf).
+# Static, unprivileged service account (see intp-sysusers.conf). It cannot
+# read the speed of the memory, so 100 % of mbw is a guess (--mem-bw-max-bps
+# sets it), and it cannot use the eBPF programs, so the /proc backends serve
+# the other metrics. User=root and Group=root give both; the capabilities
+# stay limited to those below.
 User=intp
 Group=intp
 
