@@ -697,9 +697,6 @@ The full hardware compatibility matrix is in
   the host. It has no pressure files either, so its `psi_mem`
   and `psi_io` are those of the host, as `--print-schema` shows with the
   backends `psi_mem_system` and `psi_io_system`.
-- **Cadence:** low-rate event counts and miss-derived signals under CPU
-  oversubscription lose fidelity at multi-second intervals; keep the
-  interval at or below 1 s when those metrics matter.
 - **Attach order and `llcocc`:** for a PID or cgroup target, the L3
   charges a line to the monitoring group that brought it in, and a later
   hit does not move the charge (kernel documentation of resctrl, "Notes
