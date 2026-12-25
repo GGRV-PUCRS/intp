@@ -92,6 +92,10 @@ start in `caveats`. For the metrics of `intp` it says of what the values are
 it does not know of those of a plugin, and for the core metrics why the other
 backends were not chosen.
 
+A metric that has no value is not in the object; do not take it for 0. A core
+metric is never written as a whole number: 0 is `0.0`, for programs that guess
+the type of a field from its first value, as Elasticsearch does.
+
 ### OpenTelemetry
 
 A build with `-Dwith_otel=true` adds `--format otlp`, which posts OTLP

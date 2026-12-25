@@ -73,6 +73,9 @@ in any minor release and will be flagged in the relevant section below.
   them from plugins the last ones were missing, without a word.
 - When a plugin fails 8 times in a row, intp stops calling it. It says so now
   without `-v` too.
+- JSONL has `0.0` and `1.0` where it had `0` and `1`. Elasticsearch takes the
+  type of a field from its first value: when that was a `0`, it stored all later
+  values of the metric without their decimals, so as 0.
 
 ## [0.12.0] — 2026-12-24
 

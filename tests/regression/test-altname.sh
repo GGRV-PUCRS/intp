@@ -54,7 +54,7 @@ for how in --iface "--experimental --target-vm"; do
     long=$(netp $how "$alt") short=$(netp $how "${alt:0:15}")
     echo "$how: ${long:-unavailable}, and ${short:-unavailable} for the other"
     awk -v l="$long" -v s="$short" \
-        'BEGIN { exit !(l + 0 > 0 && s == "0") }' || rc=1
+        'BEGIN { exit !(l + 0 > 0 && s == "0.0") }' || rc=1
 done
 if [ $rc -ne 0 ]; then
     echo "FAIL: not the traffic of the interface with that alternative name"
