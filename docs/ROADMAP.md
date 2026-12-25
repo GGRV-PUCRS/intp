@@ -299,8 +299,9 @@ descendants) to track kernel evolution closely enough that:
   schedulers (Kubernetes, Slurm, OpenStack) can consume directly,
   rather than re-parsing.
 
-This stage has no fixed deadline. It is what keeps the project alive
-beyond the dissertation defense.
+This stage has no fixed deadline, and the security fixes promised in
+[SECURITY.md](https://github.com/GGRV-PUCRS/intp/blob/main/SECURITY.md#supported-versions)
+do not depend on it.
 
 ---
 
