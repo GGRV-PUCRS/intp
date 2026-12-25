@@ -370,18 +370,16 @@ static void test_open_again(void)
 	INTP_EXPECT_EQ(free_fd(), first);
 }
 
-/* A pipe in the place of the only counter of the set: the test says what it
- * reads. */
-static void replace_counter(struct perfev_set *s)
+/* A pipe in the place of a counter: the test says what it reads. */
+static void replace_counter(struct perfev_counter *c)
 {
 	int p[2];
 
-	INTP_EXPECT_EQ(s->n, 1);
 	INTP_EXPECT_EQ(pipe2(p, O_NONBLOCK | O_CLOEXEC), 0);
-	perfev_close(s->v[0].fd);
-	perfev_close(s->v[0].clock_fd);
-	s->v[0].fd = p[0];
-	s->v[0].clock_fd = -1;
+	perfev_close(c->fd);
+	perfev_close(c->clock_fd);
+	c->fd = p[0];
+	c->clock_fd = -1;
 	wr[0] = p[1];
 }
 
@@ -417,7 +415,8 @@ static void open_one(struct perfev_set *s, pid_t tid, double seen, double used)
 	memset(&opened, 0, sizeof(opened));
 	INTP_EXPECT_EQ(perfev_open_target(NULL, 0, root, open_pair, NULL, s),
 		       PERFEV_LLC_LL);
-	replace_counter(s);
+	INTP_EXPECT_EQ(s->n, 1);
+	replace_counter(&s->v[0]);
 	count(0, 0, (uint64_t)(seen * 1e9), (uint64_t)(seen * 1e9));
 	INTP_EXPECT_EQ(perfev_set_start(s), 0);
 }
@@ -580,7 +579,7 @@ static void test_stood(void)
 	struct perfev_set s;
 
 	INTP_EXPECT_EQ(perfev_set_alloc(&s, 1), 0);
-	replace_counter(&s);
+	replace_counter(&s.v[0]);
 	count(0, 0, 0, 0);
 	INTP_EXPECT_EQ(perfev_set_start(&s), 0);
 	INTP_EXPECT(s.v[0].stood == 0);
@@ -621,7 +620,7 @@ static void test_clock(void)
 	int p[2];
 
 	INTP_EXPECT_EQ(perfev_set_alloc(&s, 1), 0);
-	replace_counter(&s);
+	replace_counter(&s.v[0]);
 	INTP_EXPECT_EQ(pipe2(p, O_NONBLOCK | O_CLOEXEC), 0);
 	s.v[0].clock_fd = p[0];
 	wr[1] = p[1];
@@ -706,6 +705,20 @@ static void test_cpus_changed(void)
 		INTP_EXPECT(!perfev_set_outdated(&s));
 		s.v[1].stood = 0.05;
 		INTP_EXPECT(perfev_set_outdated(&s) == (whole != 0));
+
+		/* Its time only fell behind, and goes on. */
+		replace_counter(&s.v[1]);
+		s.v[1].now.enabled = 5;
+		count(0, 0, 6, 6);
+		INTP_EXPECT(!perfev_set_outdated(&s));
+		count(0, 0, 5, 5);
+		INTP_EXPECT(perfev_set_outdated(&s) == (whole != 0));
+		/* It goes on, but did not count, as on some kernels. */
+		count(0, 0, 6, 6);
+		s.stops_count = true;
+		INTP_EXPECT(perfev_set_outdated(&s) == (whole != 0));
+		s.stops_count = false;
+		close(wr[0]);
 		s.v[1].stood = 0;
 
 		/* The memory counters of AMD can start over. */

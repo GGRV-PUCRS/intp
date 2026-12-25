@@ -9,6 +9,19 @@ Pre-1.0 releases (`0.x`) have no API or ABI stability guarantees. The
 plugin ABI freezes at `1.0.0`; before that, breaking changes can land
 in any minor release and will be flagged in the relevant section below.
 
+## [Unreleased]
+
+### Fixed
+
+- In 0.12.0, `llcmr` and `membw_est` of the whole host, and its `mbw` from the
+  memory controllers, could be missing in every sample while any program
+  counted a cgroup, as another `intp` with `-c` does. This happened when a load
+  on some CPU slept and woke up very often: the kernel then stops the clock of
+  the counters of that CPU for a moment each time, and intp took them for
+  counters that had ended. The values that intp did give were right. On Linux
+  6.2 to 6.6.1 and Red Hat Enterprise Linux 9.3 and 9.4 `mbw` can still be
+  missing, since the kernel stops those counters too.
+
 ## [0.12.0] — 2026-12-24
 
 Corrects what 0.11.0 only documented or left open, and what a review of

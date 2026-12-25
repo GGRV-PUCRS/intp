@@ -84,7 +84,9 @@ int perfev_open(uint32_t type, uint64_t config, pid_t pid, int cpu)
 	attr.type = type;
 	attr.size = sizeof(attr);
 	attr.config = config;
-	attr.disabled = 1;
+	/* Those of a CPU are on from the start. One that is switched on later
+	 * can stay off while another program counts a cgroup on that CPU. */
+	attr.disabled = pid != -1;
 	attr.exclude_hv = 1;
 	attr.read_format =
 		PERF_FORMAT_TOTAL_TIME_ENABLED | PERF_FORMAT_TOTAL_TIME_RUNNING;
@@ -119,7 +121,6 @@ static int perfev_open_uncore_cfg(uint32_t type, const uint64_t config[3],
 	attr.config = config[0];
 	attr.config1 = config[1];
 	attr.config2 = config[2];
-	attr.disabled = 1;
 	attr.read_format =
 		PERF_FORMAT_TOTAL_TIME_ENABLED | PERF_FORMAT_TOTAL_TIME_RUNNING;
 	/* exclude_hv omitted -- uncore PMUs return EINVAL if set */
@@ -383,6 +384,14 @@ void perfev_set_watch_cpus(struct perfev_set *s, bool steady)
 	free(online);
 }
 
+/* Whether the times of a counter go on, by a second reading. */
+static bool goes_on(const struct perfev_counter *c)
+{
+	struct perfev_count later;
+
+	return read_count(c->fd, &later) && later.enabled > c->now.enabled;
+}
+
 static bool cpus_changed(const struct perfev_set *s)
 {
 	char *online = online_list();
@@ -394,13 +403,19 @@ static bool cpus_changed(const struct perfev_set *s)
 		return true;
 	/* A CPU can be back before the next sample. It takes some
 	 * milliseconds to go and to come, and the clocks of the kernel do not
-	 * run at quite the same rate. */
+	 * run at quite the same rate. Its counters stand still from then on.
+	 * Those of a CPU that is there can fall behind too, but go on: while
+	 * any program counts a cgroup, the kernel stops their times for a
+	 * moment at each change from one cgroup to another. Those of the
+	 * memory controllers also go on when the kernel moves them to another
+	 * CPU, and miss what the memory does until then, for some 10 ms. */
 	for (int i = 0; s->steady && i < s->n; i++) {
 		const struct perfev_counter *c = &s->v[i];
 
 		if (c->fd >= 0 &&
 		    (c->now.value < c->base.value || /* it was set to 0 */
-		     c->stood > 0.002 + 0.002 * passed(c->base_at, c->now_at)))
+		     (c->stood > 0.002 + 0.002 * passed(c->base_at, c->now_at) &&
+		      (s->stops_count || !goes_on(c)))))
 			return true;
 	}
 	return false;
