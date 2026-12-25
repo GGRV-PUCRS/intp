@@ -40,6 +40,8 @@ in any minor release and will be flagged in the relevant section below.
   `sys-fs-resctrl.mount`, which is installed with it. Nothing mounts it at
   boot: `llcocc` then repeated `llcmr`, and with `User=root` systemd ended intp
   again and again, since intp tried to mount it, which the unit forbids.
+- `intp_sample_find()` returned a metric without a value too, which a program
+  then read as 0. It returns NULL, as `intp/metrics.h` says.
 
 ## [0.12.0] — 2026-12-24
 

@@ -137,7 +137,7 @@ static double accrual_sample(struct intp_ctx *ctx)
 	const struct intp_metric_value *v =
 		intp_sample_find(&s, INTP_METRIC_LLCOCC);
 
-	return v && v->kind != INTP_VALUE_NONE ? v->d : 0;
+	return v ? v->d : 0;
 }
 
 /* When the next sample is due. */
@@ -327,6 +327,8 @@ int main(void)
 	}
 	INTP_EXPECT_NOT_NULL(nets);
 	INTP_EXPECT_EQ((int)nets->kind, (int)INTP_VALUE_NONE);
+	INTP_EXPECT(intp_sample_find(&s, INTP_METRIC_NETS) == NULL);
+	INTP_EXPECT(intp_sample_find(&s, "app.no.such") == NULL);
 
 	/* host string is populated. */
 	INTP_EXPECT_NOT_NULL(s.host);
