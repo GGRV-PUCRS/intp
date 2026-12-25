@@ -1,0 +1,11 @@
+/* The functions of intp/plugin.h that a plugin calls: it then gets those of the
+ * program, and not those of the libintp.so.0 that is installed, which can be of
+ * another version. */
+{
+	intp_plugin_ctx_get_private;
+	intp_plugin_ctx_set_private;
+	intp_sample_append_double;
+	intp_sample_append_i64;
+	intp_sample_append_u64;
+	intp_sample_append_unavailable;
+};

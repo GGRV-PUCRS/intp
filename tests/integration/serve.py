@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT
-"""serve.py INTP DASHBOARD...: --serve says that it serves once it answers, does
-not say it when it cannot, and ends with a signal. Its page says when the target
-is gone, and where each metric comes from. Each dashboard asks for all core
-metrics, and for nothing that intp does not export."""
+"""serve.py INTP PLUGINS DASHBOARD...: --serve says that it serves once it
+answers, does not say it when it cannot, and ends with a signal. Its page says
+when the target is gone, and where each metric comes from, and has all metrics of
+a plugin. Each dashboard asks for all core metrics, and for nothing that intp
+does not export."""
 
 import atexit
 import http.client
@@ -158,6 +159,19 @@ with tempfile.TemporaryDirectory() as top:
     if said.count("the cgroup of the target is gone") != 1:
         sys.exit(f"the cgroup was gone once: {said!r}")
 
+# A plugin has metrics of its own only, also when it finds out in init() which,
+# and 0/0 is none: Prometheus refuses a page with "-nan".
+plugins = sys.argv[2]
+if os.stat(plugins).st_uid in (0, os.geteuid()):
+    intp = serving(port, f"--plugin-dir={plugins}", "--enable-plugin=many")
+    text = page(port, lambda text: "intp_app_many" in text)
+    stop(intp)
+    given = re.findall(r"^intp_app_many_(\w+)_ratio\{.*\} ([0-9.]+)$", text, re.M)
+    meant = {f"m{i:02}": i / 128 for i in range(100)} | {"cpu": 0.5}
+    if text.count("\nintp_app") != 101 or given[-1][0] != "cpu" or \
+            any(abs(float(v) - meant[k]) > 1e-6 for k, v in given):
+        sys.exit(f"not what the plugin gave: {text}")
+
 # In a dashboard, a name that intp does not have looks like a metric that the
 # host cannot provide. This host may not provide all of the core metrics, but
 # the schema has them, and their units, which are the ends of the names.
@@ -169,7 +183,7 @@ here = int(re.search(r"^intp_metrics_implemented.* (\d+)$", served, re.M)[1])
 if len(ratios & exported) != here:
     sys.exit(f"{here} core metrics, but {ratios & exported} of {ratios}")
 exported |= ratios
-for path in sys.argv[2:]:
+for path in sys.argv[3:]:
     with open(path, encoding="utf-8") as f:
         asked = set(re.findall(r"intp_\w+", json.dumps(json.load(f))))
     if asked - exported or ratios - asked:

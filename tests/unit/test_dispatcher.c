@@ -360,6 +360,17 @@ int main(void)
 		       0);
 	INTP_EXPECT_EQ((int)buf.len, 2);
 	INTP_EXPECT(buf.vals[0].d > 0.74 && buf.vals[0].d < 0.76);
+
+	/* What is not a finite number is no value. */
+	INTP_EXPECT_EQ(intp_sample_append_double(&buf, "a.b", INTP_UNIT_RATIO,
+						 -NAN),
+		       0);
+	INTP_EXPECT_EQ(intp_sample_append_double(&buf, "a.d", INTP_UNIT_RATIO,
+						 INFINITY),
+		       0);
+	INTP_EXPECT_EQ((int)buf.len, 3);
+	INTP_EXPECT_EQ((int)buf.vals[0].kind, (int)INTP_VALUE_NONE);
+	INTP_EXPECT_EQ((int)buf.vals[2].kind, (int)INTP_VALUE_NONE);
 	free(buf.vals);
 
 	/* --- end-to-end sample through the dispatcher --- */

@@ -225,6 +225,58 @@ static void force_backend(struct intp_ctx *ctx, const struct intp_core_force *f)
 			f->backend_id, why);
 }
 
+const char *intp_core_own_name(const char *name)
+{
+	static const char *const own[] = {"system.interference.",
+					  "system.portable."};
+
+	for (size_t i = 0; i < sizeof(own) / sizeof(own[0]); i++)
+		if (strncmp(name, own[i], strlen(own[i])) == 0)
+			return name + strlen(own[i]);
+	return NULL;
+}
+
+int intp_core_schema_add(struct intp_ctx *ctx,
+			 const struct intp_metric_schema *m)
+{
+	struct intp_metric_schema *all =
+		realloc(ctx->schema, (ctx->schema_len + 1) * sizeof(*all));
+
+	if (!all)
+		return -ENOMEM;
+	all[ctx->schema_len++] = *m;
+	ctx->schema = all;
+	return 0;
+}
+
+/* The schema of the core and of the portable metrics. */
+static int add_own_metrics(struct intp_ctx *ctx)
+{
+	int rc = 0;
+
+	for (size_t m = 0; m < INTP_CORE_METRICS_COUNT && !rc; m++) {
+		const struct intp_metric_schema s = {
+			.name = intp_core_metric_names[m],
+			.unit = INTP_UNIT_RATIO,
+			.description = metric_descriptions[m],
+			.always_present = ctx->sel[m].active != NULL,
+		};
+
+		rc = intp_core_schema_add(ctx, &s);
+	}
+	for (size_t i = 0;
+	     ctx->portable_enabled && i < intp_portable_count() && !rc; i++) {
+		const struct intp_metric_schema s = {
+			.name = intp_portable_name(i),
+			.unit = intp_portable_unit(i),
+			.description = portable_descriptions[i],
+		};
+
+		rc = intp_core_schema_add(ctx, &s);
+	}
+	return rc;
+}
+
 /* intp_core_open_ex(), or -ESTALE when the cgroup of the target went away
  * meanwhile. */
 static int open_target(const struct intp_options *opts,
@@ -382,25 +434,13 @@ static int open_target(const struct intp_options *opts,
 		return -ESTALE;
 	}
 
-	for (size_t m = 0; m < INTP_CORE_METRICS_COUNT; m++) {
-		ctx->schema[m].name = intp_core_metric_names[m];
-		ctx->schema[m].unit = INTP_UNIT_RATIO;
-		ctx->schema[m].description = metric_descriptions[m];
-		ctx->schema[m].always_present = ctx->sel[m].active != NULL;
+	rc = add_own_metrics(ctx);
+	if (rc) {
+		intp_core_close(ctx);
+		return rc;
 	}
-	ctx->schema_len = INTP_CORE_METRICS_COUNT;
 
-	if (ctx->portable_enabled) {
-		for (size_t i = 0; i < intp_portable_count(); i++) {
-			struct intp_metric_schema *s =
-				&ctx->schema[ctx->schema_len++];
-
-			s->name = intp_portable_name(i);
-			s->unit = intp_portable_unit(i);
-			s->description = portable_descriptions[i];
-			s->always_present = false;
-		}
-	}
+	size_t own = ctx->schema_len;
 
 	/* Load plugins last, so their metrics append after the frozen seven
 	 * and the portable set (preserving tsv-legacy column order). A bad
@@ -408,10 +448,6 @@ static int open_target(const struct intp_options *opts,
 	intp_plugin_load_all(ctx, ctx->opts.plugin_dirs,
 			     extras ? extras->enabled_plugins : NULL,
 			     ctx->opts.disabled_plugins);
-
-	size_t own = ctx->schema_len;
-
-	intp_plugin_merge_schema(ctx);
 	if (ctx->schema_len > own)
 		ctx->n_active++; /* the metrics of plugins */
 
@@ -449,6 +485,7 @@ void intp_core_close(struct intp_ctx *ctx)
 		intp_portable_cleanup();
 	intp_core_cleanup_backends(ctx);
 	free(ctx->buf.vals);
+	free(ctx->schema);
 	if (g_open_ctx == ctx)
 		g_open_ctx = NULL;
 	free(ctx);

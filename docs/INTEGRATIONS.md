@@ -45,7 +45,8 @@ name, or two `intp` on one host, would then be mixed into one series.
 
 The core metrics are gauges named `intp_<metric>_ratio`. One that the
 host cannot provide is left out, never exported as 0, and
-`intp_metrics_implemented` counts the ones that are there.
+`intp_metrics_implemented` counts the ones that are there. A metric of a plugin
+has its whole name, such as `intp_app_hello_tick_total`.
 `intp_scrape_staleness_seconds` is the age of the sample, and
 `intp_build_info` carries the version and the schema.
 

@@ -165,6 +165,41 @@ sys.exit(len(m) != $n or m['app.hello.tick']['plugin'] != 'hello-world')"
         )
 endif
 
+# Plugins with metrics that intp must not take as they are.
+test_plugins = []
+too_long = 'app.'
+foreach i : range(124)
+        too_long += 'x'
+endforeach
+units = {'pressure': 'UNSPECIFIED', 'staleness': 'SECONDS'}
+foreach name, metric : {
+        'long': too_long,
+        'many': '',
+        'nameless': 'cpu',
+        'own': 'system.portable.steal',
+        'pressure': 'psi.mem',
+        'punctuation': 'app.many-cpu',
+        'staleness': 'scrape.staleness',
+        'stops': 'app.stops.x',
+}
+        test_plugins += shared_module(
+                'intp-plugin-' + name,
+                metric == '' ? 'plugins/many.c' : 'plugins/one.c',
+                include_directories: intp_include,
+                link_with: libintp,
+                c_args: ['-DNAME="' + name + '"', '-DMETRIC="' + metric + '"',
+                         '-DUNIT=INTP_UNIT_' + units.get(name, 'RATIO')],
+                gnu_symbol_visibility: 'hidden',
+                name_prefix: '',
+        )
+endforeach
+test('cli/plugin-metrics',
+     python,
+     args: [files('plugins.py'), intp_exe, meson.current_build_dir()],
+     suite: 'integration',
+     depends: test_plugins,
+)
+
 # The dashboards are what their script writes.
 grafana = meson.project_source_root() / 'integrations/grafana'
 test('grafana/dashboards',
@@ -178,10 +213,11 @@ test('grafana/dashboards',
 if prometheus_enabled
         test('cli/serve',
              python,
-             args: [files('serve.py'), intp_exe,
+             args: [files('serve.py'), intp_exe, meson.current_build_dir(),
                     files(grafana / 'dashboards/intp-host.json',
                           grafana / 'dashboards/intp-services.json')],
              suite: 'integration',
+             depends: test_plugins,
         )
 endif
 

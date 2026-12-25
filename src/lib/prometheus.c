@@ -65,14 +65,12 @@ static void prom_signal_handler(int sig)
 
 /* ---- latest-sample snapshot, shared sampler thread -> handlers ---- */
 
-#define SNAP_MAX 64
-
 struct prom_snapshot {
 	pthread_mutex_t lock;
 	size_t n;
 	struct {
-		char name[96];
-		const char *help; /* static schema string, ctx-lifetime */
+		const char *name; /* both of the schema: they last */
+		const char *help;
 		enum intp_unit unit;
 		enum intp_value_kind kind;
 		union {
@@ -80,7 +78,7 @@ struct prom_snapshot {
 			int64_t i64;
 			uint64_t u64;
 		} val;
-	} v[SNAP_MAX];
+	} *v;		       /* room for every metric of the schema */
 	struct timespec taken; /* CLOCK_REALTIME of the last sample */
 	int have_sample;
 	int target_up; /* of struct intp_output_target */
@@ -114,7 +112,8 @@ static void *prom_sampler_main(void *arg)
 
 		pthread_mutex_lock(&st->snap.lock);
 		st->snap.n = 0;
-		for (size_t i = 0; i < s.values_len && st->snap.n < SNAP_MAX;
+		for (size_t i = 0;
+		     i < s.values_len && st->snap.n < st->ctx->schema_len;
 		     i++) {
 			const struct intp_metric_value *v = &s.values[i];
 
@@ -122,8 +121,7 @@ static void *prom_sampler_main(void *arg)
 				continue; /* unavailable = omitted */
 			size_t k = st->snap.n;
 
-			snprintf(st->snap.v[k].name, sizeof(st->snap.v[0].name),
-				 "%s", v->name);
+			st->snap.v[k].name = v->name;
 			st->snap.v[k].help = intp_core_metric_help(v->name);
 			st->snap.v[k].unit = v->unit;
 			st->snap.v[k].kind = v->kind;
@@ -382,6 +380,7 @@ static void prom_build_labels(struct prom_serve_state *st)
 static void prom_state_free(struct prom_serve_state *st)
 {
 	pthread_mutex_destroy(&st->snap.lock);
+	free(st->snap.v);
 	free(st->info);
 }
 
@@ -418,9 +417,12 @@ int intp_core_serve_prometheus_ex(struct intp_ctx *ctx,
 	st.ctx = ctx;
 	prom_build_labels(&st);
 	st.info = intp_prom_metric_info(st.full_label);
-	if (!st.info)
-		return -ENOMEM;
+	st.snap.v = calloc(ctx->schema_len, sizeof(*st.snap.v));
 	pthread_mutex_init(&st.snap.lock, NULL);
+	if (!st.info || !st.snap.v) {
+		prom_state_free(&st);
+		return -ENOMEM;
+	}
 
 	/* Default to loopback; only bind a routable/wildcard address when
 	 * the operator asked for it explicitly. */

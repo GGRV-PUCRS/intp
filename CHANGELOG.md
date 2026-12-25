@@ -35,6 +35,14 @@ in any minor release and will be flagged in the relevant section below.
   default of `--serve` is still 9100. Where the unit is already installed, copy
   the new one, run `systemctl daemon-reload` and `systemctl restart
   intp-collector`, and change the port in the scrape config.
+- **Breaking:** in Prometheus a metric of a plugin has its whole name:
+  `app.hello.tick` is `intp_app_hello_tick_total`, and was `intp_tick_total`.
+  By its last part alone, `app.web.cpu` had the name of the core metric `cpu`.
+- **Breaking:** intp skips a plugin that declares a metric in
+  `system.portable.*`, one without a namespace, such as `cpu`, one with a name of
+  more than 127 characters, or one whose name in Prometheus another metric has,
+  and says so. It leaves out what a plugin publishes without declaring it, or in
+  another unit than it declares.
 
 ### Fixed
 
@@ -58,6 +66,13 @@ in any minor release and will be flagged in the relevant section below.
   without a word.
 - `intp_sample_find()` returned a metric without a value too, which a program
   then read as 0. It returns NULL, as `intp/metrics.h` says.
+- A plugin could replace the value of a core metric, without a word.
+- When a metric of a plugin was not a number, such as 0/0, Prometheus refused
+  the whole page of `--serve`. Such a metric has no value now, in all formats.
+- `--serve` had 64 metrics at most, and `intp_schema_get()` 47. With more of
+  them from plugins the last ones were missing, without a word.
+- When a plugin fails 8 times in a row, intp stops calling it. It says so now
+  without `-v` too.
 
 ## [0.12.0] — 2026-12-24
 

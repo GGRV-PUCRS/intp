@@ -167,6 +167,9 @@ an ADR.
   `$XDG_DATA_HOME/intp/plugins/`, in that order. The first plugin found
   with a given name is used. `--enable-plugin` and `--disable-plugin`
   choose among the plugins found.
+- After 0.12.0 a plugin publishes only the metrics that it declares, and the
+  loader skips one that declares a metric of `intp` or of another plugin, or a
+  name without a namespace. Up to then `sample()` could replace a core metric.
 - A plugin descriptor whose `kind` is unknown is rejected with a
   message under `-v` — this is the forward-compatibility hook for future
   kinds (we may eventually add `transform` plugins for sample

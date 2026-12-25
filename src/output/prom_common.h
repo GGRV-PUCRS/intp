@@ -15,8 +15,9 @@
 
 #include <stddef.h>
 
-/* "system.interference.cpu" -> "cpu"; "system.portable.psp" -> "psp". '_'
- * stands for what a name cannot have, as "p-99" of a plugin. Returns dst. */
+/* "system.interference.cpu" -> "cpu"; "system.portable.psp" -> "psp". The name
+ * of a metric of a plugin stays whole, "app.web.p-99" -> "app_web_p_99": '_'
+ * stands for what a name cannot have. Returns dst. */
 #define INTP_PROM_NAME_LEN 128
 char *intp_prom_short_name(char *dst, size_t cap, const char *full);
 

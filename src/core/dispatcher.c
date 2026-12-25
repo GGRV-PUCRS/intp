@@ -86,6 +86,10 @@ int intp_core_buf_append(struct intp_sample_buffer *buf, const char *name,
 	if (!buf || !name)
 		return -EINVAL;
 
+	/* As 0/0. Prometheus refuses the whole page for one "-nan". */
+	if (kind == INTP_VALUE_DOUBLE && !isfinite(d))
+		kind = INTP_VALUE_NONE;
+
 	/* Replace an existing entry with the same name (one value per
 	 * metric per tick). */
 	struct intp_metric_value *slot = NULL;
@@ -108,9 +112,11 @@ int intp_core_buf_append(struct intp_sample_buffer *buf, const char *name,
 			buf->cap = ncap;
 		}
 		slot = &buf->vals[buf->len++];
+		slot->name = name;
 	}
 
-	slot->name = name;
+	/* The name that is there stays: it lasts, while that of a plugin may
+	 * be gone when its sample() returns. */
 	slot->unit = unit;
 	slot->kind = kind;
 	switch (kind) {
@@ -289,7 +295,7 @@ int intp_core_sample(struct intp_ctx *ctx, struct intp_sample *out)
 	}
 
 	/* Plugin metric-providers append last, under their own namespaces
-	 * (never system.interference.*; enforced at load). */
+	 * (never one of intp; enforced at load). */
 	intp_plugin_sample_providers(ctx, &ctx->buf);
 	look_at_target(ctx);
 	leave_time(ctx, began);

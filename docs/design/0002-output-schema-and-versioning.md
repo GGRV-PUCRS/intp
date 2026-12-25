@@ -161,9 +161,10 @@ catalogue.
 - A TSV column can be `100`, or `--` when the metric is unavailable
   ([ADR-0010](0010-metric-semantic-models.md)).
 - Prometheus names a plugin metric `intp_<last part of its name>` plus the
-  suffix of its unit, so two plugins need different last parts. The host
-  is the `instance` label of every metric, except of `intp_build_info` with
-  `--format prometheus`, which has only the version and the schema.
+  suffix of its unit, so two plugins need different last parts. After 0.12.0
+  it has the whole name: `app.hello.tick` is `intp_app_hello_tick_total`. The
+  host is the `instance` label of every metric, except of `intp_build_info`
+  with `--format prometheus`, which has only the version and the schema.
 - After 0.12.0 Prometheus also has `intp_metric_info`, whose labels say where
   each metric comes from ([ADR-0010](0010-metric-semantic-models.md)), and
   `intp_target_up`, which is 0 once the target is gone.

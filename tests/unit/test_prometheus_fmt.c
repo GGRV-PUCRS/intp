@@ -139,8 +139,18 @@ int main(void)
 			  "ab\xef\xbf\xbd");
 	INTP_EXPECT_STREQ(intp_prom_escape_label(label, 3, "a\n"), "a");
 	INTP_EXPECT_STREQ(intp_prom_escape_label(label, 1, "a"), "");
-	INTP_EXPECT_STREQ(intp_prom_short_name(label, 8, "app.x.p-9 \xc3\xa9"),
-			  "p_9___");
+	/* Only the metrics of intp lose their namespace. */
+	char name[INTP_PROM_NAME_LEN];
+
+	INTP_EXPECT_STREQ(intp_prom_short_name(name, sizeof(name),
+					       INTP_METRIC_CPU),
+			  "cpu");
+	INTP_EXPECT_STREQ(intp_prom_short_name(name, sizeof(name),
+					       "system.portable.psi_io"),
+			  "psi_io");
+	INTP_EXPECT_STREQ(intp_prom_short_name(name, sizeof(name),
+					       "app.x.p-9 \xc3\xa9"),
+			  "app_x_p_9___");
 	INTP_EXPECT_STREQ(intp_prom_escape_help(label, 8, "\"\n\\\xff"),
 			  "\"\\n\\\\");
 

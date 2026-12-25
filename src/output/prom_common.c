@@ -16,9 +16,9 @@
 
 char *intp_prom_short_name(char *dst, size_t cap, const char *full)
 {
-	const char *dot = strrchr(full, '.');
+	const char *own = intp_core_own_name(full);
 
-	snprintf(dst, cap, "%s", dot ? dot + 1 : full);
+	snprintf(dst, cap, "%s", own ? own : full);
 	for (char *c = dst; *c; c++)
 		if (!isascii((unsigned char)*c) || !isalnum((unsigned char)*c))
 			*c = '_';

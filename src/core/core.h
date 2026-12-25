@@ -57,9 +57,6 @@
  * intp_portable_count(); checked with a static assert in portable.c. */
 #define INTP_CORE_PORTABLE_COUNT 8
 
-/* Max plugin-provided metric schema fragments merged into a ctx (ADR-0004). */
-#define INTP_CORE_PLUGIN_METRICS_MAX 32
-
 /* ------------------------------------------------------------------------ */
 /* Target binding (singleton, ported v2.1 intp_target_t)                     */
 /* ------------------------------------------------------------------------ */
@@ -373,9 +370,8 @@ struct intp_ctx {
 	 * opts.experimental AND extras->portable_metrics; ADR-0008/0009). */
 	bool portable_enabled;
 
-	struct intp_metric_schema schema[INTP_CORE_METRICS_COUNT +
-					 INTP_CORE_PORTABLE_COUNT +
-					 INTP_CORE_PLUGIN_METRICS_MAX];
+	/* The core metrics, the portable ones, and those of plugins. */
+	struct intp_metric_schema *schema;
 	size_t schema_len;
 
 	/* Loaded plugins (struct intp_plugin_set *, plugin_loader.h), or
@@ -505,7 +501,16 @@ extern const char *const intp_core_metric_short_names[INTP_CORE_METRICS_COUNT];
 int intp_parse_pid_list(const char *spec, pid_t *out, int max);
 int intp_find_pids_by_comm(const char *comm, pid_t *out, int max);
 
-/* Sample buffer (real implementations behind the public append API). */
+/* The part of the name of a core or portable metric after the namespace, or
+ * NULL when `name` is not in one of these two. */
+const char *intp_core_own_name(const char *name);
+
+/* Add a metric to the schema of ctx. Returns 0 or -ENOMEM. */
+int intp_core_schema_add(struct intp_ctx *ctx,
+			 const struct intp_metric_schema *m);
+
+/* Sample buffer (real implementations behind the public append API). What is
+ * not a finite number has no value. */
 int intp_core_buf_append(struct intp_sample_buffer *buf, const char *name,
 			 enum intp_unit unit, enum intp_value_kind kind,
 			 double d, int64_t i64, uint64_t u64);

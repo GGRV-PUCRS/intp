@@ -4,8 +4,9 @@
  *
  * Flow per plugin: trust-gate the dir + .so -> dlopen(RTLD_NOW|RTLD_LOCAL)
  * -> dlsym(intp_plugin_descriptor) -> validate ABI range + kind +
- * requirements (BEFORE running plugin code) -> reject frozen-core metric
- * names -> optional intp_plugin_self_test() -> init() + register.
+ * requirements (BEFORE running plugin code) -> optional
+ * intp_plugin_self_test() -> init() -> metrics into the schema, or
+ * shutdown() for a name that a plugin cannot have -> register.
  *
  * Trust model (the dlopen of a .so is arbitrary code execution): a plugin
  * directory and the .so itself must be owned by root (or, for user dirs
@@ -28,6 +29,8 @@
 #include <string.h>
 #include <unistd.h>
 
+#include "../output/prom_common.h"
+#include "../plugins/portable-metrics/portable.h"
 #include "core.h"
 
 #define SO_PREFIX "intp-plugin-"
@@ -134,7 +137,72 @@ bool intp_plugin_abi_fits(uint32_t min, uint32_t max, uint32_t host)
 	return min <= host && host <= max;
 }
 
-static void register_provider(struct intp_ctx *ctx, void *handle,
+/* Whether two metrics are one series for Prometheus, as "a.b" and "a-b" of the
+ * same unit are. One that is declared without a unit can have any. */
+static bool same_series(const char *a, enum intp_unit unit_a, const char *b,
+			enum intp_unit unit_b)
+{
+	char name_a[INTP_PROM_NAME_LEN], name_b[INTP_PROM_NAME_LEN];
+
+	return (unit_a == unit_b || !unit_a || !unit_b) &&
+	       strcmp(intp_prom_short_name(name_a, sizeof(name_a), a),
+		      intp_prom_short_name(name_b, sizeof(name_b), b)) == 0;
+}
+
+/* Why a plugin cannot have the metric m, or NULL when it can. */
+static const char *refusal(const struct intp_ctx *ctx,
+			   const struct intp_metric_schema *m)
+{
+	if (intp_core_own_name(m->name))
+		return "is in a namespace of intp";
+	if (!strchr(m->name, '.'))
+		return "has no namespace";
+	if (strlen(m->name) >= INTP_PROM_NAME_LEN)
+		return "has a name that is too long";
+	for (size_t i = 0; i < ctx->schema_len; i++) {
+		const struct intp_metric_schema *old = &ctx->schema[i];
+
+		if (strcmp(old->name, m->name) == 0 ||
+		    same_series(old->name, old->unit, m->name, m->unit))
+			return "is there already";
+	}
+	/* Also when intp does not measure these now. */
+	for (size_t i = 0; i < intp_portable_count(); i++)
+		if (same_series(intp_portable_name(i), intp_portable_unit(i),
+				m->name, m->unit))
+			return "has the name of one of intp in Prometheus";
+	if (same_series("scrape.staleness", INTP_UNIT_SECONDS, m->name,
+			m->unit))
+		return "has the name of one of --serve in Prometheus";
+	return NULL;
+}
+
+/* Put the metrics that a plugin declares into the schema. Returns false when
+ * it cannot have one of them, which is told without -v too. */
+static bool add_metrics(struct intp_ctx *ctx, struct intp_plugin_ctx *pc)
+{
+	const struct intp_metric_schema *m = pc->desc->metrics;
+
+	pc->first = ctx->schema_len;
+	for (; m && m->name; m++) {
+		const char *why = refusal(ctx, m);
+
+		if (!why && intp_core_schema_add(ctx, m) != 0)
+			why = "does not fit in the memory";
+		if (why) {
+			fprintf(stderr,
+				"intp: %s is not loaded: its metric '%s' %s\n",
+				pc->origin, m->name, why);
+			ctx->schema_len = pc->first;
+			return false;
+		}
+	}
+	pc->n_metrics = ctx->schema_len - pc->first;
+	return true;
+}
+
+/* These return whether the plugin is in use now. */
+static bool register_provider(struct intp_ctx *ctx, void *handle,
 			      const struct intp_plugin_descriptor *desc,
 			      const char *path)
 {
@@ -142,8 +210,7 @@ static void register_provider(struct intp_ctx *ctx, void *handle,
 
 	if (!set || set->n_providers >= INTP_MAX_PLUGINS) {
 		plog(1, "%s: too many plugins; skipping", path);
-		dlclose(handle);
-		return;
+		return false;
 	}
 
 	struct intp_plugin_ctx *pc = &set->providers[set->n_providers];
@@ -156,12 +223,38 @@ static void register_provider(struct intp_ctx *ctx, void *handle,
 	if (desc->vt.metric_provider.init &&
 	    desc->vt.metric_provider.init(pc) != 0) {
 		plog(1, "%s: init() failed; skipping", path);
-		dlclose(handle);
-		return;
+		return false;
+	}
+	/* After init(), which can fill the table of the metrics. */
+	if (!add_metrics(ctx, pc)) {
+		if (desc->vt.metric_provider.shutdown)
+			desc->vt.metric_provider.shutdown(pc);
+		return false;
 	}
 	pc->initialized = true;
 	set->n_providers++;
 	plog(2, "loaded metric-provider '%s' (%s)", desc->name, path);
+	return true;
+}
+
+static bool start_plugin(struct intp_ctx *ctx, void *h,
+			 const struct intp_plugin_descriptor *desc,
+			 const char *path)
+{
+	int (*self_test)(void) = dlsym(h, "intp_plugin_self_test");
+
+	if (self_test && self_test() != 0) {
+		plog(1, "%s: self-test failed; skipping", path);
+		return false;
+	}
+	if (desc->kind == INTP_PLUGIN_KIND_METRIC_PROVIDER)
+		return register_provider(ctx, h, desc, path);
+
+	/* Output-sink and backend plugins need, respectively, sink-ctx
+	 * dispatch plumbing and frozen-core selection surgery; both are
+	 * deferred past the metric_provider keystone (ADR-0004). */
+	plog(1, "%s: only metric-provider plugins load today; skipping", path);
+	return false;
 }
 
 static void load_one(struct intp_ctx *ctx, const char *dir, const char *fname,
@@ -249,45 +342,8 @@ static void load_one(struct intp_ctx *ctx, const char *dir, const char *fname,
 		return;
 	}
 
-	/* Protect the frozen seven: a plugin may never publish a
-	 * system.interference.* metric. */
-	if (desc->metrics) {
-		for (const struct intp_metric_schema *m = desc->metrics;
-		     m->name; m++) {
-			if (strncmp(m->name, "system.interference.", 20) == 0) {
-				plog(1,
-				     "%s: refuses to publish frozen core "
-				     "metric '%s'",
-				     path, m->name);
-				dlclose(h);
-				return;
-			}
-		}
-	}
-
-	int (*self_test)(void) = dlsym(h, "intp_plugin_self_test");
-
-	if (self_test && self_test() != 0) {
-		plog(1, "%s: self-test failed; skipping", path);
+	if (!start_plugin(ctx, h, desc, path))
 		dlclose(h);
-		return;
-	}
-
-	switch (desc->kind) {
-	case INTP_PLUGIN_KIND_METRIC_PROVIDER:
-		register_provider(ctx, h, desc, path);
-		break;
-	case INTP_PLUGIN_KIND_OUTPUT_SINK:
-	case INTP_PLUGIN_KIND_BACKEND:
-	default:
-		/* Output-sink and backend plugins need, respectively, sink-ctx
-		 * dispatch plumbing and frozen-core selection surgery; both are
-		 * deferred past the metric_provider keystone (ADR-0004). */
-		plog(1, "%s: only metric-provider plugins load today; skipping",
-		     path);
-		dlclose(h);
-		break;
-	}
 }
 
 static int cmp_name(const void *a, const void *b)
@@ -407,29 +463,67 @@ void intp_plugin_load_all(struct intp_ctx *ctx, const char *const *extra_dirs,
 				disabled[i]);
 }
 
-void intp_plugin_merge_schema(struct intp_ctx *ctx)
+/* Lay out a buffer for what a plugin gives: an entry for each metric that it
+ * declares, in this order. What it does not declare comes after them. It is not
+ * the buffer of the sample, where a plugin could replace a value.
+ *
+ * The program of 0.12.0 passes that one to a plugin, which appends to it by the
+ * libintp.so.0 that is installed: struct intp_sample_buffer has to stay as it
+ * was. */
+static bool lay_out(const struct intp_ctx *ctx,
+		    const struct intp_plugin_ctx *pc,
+		    struct intp_sample_buffer *given)
 {
-	struct intp_plugin_set *set = ctx->plugins;
+	if (given->cap < pc->n_metrics) {
+		struct intp_metric_value *vals =
+			realloc(given->vals,
+				pc->n_metrics * sizeof(*given->vals));
 
-	if (!set)
-		return;
+		if (!vals)
+			return false;
+		given->vals = vals;
+		given->cap = pc->n_metrics;
+	}
+	for (size_t i = 0; i < pc->n_metrics; i++)
+		given->vals[i] = (struct intp_metric_value){
+			.name = ctx->schema[pc->first + i].name,
+		};
+	given->len = pc->n_metrics;
+	return true;
+}
 
-	const size_t cap = INTP_CORE_METRICS_COUNT + INTP_CORE_PORTABLE_COUNT +
-			   INTP_CORE_PLUGIN_METRICS_MAX;
+/* Take from there what the plugin declares, and say once what else it gave. */
+static void take(const struct intp_ctx *ctx, struct intp_plugin_ctx *pc,
+		 const struct intp_sample_buffer *given,
+		 struct intp_sample_buffer *buf)
+{
+	bool units = pc->told_units;
 
-	for (size_t i = 0; i < set->n_providers; i++) {
+	for (size_t i = 0; i < pc->n_metrics; i++) {
 		const struct intp_metric_schema *m =
-			set->providers[i].desc->metrics;
+			&ctx->schema[pc->first + i];
+		const struct intp_metric_value *v = &given->vals[i];
+		enum intp_unit unit = m->unit ? m->unit : v->unit;
+		bool other = v->unit && v->unit != unit;
 
-		for (; m && m->name; m++) {
-			if (ctx->schema_len >= cap) {
-				plog(1,
-				     "schema full; dropping plugin metric %s",
-				     m->name);
-				return;
-			}
-			ctx->schema[ctx->schema_len++] = *m;
+		if (other && !units) {
+			fprintf(stderr,
+				"intp: plugin '%s' gives %s in %s and declares "
+				"it in %s; it is left out\n",
+				pc->desc->name, m->name,
+				intp_unit_name(v->unit), intp_unit_name(unit));
+			pc->told_units = true;
 		}
+		intp_core_buf_append(buf, m->name, unit,
+				     other ? INTP_VALUE_NONE : v->kind, v->d,
+				     v->i64, v->u64);
+	}
+	if (given->len > pc->n_metrics && !pc->told_more) {
+		fprintf(stderr,
+			"intp: plugin '%s' gives metrics that it does not "
+			"declare; they are left out\n",
+			pc->desc->name);
+		pc->told_more = true;
 	}
 }
 
@@ -447,14 +541,19 @@ void intp_plugin_sample_providers(struct intp_ctx *ctx,
 			continue; /* quarantined */
 		if (!pc->desc->vt.metric_provider.sample)
 			continue;
-		if (pc->desc->vt.metric_provider.sample(pc, buf) != 0) {
-			if (++pc->faults == 8)
-				plog(1,
-				     "plugin '%s' quarantined after 8 faults",
-				     pc->desc->name);
-		} else {
-			pc->faults = 0;
-		}
+
+		if (!lay_out(ctx, pc, &set->given))
+			continue;
+
+		int rc = pc->desc->vt.metric_provider.sample(pc, &set->given);
+
+		take(ctx, pc, &set->given, buf);
+		pc->faults = rc ? pc->faults + 1 : 0;
+		if (pc->faults == 8)
+			fprintf(stderr,
+				"intp: plugin '%s' failed in 8 samples in a "
+				"row; it is not asked again\n",
+				pc->desc->name);
 	}
 }
 
@@ -472,6 +571,7 @@ void intp_plugin_unload_all(struct intp_ctx *ctx)
 		if (pc->handle)
 			dlclose(pc->handle);
 	}
+	free(set->given.vals);
 	free(set);
 	ctx->plugins = NULL;
 }
