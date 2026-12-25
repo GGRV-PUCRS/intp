@@ -11,6 +11,13 @@ in any minor release and will be flagged in the relevant section below.
 
 ## [Unreleased]
 
+### Added
+
+- [`integrations/grafana/`](integrations/grafana/) has two Grafana dashboards
+  for `intp --serve`, fed by Prometheus: one for a host, and one for its
+  services, each measured by an `intp` of its own. The scrape config and the
+  files that set up Grafana are there too.
+
 ### Changed
 
 - The example unit `intp-collector.service` listens on port 10067 and samples

@@ -241,7 +241,7 @@ A condensed map:
 | `tests/`                  | Unit, integration, plugin-ABI, regression tests.                |
 | `bench/`                  | Release gates over a small campaign, ported from `across-intp`. |
 | `examples/`               | A buildable example plugin.                                     |
-| `integrations/`           | Adapters for other systems; none yet.                           |
+| `integrations/`           | Adapters for other systems: Grafana dashboards.                 |
 | `packaging/`              | Debian packaging and an example `systemd` unit.                 |
 
 ---

@@ -1,0 +1,20 @@
+# Scrape config for intp, for a Prometheus on the same host. On its own it is a
+# config to try things with:
+#
+#   prometheus --config.file=prometheus.yml \
+#       --storage.tsdb.path=/tmp/intp-prometheus --web.listen-address=127.0.0.1:9091
+#
+# The last two options keep it apart from the service that Debian and Ubuntu
+# install. Where Prometheus already runs, add the job to the scrape_configs it
+# has.
+scrape_configs:
+  - job_name: intp
+    # Give intp the same interval (-i 5s): a scrape gets only its last sample.
+    scrape_interval: 5s
+    # No honor_labels here: "instance" stays the address, and the host name that
+    # intp writes becomes "exported_instance", which the dashboards go by. With
+    # honor_labels two hosts of the same name would be mixed into one.
+    static_configs:
+      - targets:
+          - 127.0.0.1:10067    # the whole host
+          # - 127.0.0.1:10068  # one service, by an intp of its own (README.md)

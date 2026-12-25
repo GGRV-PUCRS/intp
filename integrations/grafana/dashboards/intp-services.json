@@ -1,0 +1,1066 @@
+{
+  "uid": "intp-services",
+  "title": "intp: services of one host",
+  "description": "The seven core metrics of intp for each service that an intp of its own measures, next to those of the whole host, from Prometheus.",
+  "tags": [
+    "intp"
+  ],
+  "schemaVersion": 39,
+  "version": 1,
+  "editable": true,
+  "graphTooltip": 1,
+  "refresh": "5s",
+  "time": {
+    "from": "now-15m",
+    "to": "now"
+  },
+  "timezone": "browser",
+  "annotations": {
+    "list": []
+  },
+  "links": [
+    {
+      "title": "Dashboards of intp",
+      "type": "dashboards",
+      "tags": [
+        "intp"
+      ],
+      "asDropdown": true,
+      "includeVars": true,
+      "keepTime": true,
+      "targetBlank": false,
+      "icon": "external link",
+      "tooltip": "",
+      "url": ""
+    },
+    {
+      "title": "What each metric measures",
+      "type": "link",
+      "icon": "doc",
+      "targetBlank": true,
+      "url": "https://github.com/GGRV-PUCRS/intp/blob/main/docs/METRICS.md"
+    }
+  ],
+  "templating": {
+    "list": [
+      {
+        "name": "datasource",
+        "label": "Data source",
+        "type": "datasource",
+        "query": "prometheus",
+        "current": {
+          "selected": false,
+          "text": "default",
+          "value": "default"
+        },
+        "refresh": 1,
+        "hide": 0,
+        "includeAll": false,
+        "multi": false
+      },
+      {
+        "name": "host",
+        "label": "Host",
+        "type": "query",
+        "datasource": {
+          "type": "prometheus",
+          "uid": "${datasource}"
+        },
+        "definition": "label_values(intp_cpu_ratio{target_kind=~\"system|cgroup\"}, exported_instance)",
+        "query": {
+          "query": "label_values(intp_cpu_ratio{target_kind=~\"system|cgroup\"}, exported_instance)",
+          "refId": "host"
+        },
+        "refresh": 2,
+        "sort": 1,
+        "hide": 0,
+        "includeAll": false,
+        "multi": false
+      },
+      {
+        "name": "service",
+        "label": "Service",
+        "type": "query",
+        "datasource": {
+          "type": "prometheus",
+          "uid": "${datasource}"
+        },
+        "definition": "label_values(intp_cpu_ratio{target_kind=\"cgroup\",exported_instance=\"$host\"}, cgroup)",
+        "query": {
+          "query": "label_values(intp_cpu_ratio{target_kind=\"cgroup\",exported_instance=\"$host\"}, cgroup)",
+          "refId": "service"
+        },
+        "refresh": 2,
+        "sort": 1,
+        "hide": 0,
+        "includeAll": true,
+        "multi": true,
+        "regex": "/(?<value>.*\\/(?<text>[^\\/]+)\\/*)/",
+        "allValue": ".+",
+        "current": {
+          "selected": true,
+          "text": [
+            "All"
+          ],
+          "value": [
+            "$__all"
+          ]
+        }
+      }
+    ]
+  },
+  "panels": [
+    {
+      "id": 1,
+      "type": "table",
+      "title": "Mean of the time measured: $host",
+      "description": "One row for each service and one for the whole host. A value is the mean of the time in which intp measured it, not of all the time shown: a service that ran for 2 minutes of an hour has the mean of those 2 minutes, and can be above the whole host. The cache miss ratio is 0 % while a service makes no cache requests, which lowers its mean. Where it says \"no value\", see the panel of the metric.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 0,
+        "w": 24,
+        "h": 7
+      },
+      "transformations": [
+        {
+          "id": "merge",
+          "options": {}
+        },
+        {
+          "id": "organize",
+          "options": {
+            "excludeByName": {
+              "Time": true
+            },
+            "indexByName": {
+              "service": 0,
+              "Value #A": 1,
+              "Value #B": 2,
+              "Value #C": 3,
+              "Value #D": 4,
+              "Value #E": 5,
+              "Value #F": 6,
+              "Value #G": 7
+            },
+            "renameByName": {
+              "service": "Service",
+              "instance": "Address of intp",
+              "Value #A": "CPU",
+              "Value #B": "Memory bandwidth",
+              "Value #C": "Cache occupancy",
+              "Value #D": "Cache miss ratio",
+              "Value #E": "Disk",
+              "Value #F": "Network link",
+              "Value #G": "Network stack"
+            }
+          }
+        }
+      ],
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "avg by (service, instance) (label_replace(label_replace(avg_over_time(intp_cpu_ratio{exported_instance=\"$host\",target_kind=~\"system|cgroup\",cgroup=~\"$service|\"}[$__range]), \"service\", \"whole host\", \"cgroup\", \"\"), \"service\", \"$1\", \"cgroup\", \".*/([^/]+)/*\"))",
+          "editorMode": "code",
+          "instant": true,
+          "range": false,
+          "legendFormat": "",
+          "format": "table"
+        },
+        {
+          "refId": "B",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "avg by (service, instance) (label_replace(label_replace(avg_over_time(intp_mbw_ratio{exported_instance=\"$host\",target_kind=~\"system|cgroup\",cgroup=~\"$service|\"}[$__range]), \"service\", \"whole host\", \"cgroup\", \"\"), \"service\", \"$1\", \"cgroup\", \".*/([^/]+)/*\"))",
+          "editorMode": "code",
+          "instant": true,
+          "range": false,
+          "legendFormat": "",
+          "format": "table"
+        },
+        {
+          "refId": "C",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "avg by (service, instance) (label_replace(label_replace(avg_over_time((last_over_time(intp_llcocc_ratio{exported_instance=\"$host\",target_kind=~\"system|cgroup\",cgroup=~\"$service|\"}[$__interval]) unless last_over_time(intp_llcocc_ratio{exported_instance=\"$host\",target_kind=~\"system|cgroup\",cgroup=~\"$service|\"}[$__interval]) == last_over_time(intp_llcmr_ratio{exported_instance=\"$host\",target_kind=~\"system|cgroup\",cgroup=~\"$service|\"}[$__interval]) > 0 < 0.99)[$__range:$__interval]) and avg_over_time((last_over_time(intp_llcocc_ratio{exported_instance=\"$host\",target_kind=~\"system|cgroup\",cgroup=~\"$service|\"}[$__interval]) unless last_over_time(intp_llcocc_ratio{exported_instance=\"$host\",target_kind=~\"system|cgroup\",cgroup=~\"$service|\"}[$__interval]) == last_over_time(intp_llcmr_ratio{exported_instance=\"$host\",target_kind=~\"system|cgroup\",cgroup=~\"$service|\"}[$__interval]))[$__range:$__interval]), \"service\", \"whole host\", \"cgroup\", \"\"), \"service\", \"$1\", \"cgroup\", \".*/([^/]+)/*\"))",
+          "editorMode": "code",
+          "instant": true,
+          "range": false,
+          "legendFormat": "",
+          "format": "table"
+        },
+        {
+          "refId": "D",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "avg by (service, instance) (label_replace(label_replace(avg_over_time(intp_llcmr_ratio{exported_instance=\"$host\",target_kind=~\"system|cgroup\",cgroup=~\"$service|\"}[$__range]), \"service\", \"whole host\", \"cgroup\", \"\"), \"service\", \"$1\", \"cgroup\", \".*/([^/]+)/*\"))",
+          "editorMode": "code",
+          "instant": true,
+          "range": false,
+          "legendFormat": "",
+          "format": "table"
+        },
+        {
+          "refId": "E",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "avg by (service, instance) (label_replace(label_replace(avg_over_time(intp_blk_ratio{exported_instance=\"$host\",target_kind=~\"system|cgroup\",cgroup=~\"$service|\"}[$__range]), \"service\", \"whole host\", \"cgroup\", \"\"), \"service\", \"$1\", \"cgroup\", \".*/([^/]+)/*\"))",
+          "editorMode": "code",
+          "instant": true,
+          "range": false,
+          "legendFormat": "",
+          "format": "table"
+        },
+        {
+          "refId": "F",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "avg by (service, instance) (label_replace(label_replace(avg_over_time(intp_netp_ratio{exported_instance=\"$host\",target_kind=~\"system|cgroup\",cgroup=~\"$service|\"}[$__range]), \"service\", \"whole host\", \"cgroup\", \"\"), \"service\", \"$1\", \"cgroup\", \".*/([^/]+)/*\"))",
+          "editorMode": "code",
+          "instant": true,
+          "range": false,
+          "legendFormat": "",
+          "format": "table"
+        },
+        {
+          "refId": "G",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "avg by (service, instance) (label_replace(label_replace(avg_over_time(intp_nets_ratio{exported_instance=\"$host\",target_kind=~\"system|cgroup\",cgroup=~\"$service|\"}[$__range]), \"service\", \"whole host\", \"cgroup\", \"\"), \"service\", \"$1\", \"cgroup\", \".*/([^/]+)/*\"))",
+          "editorMode": "code",
+          "instant": true,
+          "range": false,
+          "legendFormat": "",
+          "format": "table"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percentunit",
+          "min": 0,
+          "max": 1,
+          "decimals": 1,
+          "noValue": "no value",
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "blue"
+          },
+          "custom": {
+            "align": "auto",
+            "cellOptions": {
+              "type": "gauge",
+              "mode": "basic",
+              "valueDisplayMode": "text"
+            },
+            "minWidth": 100,
+            "filterable": false,
+            "inspect": false
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Service"
+            },
+            "properties": [
+              {
+                "id": "custom.cellOptions",
+                "value": {
+                  "type": "auto"
+                }
+              },
+              {
+                "id": "custom.width",
+                "value": 190
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Address of intp"
+            },
+            "properties": [
+              {
+                "id": "custom.cellOptions",
+                "value": {
+                  "type": "auto"
+                }
+              },
+              {
+                "id": "custom.width",
+                "value": 150
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "showHeader": true,
+        "cellHeight": "sm",
+        "sortBy": [
+          {
+            "displayName": "CPU",
+            "desc": true
+          }
+        ],
+        "footer": {
+          "show": false,
+          "reducer": [
+            "sum"
+          ],
+          "countRows": false,
+          "fields": ""
+        }
+      }
+    },
+    {
+      "id": 2,
+      "type": "timeseries",
+      "title": "CPU",
+      "description": "Share of the time of all CPUs. A service that fills one CPU of 64 reads 1.6 %.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 7,
+        "w": 12,
+        "h": 8
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "label_replace(avg_over_time(intp_cpu_ratio{exported_instance=\"$host\",target_kind=\"cgroup\",cgroup=~\"$service\"}[$__interval]) or intp_cpu_ratio{exported_instance=\"$host\",target_kind=\"cgroup\",cgroup=~\"$service\"} * 1 and last_over_time(intp_cpu_ratio{exported_instance=\"$host\",target_kind=\"cgroup\",cgroup=~\"$service\"}[$__rate_interval]), \"service\", \"$1\", \"cgroup\", \".*/([^/]+)/*\")",
+          "editorMode": "code",
+          "instant": false,
+          "range": true,
+          "legendFormat": "{{service}}"
+        },
+        {
+          "refId": "B",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "avg_over_time(intp_cpu_ratio{exported_instance=\"$host\",target_kind=\"system\"}[$__interval]) or intp_cpu_ratio{exported_instance=\"$host\",target_kind=\"system\"} * 1 and last_over_time(intp_cpu_ratio{exported_instance=\"$host\",target_kind=\"system\"}[$__rate_interval])",
+          "editorMode": "code",
+          "instant": false,
+          "range": true,
+          "legendFormat": "whole host"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percentunit",
+          "min": 0,
+          "noValue": "No value in this time: no intp measures a service of this host",
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "drawStyle": "line",
+            "lineInterpolation": "linear",
+            "lineWidth": 2,
+            "fillOpacity": 10,
+            "showPoints": "auto",
+            "spanNulls": false,
+            "axisSoftMax": 0.1
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "whole host"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "#8E8E8E"
+                }
+              },
+              {
+                "id": "custom.fillOpacity",
+                "value": 0
+              },
+              {
+                "id": "custom.lineStyle",
+                "value": {
+                  "fill": "dash",
+                  "dash": [
+                    6,
+                    6
+                  ]
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true,
+          "calcs": []
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      }
+    },
+    {
+      "id": 3,
+      "type": "timeseries",
+      "title": "Memory bandwidth (mbw)",
+      "description": "Share of the peak memory bandwidth of all sockets. That of a service needs RDT or the vendor's equivalent, and intp as root.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 7,
+        "w": 12,
+        "h": 8
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "label_replace(avg_over_time(intp_mbw_ratio{exported_instance=\"$host\",target_kind=\"cgroup\",cgroup=~\"$service\"}[$__interval]) or intp_mbw_ratio{exported_instance=\"$host\",target_kind=\"cgroup\",cgroup=~\"$service\"} * 1 and last_over_time(intp_mbw_ratio{exported_instance=\"$host\",target_kind=\"cgroup\",cgroup=~\"$service\"}[$__rate_interval]) or (intp_cpu_ratio{exported_instance=\"$host\",target_kind=\"cgroup\",cgroup=~\"$service\"} * NaN and on() intp_mbw_ratio{exported_instance=\"$host\",target_kind=\"cgroup\",cgroup=~\"$service\"}), \"service\", \"$1\", \"cgroup\", \".*/([^/]+)/*\")",
+          "editorMode": "code",
+          "instant": false,
+          "range": true,
+          "legendFormat": "{{service}}"
+        },
+        {
+          "refId": "B",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "avg_over_time(intp_mbw_ratio{exported_instance=\"$host\",target_kind=\"system\"}[$__interval]) or intp_mbw_ratio{exported_instance=\"$host\",target_kind=\"system\"} * 1 and last_over_time(intp_mbw_ratio{exported_instance=\"$host\",target_kind=\"system\"}[$__rate_interval])",
+          "editorMode": "code",
+          "instant": false,
+          "range": true,
+          "legendFormat": "whole host"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percentunit",
+          "min": 0,
+          "noValue": "No value in this time: it needs RDT or the vendor's equivalent, and intp as root",
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "drawStyle": "line",
+            "lineInterpolation": "linear",
+            "lineWidth": 2,
+            "fillOpacity": 10,
+            "showPoints": "auto",
+            "spanNulls": false,
+            "axisSoftMax": 0.1
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "whole host"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "#8E8E8E"
+                }
+              },
+              {
+                "id": "custom.fillOpacity",
+                "value": 0
+              },
+              {
+                "id": "custom.lineStyle",
+                "value": {
+                  "fill": "dash",
+                  "dash": [
+                    6,
+                    6
+                  ]
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true,
+          "calcs": []
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      }
+    },
+    {
+      "id": 4,
+      "type": "timeseries",
+      "title": "Cache occupancy (llcocc)",
+      "description": "Share of the last-level cache of all sockets that holds data of the service. What the service had there before intp started is missing until it is replaced. It needs RDT or the vendor's equivalent, and intp as root. Without them intp repeats llcmr there. This panel leaves out where the two are equal, and so also a service at rest, where both are 0.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 15,
+        "w": 12,
+        "h": 8
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "label_replace((avg_over_time(intp_llcocc_ratio{exported_instance=\"$host\",target_kind=\"cgroup\",cgroup=~\"$service\"}[$__interval]) or intp_llcocc_ratio{exported_instance=\"$host\",target_kind=\"cgroup\",cgroup=~\"$service\"} * 1 and last_over_time(intp_llcocc_ratio{exported_instance=\"$host\",target_kind=\"cgroup\",cgroup=~\"$service\"}[$__rate_interval])) unless (avg_over_time(intp_llcocc_ratio{exported_instance=\"$host\",target_kind=\"cgroup\",cgroup=~\"$service\"}[$__interval]) or intp_llcocc_ratio{exported_instance=\"$host\",target_kind=\"cgroup\",cgroup=~\"$service\"} * 1 and last_over_time(intp_llcocc_ratio{exported_instance=\"$host\",target_kind=\"cgroup\",cgroup=~\"$service\"}[$__rate_interval])) == (avg_over_time(intp_llcmr_ratio{exported_instance=\"$host\",target_kind=\"cgroup\",cgroup=~\"$service\"}[$__interval]) or intp_llcmr_ratio{exported_instance=\"$host\",target_kind=\"cgroup\",cgroup=~\"$service\"} * 1 and last_over_time(intp_llcmr_ratio{exported_instance=\"$host\",target_kind=\"cgroup\",cgroup=~\"$service\"}[$__rate_interval])) or (intp_cpu_ratio{exported_instance=\"$host\",target_kind=\"cgroup\",cgroup=~\"$service\"} * NaN and on() (intp_llcocc_ratio{exported_instance=\"$host\",target_kind=\"cgroup\",cgroup=~\"$service\"} unless intp_llcocc_ratio{exported_instance=\"$host\",target_kind=\"cgroup\",cgroup=~\"$service\"} == intp_llcmr_ratio{exported_instance=\"$host\",target_kind=\"cgroup\",cgroup=~\"$service\"})), \"service\", \"$1\", \"cgroup\", \".*/([^/]+)/*\")",
+          "editorMode": "code",
+          "instant": false,
+          "range": true,
+          "legendFormat": "{{service}}"
+        },
+        {
+          "refId": "B",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "(avg_over_time(intp_llcocc_ratio{exported_instance=\"$host\",target_kind=\"system\"}[$__interval]) or intp_llcocc_ratio{exported_instance=\"$host\",target_kind=\"system\"} * 1 and last_over_time(intp_llcocc_ratio{exported_instance=\"$host\",target_kind=\"system\"}[$__rate_interval])) unless (avg_over_time(intp_llcocc_ratio{exported_instance=\"$host\",target_kind=\"system\"}[$__interval]) or intp_llcocc_ratio{exported_instance=\"$host\",target_kind=\"system\"} * 1 and last_over_time(intp_llcocc_ratio{exported_instance=\"$host\",target_kind=\"system\"}[$__rate_interval])) == (avg_over_time(intp_llcmr_ratio{exported_instance=\"$host\",target_kind=\"system\"}[$__interval]) or intp_llcmr_ratio{exported_instance=\"$host\",target_kind=\"system\"} * 1 and last_over_time(intp_llcmr_ratio{exported_instance=\"$host\",target_kind=\"system\"}[$__rate_interval]))",
+          "editorMode": "code",
+          "instant": false,
+          "range": true,
+          "legendFormat": "whole host"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percentunit",
+          "min": 0,
+          "noValue": "No value in this time: it needs RDT or the vendor's equivalent, and intp as root",
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "drawStyle": "line",
+            "lineInterpolation": "linear",
+            "lineWidth": 2,
+            "fillOpacity": 10,
+            "showPoints": "auto",
+            "spanNulls": false,
+            "axisSoftMax": 0.1
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "whole host"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "#8E8E8E"
+                }
+              },
+              {
+                "id": "custom.fillOpacity",
+                "value": 0
+              },
+              {
+                "id": "custom.lineStyle",
+                "value": {
+                  "fill": "dash",
+                  "dash": [
+                    6,
+                    6
+                  ]
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true,
+          "calcs": []
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      }
+    },
+    {
+      "id": 5,
+      "type": "timeseries",
+      "title": "Cache miss ratio (llcmr)",
+      "description": "Share of the cache requests of the service that miss. 0 % also means that it made none: these samples count in every mean, which is then too low for a service that rests part of the time. It needs the counters of the processor, and root or CAP_PERFMON to use them. The value of the whole host is not the sum of the services.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 15,
+        "w": 12,
+        "h": 8
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "label_replace(avg_over_time(intp_llcmr_ratio{exported_instance=\"$host\",target_kind=\"cgroup\",cgroup=~\"$service\"}[$__interval]) or intp_llcmr_ratio{exported_instance=\"$host\",target_kind=\"cgroup\",cgroup=~\"$service\"} * 1 and last_over_time(intp_llcmr_ratio{exported_instance=\"$host\",target_kind=\"cgroup\",cgroup=~\"$service\"}[$__rate_interval]) or (intp_cpu_ratio{exported_instance=\"$host\",target_kind=\"cgroup\",cgroup=~\"$service\"} * NaN and on() intp_llcmr_ratio{exported_instance=\"$host\",target_kind=\"cgroup\",cgroup=~\"$service\"}), \"service\", \"$1\", \"cgroup\", \".*/([^/]+)/*\")",
+          "editorMode": "code",
+          "instant": false,
+          "range": true,
+          "legendFormat": "{{service}}"
+        },
+        {
+          "refId": "B",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "avg_over_time(intp_llcmr_ratio{exported_instance=\"$host\",target_kind=\"system\"}[$__interval]) or intp_llcmr_ratio{exported_instance=\"$host\",target_kind=\"system\"} * 1 and last_over_time(intp_llcmr_ratio{exported_instance=\"$host\",target_kind=\"system\"}[$__rate_interval])",
+          "editorMode": "code",
+          "instant": false,
+          "range": true,
+          "legendFormat": "whole host"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percentunit",
+          "min": 0,
+          "noValue": "No value in this time: it needs the counters of the processor, and root or CAP_PERFMON to use them",
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "drawStyle": "line",
+            "lineInterpolation": "linear",
+            "lineWidth": 2,
+            "fillOpacity": 10,
+            "showPoints": "auto",
+            "spanNulls": false,
+            "axisSoftMax": 0.1
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "whole host"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "#8E8E8E"
+                }
+              },
+              {
+                "id": "custom.fillOpacity",
+                "value": 0
+              },
+              {
+                "id": "custom.lineStyle",
+                "value": {
+                  "fill": "dash",
+                  "dash": [
+                    6,
+                    6
+                  ]
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true,
+          "calcs": []
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      }
+    },
+    {
+      "id": 6,
+      "type": "timeseries",
+      "title": "Disk (blk)",
+      "description": "Time of the disks on the requests of the service. Without the io controller, which IOAccounting=yes in the unit of the service turns on, what the kernel writes to the disk later is missing. Without eBPF it is the bytes of the service as a share of a fixed speed for that kind of disk, which does not compare with the whole host, or, without that controller, the value of the whole host.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 23,
+        "w": 8,
+        "h": 8
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "label_replace(avg_over_time(intp_blk_ratio{exported_instance=\"$host\",target_kind=\"cgroup\",cgroup=~\"$service\"}[$__interval]) or intp_blk_ratio{exported_instance=\"$host\",target_kind=\"cgroup\",cgroup=~\"$service\"} * 1 and last_over_time(intp_blk_ratio{exported_instance=\"$host\",target_kind=\"cgroup\",cgroup=~\"$service\"}[$__rate_interval]) or (intp_cpu_ratio{exported_instance=\"$host\",target_kind=\"cgroup\",cgroup=~\"$service\"} * NaN and on() intp_blk_ratio{exported_instance=\"$host\",target_kind=\"cgroup\",cgroup=~\"$service\"}), \"service\", \"$1\", \"cgroup\", \".*/([^/]+)/*\")",
+          "editorMode": "code",
+          "instant": false,
+          "range": true,
+          "legendFormat": "{{service}}"
+        },
+        {
+          "refId": "B",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "avg_over_time(intp_blk_ratio{exported_instance=\"$host\",target_kind=\"system\"}[$__interval]) or intp_blk_ratio{exported_instance=\"$host\",target_kind=\"system\"} * 1 and last_over_time(intp_blk_ratio{exported_instance=\"$host\",target_kind=\"system\"}[$__rate_interval])",
+          "editorMode": "code",
+          "instant": false,
+          "range": true,
+          "legendFormat": "whole host"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percentunit",
+          "min": 0,
+          "noValue": "No value in this time: intp did not measure it",
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "drawStyle": "line",
+            "lineInterpolation": "linear",
+            "lineWidth": 2,
+            "fillOpacity": 10,
+            "showPoints": "auto",
+            "spanNulls": false,
+            "axisSoftMax": 0.1
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "whole host"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "#8E8E8E"
+                }
+              },
+              {
+                "id": "custom.fillOpacity",
+                "value": 0
+              },
+              {
+                "id": "custom.lineStyle",
+                "value": {
+                  "fill": "dash",
+                  "dash": [
+                    6,
+                    6
+                  ]
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true,
+          "calcs": []
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      }
+    },
+    {
+      "id": 7,
+      "type": "timeseries",
+      "title": "Network link (netp)",
+      "description": "Bytes of the sockets that were made in the service, without those on lo, as a share of the speed of the link. Without eBPF it is the traffic of the whole host, or of the network namespace of the service.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "gridPos": {
+        "x": 8,
+        "y": 23,
+        "w": 8,
+        "h": 8
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "label_replace(avg_over_time(intp_netp_ratio{exported_instance=\"$host\",target_kind=\"cgroup\",cgroup=~\"$service\"}[$__interval]) or intp_netp_ratio{exported_instance=\"$host\",target_kind=\"cgroup\",cgroup=~\"$service\"} * 1 and last_over_time(intp_netp_ratio{exported_instance=\"$host\",target_kind=\"cgroup\",cgroup=~\"$service\"}[$__rate_interval]) or (intp_cpu_ratio{exported_instance=\"$host\",target_kind=\"cgroup\",cgroup=~\"$service\"} * NaN and on() intp_netp_ratio{exported_instance=\"$host\",target_kind=\"cgroup\",cgroup=~\"$service\"}), \"service\", \"$1\", \"cgroup\", \".*/([^/]+)/*\")",
+          "editorMode": "code",
+          "instant": false,
+          "range": true,
+          "legendFormat": "{{service}}"
+        },
+        {
+          "refId": "B",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "avg_over_time(intp_netp_ratio{exported_instance=\"$host\",target_kind=\"system\"}[$__interval]) or intp_netp_ratio{exported_instance=\"$host\",target_kind=\"system\"} * 1 and last_over_time(intp_netp_ratio{exported_instance=\"$host\",target_kind=\"system\"}[$__rate_interval])",
+          "editorMode": "code",
+          "instant": false,
+          "range": true,
+          "legendFormat": "whole host"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percentunit",
+          "min": 0,
+          "noValue": "No value in this time: intp did not measure it",
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "drawStyle": "line",
+            "lineInterpolation": "linear",
+            "lineWidth": 2,
+            "fillOpacity": 10,
+            "showPoints": "auto",
+            "spanNulls": false,
+            "axisSoftMax": 0.1
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "whole host"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "#8E8E8E"
+                }
+              },
+              {
+                "id": "custom.fillOpacity",
+                "value": 0
+              },
+              {
+                "id": "custom.lineStyle",
+                "value": {
+                  "fill": "dash",
+                  "dash": [
+                    6,
+                    6
+                  ]
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true,
+          "calcs": []
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      }
+    },
+    {
+      "id": 8,
+      "type": "timeseries",
+      "title": "Network stack (nets)",
+      "description": "Time of the kernel on packets; 100 % is the time of one CPU. That of a service is a guess by its share of the bytes. Without eBPF it is that of the whole host.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "gridPos": {
+        "x": 16,
+        "y": 23,
+        "w": 8,
+        "h": 8
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "label_replace(avg_over_time(intp_nets_ratio{exported_instance=\"$host\",target_kind=\"cgroup\",cgroup=~\"$service\"}[$__interval]) or intp_nets_ratio{exported_instance=\"$host\",target_kind=\"cgroup\",cgroup=~\"$service\"} * 1 and last_over_time(intp_nets_ratio{exported_instance=\"$host\",target_kind=\"cgroup\",cgroup=~\"$service\"}[$__rate_interval]) or (intp_cpu_ratio{exported_instance=\"$host\",target_kind=\"cgroup\",cgroup=~\"$service\"} * NaN and on() intp_nets_ratio{exported_instance=\"$host\",target_kind=\"cgroup\",cgroup=~\"$service\"}), \"service\", \"$1\", \"cgroup\", \".*/([^/]+)/*\")",
+          "editorMode": "code",
+          "instant": false,
+          "range": true,
+          "legendFormat": "{{service}}"
+        },
+        {
+          "refId": "B",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "avg_over_time(intp_nets_ratio{exported_instance=\"$host\",target_kind=\"system\"}[$__interval]) or intp_nets_ratio{exported_instance=\"$host\",target_kind=\"system\"} * 1 and last_over_time(intp_nets_ratio{exported_instance=\"$host\",target_kind=\"system\"}[$__rate_interval])",
+          "editorMode": "code",
+          "instant": false,
+          "range": true,
+          "legendFormat": "whole host"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percentunit",
+          "min": 0,
+          "noValue": "No value in this time: intp did not measure it",
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "drawStyle": "line",
+            "lineInterpolation": "linear",
+            "lineWidth": 2,
+            "fillOpacity": 10,
+            "showPoints": "auto",
+            "spanNulls": false,
+            "axisSoftMax": 0.1
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "whole host"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "#8E8E8E"
+                }
+              },
+              {
+                "id": "custom.fillOpacity",
+                "value": 0
+              },
+              {
+                "id": "custom.lineStyle",
+                "value": {
+                  "fill": "dash",
+                  "dash": [
+                    6,
+                    6
+                  ]
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true,
+          "calcs": []
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      }
+    }
+  ]
+}

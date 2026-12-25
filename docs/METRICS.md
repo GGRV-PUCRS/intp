@@ -168,7 +168,11 @@ to 6 percentage points less, and with `--disable-metric llcmr` at most 2 less.
 
 A network load in a cgroup other than the target changes too. While intp
 measured an idle cgroup, the load did 2 % fewer operations by default, and
-2 % more with `--engine=stable` and the portable metrics.
+2 % more with `--engine=stable` and the portable metrics. Each further intp
+adds to that. On a 2x Xeon Silver 4514Y host with kernel 7.3.8, with the load
+on any of the 64 CPUs, it did 5 % fewer operations while one intp measured an
+idle cgroup, 19 % fewer with 5, 33 % fewer with 10 and 50 % fewer with 20. With
+20 and `--engine=stable` it did 2 % more.
 
 What to do about it:
 
