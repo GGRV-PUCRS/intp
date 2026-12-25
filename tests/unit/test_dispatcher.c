@@ -180,6 +180,22 @@ static int target_up(void)
 	return ot.up;
 }
 
+/* What the outputs are told of the metric: its backend, what the values are of,
+ * and whether 100 % is a guess. "" when nothing measures it. */
+static const char *origin(const char *metric)
+{
+	struct intp_core_origin o;
+	static char text[128];
+	int rc;
+
+	text[0] = '\0';
+	for (size_t i = 0; (rc = intp_core_origin(i, &o)) >= 0; i++)
+		if (rc > 0 && strcmp(o.metric, metric) == 0)
+			snprintf(text, sizeof(text), "%s %s %d", o.backend,
+				 o.scope, o.guess);
+	return text;
+}
+
 static pid_t sleeping_child(void)
 {
 	pid_t pid = fork();
@@ -196,7 +212,11 @@ static pid_t sleeping_child(void)
 static void test_target_ends(void)
 {
 	pid_t pids[] = {sleeping_child(), sleeping_child()};
-	struct intp_core_extras extras = {.pids = pids, .n_pids = 2};
+	struct intp_core_extras extras = {
+		.pids = pids,
+		.n_pids = 2,
+		.mem_bw_max_bps_override = 1000,
+	};
 	struct intp_options opts = {.interval_ms = 20};
 	struct intp_ctx *ctx = NULL;
 	struct intp_sample s;
@@ -209,6 +229,9 @@ static void test_target_ends(void)
 	INTP_EXPECT(now[0] == pids[0] && now[1] == pids[1]);
 	INTP_EXPECT(has(&s, 1, 1));
 	INTP_EXPECT_EQ(target_up(), 1);
+	INTP_EXPECT_STREQ(origin(INTP_METRIC_CPU), "procfs_pid pid -1");
+	INTP_EXPECT_STREQ(origin(INTP_METRIC_LLCOCC), "fake_accrual system -1");
+	INTP_EXPECT_STREQ(origin(INTP_METRIC_MBW), "fake_fifty system 0");
 
 	siginfo_t ended;
 

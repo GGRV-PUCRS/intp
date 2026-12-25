@@ -2,8 +2,8 @@
 # SPDX-License-Identifier: MIT
 """serve.py INTP DASHBOARD...: --serve says that it serves once it answers, does
 not say it when it cannot, and ends with a signal. Its page says when the target
-is gone. Each dashboard asks for all core metrics, and for nothing that intp
-does not export."""
+is gone, and where each metric comes from. Each dashboard asks for all core
+metrics, and for nothing that intp does not export."""
 
 import atexit
 import http.client
@@ -100,10 +100,26 @@ end = time.monotonic() + 1
 while time.monotonic() < end:
     stop(serving(port))
 
-intp = serving(port, f"--pid={os.getpid()}",
+options = f"--pid={os.getpid()}", "--experimental", "--portable-metrics"
+intp = serving(port, *options,
                before=": of the whole host, not only of the target")
 served = page(port, lambda text: "intp_scrape_staleness_seconds" in text)
 stop(intp)
+schema = json.loads(
+    subprocess.check_output([sys.argv[1], *options, "--print-schema"]))
+
+# Where each metric comes from is what the schema says.
+origin = "backend", "model", "scope", "ceiling_fallback"
+said, meant = {}, {}
+for line in re.findall(r"^intp_metric_info\{(.*)\} 1$", served, re.M):
+    labels = dict(re.findall(r'(\w+)="([^"]*)"', line))
+    said[labels["metric"]] = {k: labels[k] for k in origin if k in labels}
+for name, m in schema["metrics"].items():
+    if m["available"]:
+        meant[name.rpartition(".")[2]] = {
+            k: json.dumps(m[k]).strip('"') for k in origin if k in m}
+if said != meant or said["steal"]["scope"] != "system":
+    sys.exit(f"intp_metric_info: {said}, but the schema: {meant}")
 
 
 def target_up(is_up):
@@ -145,7 +161,6 @@ with tempfile.TemporaryDirectory() as top:
 # In a dashboard, a name that intp does not have looks like a metric that the
 # host cannot provide. This host may not provide all of the core metrics, but
 # the schema has them, and their units, which are the ends of the names.
-schema = json.loads(subprocess.check_output([sys.argv[1], "--print-schema"]))
 ratios = {f"intp_{name.rpartition('.')[2]}_{m['unit']}"
           for name, m in schema["metrics"].items()
           if name.startswith("system.interference.")}

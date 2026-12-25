@@ -140,6 +140,11 @@ measure; both are now selection-time properties in `--print-schema`:
   What a consumer can read in `--print-schema` includes `backend`, `model`,
   `scope`, `attribution`, `normalization`, `event_family`,
   `event_encoding` and the ceiling of `mbw` with its source.
+- After 0.12.0 it also has there the `scope` of the portable metrics, the
+  ceiling of `netp` and of `cgroup_io_throughput`, and in `caveats` the lines
+  that intp writes on standard error when it starts. For Prometheus, `backend`,
+  `model`, `scope` and `ceiling_fallback` are the labels of `intp_metric_info`:
+  they do not change while intp runs, and the samples stay plain numbers.
 - `svctm_busy_fraction` is limited to 1.
 - In 0.12.0 `arch_cache_refs` is also the family of `llcmr` on AMD hosts,
   whose cores count no last-level cache, and on ARM ones where Linux has no

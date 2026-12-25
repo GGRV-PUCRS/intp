@@ -92,6 +92,7 @@ struct prom_serve_state {
 	char host_esc[300];    /* escaped host, for intp_build_info */
 	char inst_label[320];  /* {instance="…"} for server-health metrics */
 	char full_label[2048]; /* {instance,target_kind,cgroup,pid} per metric */
+	char *info;	       /* intp_prom_metric_info() */
 	pthread_t sampler;
 	volatile sig_atomic_t sampler_stop;
 };
@@ -268,6 +269,8 @@ static char *prom_render_metrics(struct prom_serve_state *st, size_t *out_len)
 			"intp_scrape_staleness_seconds%s %.3f\n",
 			st->inst_label, age < 0 ? 0.0 : age);
 	}
+	if (!rc)
+		rc = prom_buf_appendf(&b, "%s", st->info);
 	if (!rc && st->snap.have_sample && st->snap.target_up >= 0)
 		rc = prom_buf_appendf(&b, INTP_PROM_TARGET_UP, st->full_label,
 				      st->snap.target_up);
@@ -376,6 +379,12 @@ static void prom_build_labels(struct prom_serve_state *st)
 			 ot.cgroup, ot.pid);
 }
 
+static void prom_state_free(struct prom_serve_state *st)
+{
+	pthread_mutex_destroy(&st->snap.lock);
+	free(st->info);
+}
+
 /* Why the server could not start. MHD does not say, and its errno is that
  * of the clean-up; it is nearly always the address, or else it lacked a
  * thread or a descriptor. */
@@ -407,8 +416,11 @@ int intp_core_serve_prometheus_ex(struct intp_ctx *ctx,
 
 	memset(&st, 0, sizeof(st));
 	st.ctx = ctx;
-	pthread_mutex_init(&st.snap.lock, NULL);
 	prom_build_labels(&st);
+	st.info = intp_prom_metric_info(st.full_label);
+	if (!st.info)
+		return -ENOMEM;
+	pthread_mutex_init(&st.snap.lock, NULL);
 
 	/* Default to loopback; only bind a routable/wildcard address when
 	 * the operator asked for it explicitly. */
@@ -438,13 +450,13 @@ int intp_core_serve_prometheus_ex(struct intp_ctx *ctx,
 				 (const struct sockaddr *)&sa, MHD_OPTION_END);
 
 	if (!d) {
-		pthread_mutex_destroy(&st.snap.lock);
+		prom_state_free(&st);
 		return bind_error(&sa);
 	}
 
 	if (pthread_create(&st.sampler, NULL, prom_sampler_main, &st) != 0) {
 		MHD_stop_daemon(d);
-		pthread_mutex_destroy(&st.snap.lock);
+		prom_state_free(&st);
 		return -EAGAIN;
 	}
 
@@ -473,7 +485,7 @@ int intp_core_serve_prometheus_ex(struct intp_ctx *ctx,
 	sigaction(SIGTERM, &old_term, NULL);
 	sem_destroy(&prom_stop);
 	MHD_stop_daemon(d);
-	pthread_mutex_destroy(&st.snap.lock);
+	prom_state_free(&st);
 	return 0;
 }
 

@@ -55,4 +55,8 @@ size_t intp_prom_labels(char *dst, size_t cap, const char *host,
 	"# TYPE intp_target_up gauge\n"                                   \
 	"intp_target_up%s %d\n"
 
+/* The series that say what measures each metric of the open context, with that
+ * label block. For free(); NULL when out of memory. */
+char *intp_prom_metric_info(const char *labels);
+
 #endif /* INTP_OUTPUT_PROM_COMMON_H */

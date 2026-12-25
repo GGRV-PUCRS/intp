@@ -82,8 +82,8 @@ of cache events needs no BPF program
 ([ADR-0021](design/0021-count-llc-events.md)).
 `--list-backends` prints each candidate's lineage, the one selected,
 and, for the core metrics, why every other candidate was rejected.
-`--print-schema` gives the selection as JSON (`engine`, `backend` and,
-for the core metrics, `model` and `rejected`), without the lineage.
+`--print-schema` gives the selection as JSON (`engine`, `backend`, `scope`
+and, for the core metrics, `model` and `rejected`), without the lineage.
 
 ### How a backend is chosen
 
@@ -393,8 +393,9 @@ model family:
   of its uncore_imc boxes or, on AMD from Zen to Zen 3, follows from the name
   of the processor. The numerator covers every socket too, but for one whose
   CPUs are all offline: on Intel and AMD the kernel then does not count the
-  traffic of its memory controllers. `--print-schema` shows `ceiling_bps`,
-  `ceiling_source` and `ceiling_fallback`. When dmidecode is not
+  traffic of its memory controllers. `--print-schema` shows the ceiling in
+  bytes per second (`ceiling_bps`), where it is from (`ceiling_source`) and
+  whether it is a guess (`ceiling_fallback`). When dmidecode is not
   installed, cannot run (no root) or reports no speed, the speed defaults
   to DDR4 2400 MT/s, which can understate a DDR5 host several times;
   `ceiling_fallback` is then `true`. So it is without EDAC where intp does not
@@ -423,8 +424,9 @@ model family:
   users of the accelerators, such as zswap compression, were not
   tested).
 
-No format of the samples has a place for such limits. When it starts to
-sample or to serve, intp therefore says on stderr which values
+The samples have no place for such limits. When it starts to sample or to
+serve, intp therefore says on stderr, and `--print-schema` in `caveats`, which
+values
 
 - go by a guess: 100 % of `netp`, of `mbw`, or of the `blk` of a cgroup
   without eBPF, and `nets` from `procfs_throughput`, which takes 1 µs for

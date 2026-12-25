@@ -23,6 +23,7 @@
 #include <unistd.h>
 
 #include "../backends/common/procutil.h"
+#include "../backends/netp/netp.h"
 #include "../output/output.h"
 #include "../plugins/portable-metrics/portable.h"
 #include "detect.h"
@@ -475,24 +476,78 @@ const char *intp_core_scope(const struct intp_ctx *ctx,
 	return b->scope ? b->scope : target_scope(&ctx->target);
 }
 
-/* --print-schema: the mbw normalization ceiling and where it came from,
- * so a fallback ceiling (across-intp C34) is visible up front. */
-static void print_mbw_ceiling(FILE *f, const struct intp_ctx *ctx)
-{
-	long over = ctx->target.mem_bw_max_bps_override;
+/* What 100 % is for a metric that is a share of a speed. */
+struct ceiling {
+	long bps; /* bytes per second */
+	bool guess;
+	const char *option; /* it sets the speed */
+	char source[256];
+};
 
-	if (over > 0) {
-		fprintf(f, "      \"ceiling_bps\": %ld,\n", over);
-		fprintf(f, "      \"ceiling_source\": \"--mem-bw-max-bps\",\n");
-		return;
+/* That of the metric of b. Returns whether it is a share of a speed. */
+static bool ceiling_of(const struct intp_ctx *ctx,
+		       const struct intp_core_backend *b, struct ceiling *c)
+{
+	const struct intp_core_target *t = &ctx->target;
+	const char *iface =
+		t->iface && t->iface[0] ? t->iface : detect_default_iface();
+	long over;
+
+	if (strcmp(b->metric, "mbw") == 0) {
+		over = t->mem_bw_max_bps_override;
+		c->option = "--mem-bw-max-bps";
+		c->bps = detect_cached()->mem_bw_max_bps;
+		c->guess = detect_memory_bandwidth_is_fallback();
+		snprintf(c->source, sizeof(c->source), "%s",
+			 detect_memory_bandwidth_source());
+	} else if (strcmp(b->metric, "netp") == 0) {
+		int assumed;
+
+		over = t->nic_speed_bps_override;
+		c->option = "--nic-speed-bps";
+		c->bps = netp_resolve_speed(iface, &assumed);
+		c->guess = assumed;
+		snprintf(c->source, sizeof(c->source),
+			 assumed ? "1 Gbit/s: the speed of %s is not known"
+				 : "the speed of %s",
+			 iface[0] ? iface : "the network");
+	} else if (strcmp(b->metric, "blk") == 0 &&
+		   strcmp(b->id, "cgroup") == 0) {
+		long bps = detect_disk_max_bps(t->disk);
+
+		over = t->disk_bw_max_bps_override;
+		c->option = "--disk-bw-max-bps";
+		c->bps = bps > 0 ? bps : 500000000;
+		c->guess = true;
+		snprintf(c->source, sizeof(c->source), "%ld MB/s%s",
+			 c->bps / 1000000,
+			 bps > 0 ? " for this kind of disk" : "");
+	} else {
+		return false;
 	}
-	fprintf(f, "      \"ceiling_bps\": %ld,\n",
-		detect_memory_bandwidth_max_bps());
+	if (over > 0) {
+		c->bps = over;
+		c->guess = false;
+		snprintf(c->source, sizeof(c->source), "%s", c->option);
+	}
+	return true;
+}
+
+/* --print-schema: what 100 % is and where that came from, so a guess
+ * (across-intp C34) is visible up front. */
+static void print_ceiling(FILE *f, const struct intp_ctx *ctx,
+			  const struct intp_core_backend *b)
+{
+	struct ceiling c;
+
+	if (!ceiling_of(ctx, b, &c))
+		return;
+	fprintf(f, "      \"ceiling_bps\": %ld,\n", c.bps);
 	fprintf(f, "      \"ceiling_source\": \"");
-	intp_json_text(f, detect_memory_bandwidth_source());
+	intp_json_text(f, c.source);
 	fprintf(f, "\",\n");
 	fprintf(f, "      \"ceiling_fallback\": %s,\n",
-		detect_memory_bandwidth_is_fallback() ? "true" : "false");
+		c.guess ? "true" : "false");
 }
 
 /* --print-schema: the cpu normalization basis, so a consumer can tell
@@ -571,37 +626,14 @@ static void print_host_metrics(FILE *f, const struct intp_ctx *ctx)
 }
 
 /* What 100 % of the metric is, when that is a guess. */
-static void print_guess(FILE *f, const struct intp_core_target *t,
-			const char *metric, const char *backend)
+static void print_guess(FILE *f, const struct intp_ctx *ctx,
+			const struct intp_core_backend *b)
 {
-	if (strcmp(metric, "netp") == 0 && t->nic_speed_bps_override <= 0) {
-		const char *iface = t->iface && t->iface[0]
-					    ? t->iface
-					    : detect_default_iface();
+	struct ceiling c;
 
-		if (detect_nic_speed_bps(iface) <= 0)
-			fprintf(f,
-				"intp: netp: 100 %% is a guess, 1 Gbit/s: the "
-				"speed of %s is not known (--nic-speed-bps "
-				"sets it)\n",
-				iface[0] ? iface : "the network");
-	}
-	if (strcmp(metric, "blk") == 0 && strcmp(backend, "cgroup") == 0 &&
-	    t->disk_bw_max_bps_override <= 0) {
-		long bps = detect_disk_max_bps(t->disk);
-
-		fprintf(f,
-			"intp: blk: 100 %% is a guess, %ld MB/s%s "
-			"(--disk-bw-max-bps sets it)\n",
-			bps > 0 ? bps / 1000000 : 500,
-			bps > 0 ? " for this kind of disk" : "");
-	}
-	if (strcmp(metric, "mbw") == 0 && t->mem_bw_max_bps_override <= 0 &&
-	    detect_memory_bandwidth_is_fallback())
-		fprintf(f,
-			"intp: mbw: 100 %% is a guess, %s (--mem-bw-max-bps "
-			"sets it)\n",
-			detect_memory_bandwidth_source());
+	if (ceiling_of(ctx, b, &c) && c.guess)
+		fprintf(f, "intp: %s: 100 %% is a guess, %s (%s sets it)\n",
+			b->metric, c.source, c.option);
 }
 
 /* While a CPU has counters of a cgroup, the kernel does extra work at each
@@ -809,7 +841,7 @@ void intp_core_print_caveats(FILE *f, const struct intp_ctx *ctx)
 
 		if (!b)
 			continue;
-		print_guess(f, &ctx->target, metric, b->id);
+		print_guess(f, ctx, b);
 		print_all_counted(f, ctx, &ctx->sel[m]);
 		print_pmem(f, b);
 		/* The raw codes, which are for Intel, count the same. */
@@ -859,6 +891,30 @@ void intp_core_print_caveats(FILE *f, const struct intp_ctx *ctx)
 	}
 }
 
+/* --print-schema: the same as a list of strings. */
+static void print_caveat_list(FILE *f, const struct intp_ctx *ctx)
+{
+	char *text = NULL;
+	size_t len = 0;
+	FILE *lines = open_memstream(&text, &len);
+	const char *sep = "";
+
+	if (lines) {
+		intp_core_print_caveats(lines, ctx);
+		fclose(lines);
+	}
+	fprintf(f, "  \"caveats\": [");
+	for (char *l = text, *end; l && (end = strchr(l, '\n')); l = end + 1) {
+		*end = '\0';
+		fprintf(f, "%s\n    \"", sep);
+		intp_json_text(f, l + strlen("intp: "));
+		fprintf(f, "\"");
+		sep = ",";
+	}
+	fprintf(f, "%s],\n", *sep ? "\n  " : "");
+	free(text);
+}
+
 static const char *target_kind_str(const struct intp_ctx *ctx)
 {
 	switch (ctx->opts.target.kind) {
@@ -894,6 +950,41 @@ int intp_core_output_target(struct intp_output_target *out)
 	if (ctx->target.cgroup_path || ctx->target.n_pids > 0)
 		out->up = !ctx->target_gone;
 	return 0;
+}
+
+static const char *portable_scope(const struct intp_ctx *ctx, size_t i)
+{
+	return intp_portable_of_host(i) ? "system" : target_scope(&ctx->target);
+}
+
+int intp_core_origin(size_t i, struct intp_core_origin *out)
+{
+	const struct intp_ctx *ctx = g_open_ctx;
+
+	if (!ctx)
+		return -1;
+	if (i < INTP_CORE_METRICS_COUNT) {
+		const struct intp_core_backend *b = ctx->sel[i].active;
+		struct ceiling c;
+
+		if (!b)
+			return 0;
+		out->metric = ctx->sel[i].full_name;
+		out->backend = b->id;
+		out->model = b->model;
+		out->scope = intp_core_scope(ctx, b);
+		out->guess = ceiling_of(ctx, b, &c) ? c.guess : -1;
+		return 1;
+	}
+	i -= INTP_CORE_METRICS_COUNT;
+	if (!ctx->portable_enabled || i >= intp_portable_count())
+		return -1;
+	out->metric = intp_portable_name(i);
+	out->backend = intp_portable_backend(i);
+	out->model = NULL;
+	out->scope = portable_scope(ctx, i);
+	out->guess = -1;
+	return out->backend != NULL;
 }
 
 const char *intp_core_metric_help(const char *name)
@@ -961,6 +1052,7 @@ int intp_core_print_schema(struct intp_ctx *ctx, int fd)
 	fprintf(f, "  \"interval_ms\": %u,\n", ctx->opts.interval_ms);
 	fprintf(f, "  \"engine\": \"%s\",\n",
 		intp_core_engine_name(intp_core_engine_get()));
+	print_caveat_list(f, ctx);
 	fprintf(f, "  \"metrics\": {\n");
 
 	for (size_t m = 0; m < INTP_CORE_METRICS_COUNT; m++) {
@@ -998,8 +1090,7 @@ int intp_core_print_schema(struct intp_ctx *ctx, int fd)
 				fprintf(f,
 					"      \"event_encoding\": \"%s\",\n",
 					encoding);
-			if (strcmp(metric, "mbw") == 0)
-				print_mbw_ceiling(f, ctx);
+			print_ceiling(f, ctx, b);
 			if (strcmp(metric, "cpu") == 0)
 				print_cpu_norm(f, ctx, b);
 
@@ -1038,7 +1129,10 @@ int intp_core_print_schema(struct intp_ctx *ctx, int fd)
 		if (intp_portable_disabled(i))
 			fprintf(f, ",\n      \"disabled\": true");
 		if (backend)
-			fprintf(f, ",\n      \"backend\": \"%s\"", backend);
+			fprintf(f,
+				",\n      \"backend\": \"%s\",\n"
+				"      \"scope\": \"%s\"",
+				backend, portable_scope(ctx, i));
 		fprintf(f, "\n    }");
 	}
 

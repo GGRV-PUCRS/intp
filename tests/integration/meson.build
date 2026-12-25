@@ -302,6 +302,7 @@ test('cli/cpu-norm-schema-declares-basis',
 
 # The samples have no place for it, so intp says when it starts which values go
 # by a guess, such as the share of a link whose speed the kernel does not know.
+# The schema has the same lines.
 test('cli/caveats',
      find_program('sh'),
      args: ['-c', '''
@@ -316,6 +317,8 @@ test('cli/caveats',
         for what in --print-schema --list-backends; do
                 @0@ --iface lo $what 2>&1 >/dev/null | grep -q "$guess" && exit 1
         done
+        @0@ --iface lo --print-schema |
+                grep -q '^    "netp: 100 % is a guess, .* lo ' || exit 1
         # Of the whole host, although the target is a process: two that always
         # are, and one that is not where the kernel has the times of a thread.
         host=$(@0@ -p $$ --engine=stable --experimental --portable-metrics \

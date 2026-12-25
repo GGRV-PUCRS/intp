@@ -164,6 +164,9 @@ catalogue.
   suffix of its unit, so two plugins need different last parts. The host
   is the `instance` label of every metric, except of `intp_build_info` with
   `--format prometheus`, which has only the version and the schema.
+- After 0.12.0 Prometheus also has `intp_metric_info`, whose labels say where
+  each metric comes from ([ADR-0010](0010-metric-semantic-models.md)), and
+  `intp_target_up`, which is 0 once the target is gone.
 - OTLP sends the names of plugin metrics unchanged
   ([ADR-0011](0011-otlp-output-sink.md)).
 - `--print-schema` writes a JSON description of the core and portable

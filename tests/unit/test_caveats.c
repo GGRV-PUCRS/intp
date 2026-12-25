@@ -483,6 +483,9 @@ int main(void)
 	ctx.target.disk_bw_max_bps_override = 0;
 	use("blk", NULL, NULL);
 
+	const system_capabilities_t *cached = detect_cached();
+	system_capabilities_t *caps;
+
 	/* The peak of the memory of a host with EDAC, with and without the
 	 * speed of the DIMMs. */
 	struct detect_mbw_found found = {.edac = 8, .speed_mt = 4400};
@@ -499,9 +502,6 @@ int main(void)
 	INTP_EXPECT_STREQ(said(), "");
 
 	/* Cache events that are not those that Linux has for the last level. */
-	const system_capabilities_t *cached = detect_cached();
-	system_capabilities_t *caps;
-
 	memcpy(&caps, &cached, sizeof(caps));
 	use("llcmr", "perf_hwcache", NULL);
 	intp_core_set_llcmr_family("ll_read");

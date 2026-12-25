@@ -113,6 +113,20 @@ struct intp_output_target {
 };
 int intp_core_output_target(struct intp_output_target *out);
 
+/* What stands behind the values of a core or portable metric. It is chosen
+ * when the context opens and stays the same. */
+struct intp_core_origin {
+	const char *metric;  /* the full name */
+	const char *backend; /* its id */
+	const char *model;   /* of ADR-0010; NULL for a portable metric */
+	const char *scope;   /* as intp_core_scope() has it */
+	int guess;	     /* whether 100 % is one; -1 where it is no speed */
+};
+
+/* That of metric i of the active ctx, the core ones first. Returns 1, or 0
+ * when nothing measures it here, or -1 past the last one. */
+int intp_core_origin(size_t i, struct intp_core_origin *out);
+
 /* One-line description of a metric from the active ctx's schema, for a
  * Prometheus `# HELP` line. Returns "" if no ctx is open or the metric
  * has no description. The pointer is valid for the ctx lifetime. */
@@ -379,8 +393,8 @@ int intp_core_sample(struct intp_ctx *ctx, struct intp_sample *out);
 int intp_core_print_schema(struct intp_ctx *ctx, int fd);
 
 /* Say what the values go by where that is a guess, which ones are not what the
- * metric or the target asks for, and which the kernel does not measure. No
- * format of the samples has a place for it. */
+ * metric or the target asks for, and which the kernel does not measure: one
+ * line for each. The samples have no place for it; the schema has the lines. */
 void intp_core_print_caveats(FILE *f, const struct intp_ctx *ctx);
 
 /* Extended open used by the CLI (static link): carries the operator

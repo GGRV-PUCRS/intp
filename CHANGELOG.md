@@ -20,6 +20,13 @@ in any minor release and will be flagged in the relevant section below.
 - With a cgroup or processes as the target, `--serve` and `--format prometheus`
   have the series `intp_target_up`: 0 while the cgroup, or every process, is
   gone.
+- The series `intp_metric_info`, for each core and portable metric, says in its
+  labels what measures it, of what, and whether its 100 % is a guess. Up to now
+  only `--print-schema` and the messages of the start said that `nets` of a
+  service is the one of the whole host without eBPF. The dashboards go by it.
+- `--print-schema` has these messages too (`caveats`), the `scope` of the
+  portable metrics, and what 100 % is of `netp` and of the `blk` of a cgroup
+  without eBPF (`ceiling_bps`, `ceiling_source`, `ceiling_fallback`).
 
 ### Changed
 

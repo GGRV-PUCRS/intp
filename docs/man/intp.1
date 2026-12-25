@@ -393,8 +393,12 @@ go by a guess, such as netp where the kernel does not know the speed of the
 link, which are of more or less than the target, such as those of the whole
 host, which are not what the metric stands for, which can be too low because
 the counters change the load, and which the kernel does not measure, such as
-nets and blk without eBPF, which go by its clock tick. No output format has a
+nets and blk without eBPF, which go by its clock tick. The samples have no
 place for it.
+.B \-\-print\-schema
+has the same lines, and for Prometheus the series
+.B intp_metric_info
+says what measures each metric, of what, and whether its 100\ % is a guess.
 .SH PRIVILEGES
 netp, nets, blk and cpu collect unprivileged. llcmr needs root, the
 capability CAP_PERFMON, or
