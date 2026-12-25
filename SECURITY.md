@@ -127,10 +127,11 @@ Out of scope (please report upstream):
   the user for the directories the user names (`--plugin-dir`,
   `$INTP_PLUGIN_DIR`, `$XDG_DATA_HOME`), and its file to root or to the
   owner of the directory. Neither may be writable by everyone, nor, in the
-  system directories, by a group. A setuid `intp` ignores the user's
-  directories. Plugins built for a newer plugin ABI are refused. The
-  metrics server listens on loopback unless `--serve` names another
-  address.
+  system directories, by a group. An `intp` that can have more rights than
+  the user who started it, because it is setuid or has file capabilities
+  (`setcap`), ignores the user's directories. Plugins built for a newer
+  plugin ABI are refused. The metrics server listens on loopback unless
+  `--serve` names another address.
 
 ---
 

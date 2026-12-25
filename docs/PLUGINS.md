@@ -95,7 +95,13 @@ In order:
 Only files named `intp-plugin-<name>.so` are loaded. The directory must
 belong to root, or to you for 1, 2 and 5, and the file to root or to the
 owner of the directory. Neither may be writable by everyone, nor, in 3 and
-4, by a group. A setuid `intp` skips 1, 2 and 5.
+4, by a group.
+
+An `intp` that can have more rights than the user who started it skips 1, 2
+and 5, and says so (for 5 only with `-v`). That is one that is setuid or
+setgid, one that has file capabilities (`setcap`), and one that a rule of
+SELinux (without `noatsecure`) or AppArmor (such as `Px`) moves to another
+domain. Its plugins belong in 3.
 
 If two directories have a plugin with the same name, the first one found
 is used. Disable a plugin without uninstalling it:

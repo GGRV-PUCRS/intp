@@ -11,12 +11,15 @@
  * Trust model (the dlopen of a .so is arbitrary code execution): a plugin
  * directory and the .so itself must be owned by root (or, for user dirs
  * like --plugin-dir / $XDG_DATA_HOME, by the invoking user) and must not
- * be group- or other-writable. Under a setuid binary, user-controlled
- * dirs are skipped entirely. The self-test is a smoke gate, not a sandbox.
+ * be writable by everyone, nor, in the system dirs, by a group. When intp can
+ * have more rights than the user who started it (setuid, file capabilities),
+ * user-controlled dirs are skipped entirely. The self-test is a smoke gate,
+ * not a sandbox.
  */
 
 #include "plugin_loader.h"
 
+#include <sys/auxv.h>
 #include <sys/stat.h>
 
 #include <dirent.h>
@@ -395,13 +398,25 @@ void intp_plugin_load_all(struct intp_ctx *ctx, const char *const *extra_dirs,
 			  const char *const *enabled,
 			  const char *const *disabled)
 {
-	/* A setuid intp must not load user-controlled plugins (classic
-	 * privesc): skip --plugin-dir / $INTP_PLUGIN_DIR / $XDG dirs. */
-	bool setuid = (getuid() != geteuid());
+	/* An intp that can have more rights than the user who started it must
+	 * not load user-controlled plugins (classic privesc): skip --plugin-dir
+	 * / $INTP_PLUGIN_DIR / $XDG dirs. AT_SECURE is what the dynamic linker
+	 * goes by, too: setuid, setgid, file capabilities, and some changes of
+	 * the SELinux or AppArmor domain. */
+	bool elevated = getauxval(AT_SECURE) != 0 || getuid() != geteuid();
+	const char *env = getenv("INTP_PLUGIN_DIR");
 	struct plugin_choice choice = {.enabled = enabled,
 				       .disabled = disabled};
 
-	if (!setuid && extra_dirs) {
+	if (elevated && ((extra_dirs && extra_dirs[0]) || (env && env[0]) ||
+			 intp_core_log_level() >= 1))
+		fputs("intp: the plugin directories of the user are ignored "
+		      "(--plugin-dir, $INTP_PLUGIN_DIR, $XDG_DATA_HOME): intp "
+		      "can have more rights than the user who started it "
+		      "(setuid, setgid, setcap, SELinux or AppArmor)\n",
+		      stderr);
+
+	if (!elevated && extra_dirs) {
 		for (const char *const *d = extra_dirs; *d; d++) {
 			char self[PATH_MAX];
 
@@ -413,27 +428,23 @@ void intp_plugin_load_all(struct intp_ctx *ctx, const char *const *extra_dirs,
 			scan_dir(ctx, *d, true, &choice);
 		}
 	}
-	if (!setuid) {
-		const char *env = getenv("INTP_PLUGIN_DIR");
+	if (!elevated && env && env[0]) {
+		char *copy = strdup(env);
 
-		if (env && env[0]) {
-			char *copy = strdup(env);
+		if (copy) {
+			char *save = NULL;
 
-			if (copy) {
-				char *save = NULL;
-
-				for (char *tok = strtok_r(copy, ":", &save);
-				     tok; tok = strtok_r(NULL, ":", &save))
-					scan_dir(ctx, tok, true, &choice);
-				free(copy);
-			}
+			for (char *tok = strtok_r(copy, ":", &save); tok;
+			     tok = strtok_r(NULL, ":", &save))
+				scan_dir(ctx, tok, true, &choice);
+			free(copy);
 		}
 	}
 
 	scan_dir(ctx, "/usr/local/lib/intp/plugins", false, &choice);
 	scan_dir(ctx, "/usr/lib/intp/plugins", false, &choice);
 
-	if (!setuid) {
+	if (!elevated) {
 		char xdg[PATH_MAX];
 		const char *base = getenv("XDG_DATA_HOME");
 		const char *home = getenv("HOME");

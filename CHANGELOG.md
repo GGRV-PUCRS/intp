@@ -88,6 +88,17 @@ in any minor release and will be flagged in the relevant section below.
   type of a field from its first value: when that was a `0`, it stored all later
   values of the metric without their decimals, so as 0.
 
+### Security
+
+- From 0.10.0-beta1 to 0.12.0, an `intp` with file capabilities (`setcap`), or
+  another program with them that uses `libintp`, loaded plugins from the
+  directories of whoever started it. This let any user run code of their own with
+  these capabilities. The packages of this project set none. Such a program now
+  ignores these directories, as a setuid one always did. The same goes for one
+  that is setgid, and for one that a rule of SELinux (without `noatsecure`) or
+  AppArmor (such as `Px`) moves to another domain. `intp -v` says so. The plugins
+  of such a program belong in `/usr/local/lib/intp/plugins`.
+
 ## [0.12.0] — 2026-12-24
 
 Corrects what 0.11.0 only documented or left open, and what a review of
