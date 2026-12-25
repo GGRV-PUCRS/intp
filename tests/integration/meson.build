@@ -165,12 +165,22 @@ sys.exit(len(m) != $n or m['app.hello.tick']['plugin'] != 'hello-world')"
         )
 endif
 
+# The dashboards are what their script writes.
+grafana = meson.project_source_root() / 'integrations/grafana'
+test('grafana/dashboards',
+     python,
+     args: [files(grafana / 'dashboards.py'), '--check'],
+     suite: 'integration',
+)
+
 # --serve: "serving" means that it answers and that a signal ends it, and an
-# address that is taken is an error.
+# address that is taken is an error. The dashboards ask for what it exports.
 if prometheus_enabled
         test('cli/serve',
              python,
-             args: [files('serve.py'), intp_exe],
+             args: [files('serve.py'), intp_exe,
+                    files(grafana / 'dashboards/intp-host.json',
+                          grafana / 'dashboards/intp-services.json')],
              suite: 'integration',
         )
 endif

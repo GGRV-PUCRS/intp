@@ -1,0 +1,887 @@
+{
+  "uid": "intp-host",
+  "title": "intp: one host",
+  "description": "The seven core metrics of intp for one host, from Prometheus.",
+  "tags": [
+    "intp"
+  ],
+  "schemaVersion": 39,
+  "version": 1,
+  "editable": true,
+  "graphTooltip": 1,
+  "refresh": "5s",
+  "time": {
+    "from": "now-15m",
+    "to": "now"
+  },
+  "timezone": "browser",
+  "annotations": {
+    "list": []
+  },
+  "links": [
+    {
+      "title": "Dashboards of intp",
+      "type": "dashboards",
+      "tags": [
+        "intp"
+      ],
+      "asDropdown": true,
+      "includeVars": true,
+      "keepTime": true,
+      "targetBlank": false,
+      "icon": "external link",
+      "tooltip": "",
+      "url": ""
+    },
+    {
+      "title": "What each metric measures",
+      "type": "link",
+      "icon": "doc",
+      "targetBlank": true,
+      "url": "https://github.com/GGRV-PUCRS/intp/blob/main/docs/METRICS.md"
+    }
+  ],
+  "templating": {
+    "list": [
+      {
+        "name": "datasource",
+        "label": "Data source",
+        "type": "datasource",
+        "query": "prometheus",
+        "current": {
+          "selected": false,
+          "text": "default",
+          "value": "default"
+        },
+        "refresh": 1,
+        "hide": 0,
+        "includeAll": false,
+        "multi": false
+      },
+      {
+        "name": "host",
+        "label": "Host",
+        "type": "query",
+        "datasource": {
+          "type": "prometheus",
+          "uid": "${datasource}"
+        },
+        "definition": "label_values(intp_cpu_ratio{target_kind=~\"system|cgroup\"}, exported_instance)",
+        "query": {
+          "query": "label_values(intp_cpu_ratio{target_kind=~\"system|cgroup\"}, exported_instance)",
+          "refId": "host"
+        },
+        "refresh": 2,
+        "sort": 1,
+        "hide": 0,
+        "includeAll": false,
+        "multi": false
+      },
+      {
+        "name": "instance",
+        "label": "Address of intp",
+        "type": "query",
+        "datasource": {
+          "type": "prometheus",
+          "uid": "${datasource}"
+        },
+        "definition": "label_values(intp_cpu_ratio{target_kind=\"system\",exported_instance=\"$host\"}, instance)",
+        "query": {
+          "query": "label_values(intp_cpu_ratio{target_kind=\"system\",exported_instance=\"$host\"}, instance)",
+          "refId": "instance"
+        },
+        "refresh": 2,
+        "sort": 1,
+        "hide": 0,
+        "includeAll": false,
+        "multi": false
+      }
+    ]
+  },
+  "panels": [
+    {
+      "id": 1,
+      "type": "stat",
+      "title": "intp answers",
+      "description": "Whether Prometheus reached intp at its last try in this time.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 0,
+        "w": 6,
+        "h": 3
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "last_over_time(up{instance=\"$instance\"}[$__range])",
+          "editorMode": "code",
+          "instant": true,
+          "range": false,
+          "legendFormat": "__auto"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "text"
+          },
+          "noValue": "not scraped",
+          "mappings": [
+            {
+              "type": "value",
+              "options": {
+                "0": {
+                  "text": "no",
+                  "color": "red",
+                  "index": 1
+                },
+                "1": {
+                  "text": "yes",
+                  "index": 0
+                }
+              }
+            }
+          ]
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "value",
+        "graphMode": "none",
+        "justifyMode": "auto",
+        "textMode": "value"
+      }
+    },
+    {
+      "id": 2,
+      "type": "stat",
+      "title": "intp version",
+      "description": "The last one in this time.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "gridPos": {
+        "x": 6,
+        "y": 0,
+        "w": 6,
+        "h": 3
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "topk(1, max_over_time(timestamp(intp_build_info{exported_instance=\"$host\",instance=\"$instance\"})[$__range:$__interval]))",
+          "editorMode": "code",
+          "instant": true,
+          "range": false,
+          "legendFormat": "{{version}}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "text"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "value",
+        "graphMode": "none",
+        "justifyMode": "auto",
+        "textMode": "name"
+      }
+    },
+    {
+      "id": 3,
+      "type": "stat",
+      "title": "Metrics in the last sample",
+      "description": "How many of the seven core metrics had a value in the last sample. One without a value is left out and never shown as 0: the host cannot provide it, intp may not read it, or it had none in this sample. llcocc counts also where it only repeats llcmr. intp --print-schema, run by the same user with the same options, says which ones it can measure here, and why not the others.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 0,
+        "w": 6,
+        "h": 3
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "last_over_time(intp_metrics_implemented{exported_instance=\"$host\",instance=\"$instance\"}[$__range]) and on (instance) last_over_time(up{instance=\"$instance\"}[$__range]) == 1",
+          "editorMode": "code",
+          "instant": true,
+          "range": false,
+          "legendFormat": "__auto"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "text"
+          },
+          "unit": "suffix: of 7",
+          "decimals": 0
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "value",
+        "graphMode": "none",
+        "justifyMode": "auto",
+        "textMode": "value"
+      }
+    },
+    {
+      "id": 4,
+      "type": "stat",
+      "title": "Age of the sample",
+      "description": "Time between the measurement and the scrape. It stays below the interval of intp. When it goes on growing, intp no longer measures, and the other panels repeat its last values. The colours fit an interval of up to 10 s.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "gridPos": {
+        "x": 18,
+        "y": 0,
+        "w": 6,
+        "h": 3
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "last_over_time(intp_scrape_staleness_seconds{exported_instance=\"$host\",instance=\"$instance\"}[$__range]) and on (instance) last_over_time(up{instance=\"$instance\"}[$__range]) == 1",
+          "editorMode": "code",
+          "instant": true,
+          "range": false,
+          "legendFormat": "__auto"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "thresholds"
+          },
+          "unit": "s",
+          "decimals": 0,
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "text",
+                "value": null
+              },
+              {
+                "color": "orange",
+                "value": 10
+              },
+              {
+                "color": "red",
+                "value": 60
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "value",
+        "graphMode": "none",
+        "justifyMode": "auto",
+        "textMode": "value"
+      }
+    },
+    {
+      "id": 5,
+      "type": "status-history",
+      "title": "Where the host is busy: $host",
+      "description": "One row for each resource that intp measures here. A cell is the mean of its time, which grows with the time range: a short peak does not show in a long one. Where there is no cell there is no value. 100 % is all CPUs busy, the peak memory bandwidth of all sockets, or the speed of the network link in one direction, although both directions count. For the disks it is one request at every moment, and for the network stack the time of one CPU. The link, the disks and the network stack can do more than that. The cache has a panel of its own, since a full cache is normal.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 3,
+        "w": 24,
+        "h": 8
+      },
+      "maxDataPoints": 90,
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "avg_over_time(intp_cpu_ratio{exported_instance=\"$host\",instance=\"$instance\",target_kind=\"system\"}[$__interval]) or intp_cpu_ratio{exported_instance=\"$host\",instance=\"$instance\",target_kind=\"system\"} * 1 and last_over_time(intp_cpu_ratio{exported_instance=\"$host\",instance=\"$instance\",target_kind=\"system\"}[$__rate_interval])",
+          "editorMode": "code",
+          "instant": false,
+          "range": true,
+          "legendFormat": "CPU"
+        },
+        {
+          "refId": "B",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "avg_over_time(intp_mbw_ratio{exported_instance=\"$host\",instance=\"$instance\",target_kind=\"system\"}[$__interval]) or intp_mbw_ratio{exported_instance=\"$host\",instance=\"$instance\",target_kind=\"system\"} * 1 and last_over_time(intp_mbw_ratio{exported_instance=\"$host\",instance=\"$instance\",target_kind=\"system\"}[$__rate_interval])",
+          "editorMode": "code",
+          "instant": false,
+          "range": true,
+          "legendFormat": "Memory bandwidth (mbw)"
+        },
+        {
+          "refId": "C",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "avg_over_time(intp_blk_ratio{exported_instance=\"$host\",instance=\"$instance\",target_kind=\"system\"}[$__interval]) or intp_blk_ratio{exported_instance=\"$host\",instance=\"$instance\",target_kind=\"system\"} * 1 and last_over_time(intp_blk_ratio{exported_instance=\"$host\",instance=\"$instance\",target_kind=\"system\"}[$__rate_interval])",
+          "editorMode": "code",
+          "instant": false,
+          "range": true,
+          "legendFormat": "Disk (blk)"
+        },
+        {
+          "refId": "D",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "avg_over_time(intp_netp_ratio{exported_instance=\"$host\",instance=\"$instance\",target_kind=\"system\"}[$__interval]) or intp_netp_ratio{exported_instance=\"$host\",instance=\"$instance\",target_kind=\"system\"} * 1 and last_over_time(intp_netp_ratio{exported_instance=\"$host\",instance=\"$instance\",target_kind=\"system\"}[$__rate_interval])",
+          "editorMode": "code",
+          "instant": false,
+          "range": true,
+          "legendFormat": "Network link (netp)"
+        },
+        {
+          "refId": "E",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "avg_over_time(intp_nets_ratio{exported_instance=\"$host\",instance=\"$instance\",target_kind=\"system\"}[$__interval]) or intp_nets_ratio{exported_instance=\"$host\",instance=\"$instance\",target_kind=\"system\"} * 1 and last_over_time(intp_nets_ratio{exported_instance=\"$host\",instance=\"$instance\",target_kind=\"system\"}[$__rate_interval])",
+          "editorMode": "code",
+          "instant": false,
+          "range": true,
+          "legendFormat": "Network stack (nets)"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percentunit",
+          "min": 0,
+          "max": 1,
+          "decimals": 0,
+          "color": {
+            "mode": "thresholds"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "dark-blue",
+                "value": null
+              },
+              {
+                "color": "light-blue",
+                "value": 0.2
+              },
+              {
+                "color": "yellow",
+                "value": 0.4
+              },
+              {
+                "color": "orange",
+                "value": 0.6
+              },
+              {
+                "color": "dark-red",
+                "value": 0.8
+              }
+            ]
+          },
+          "custom": {
+            "fillOpacity": 100,
+            "lineWidth": 0
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "showValue": "never",
+        "rowHeight": 0.9,
+        "colWidth": 0.8,
+        "legend": {
+          "showLegend": true,
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "single",
+          "sort": "none"
+        }
+      }
+    },
+    {
+      "id": 6,
+      "type": "timeseries",
+      "title": "CPU",
+      "description": "Busy share of the time of all CPUs.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 11,
+        "w": 12,
+        "h": 9
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "avg_over_time(intp_cpu_ratio{exported_instance=\"$host\",instance=\"$instance\",target_kind=\"system\"}[$__interval]) or intp_cpu_ratio{exported_instance=\"$host\",instance=\"$instance\",target_kind=\"system\"} * 1 and last_over_time(intp_cpu_ratio{exported_instance=\"$host\",instance=\"$instance\",target_kind=\"system\"}[$__rate_interval])",
+          "editorMode": "code",
+          "instant": false,
+          "range": true,
+          "legendFormat": "CPU"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percentunit",
+          "min": 0,
+          "max": 1,
+          "noValue": "No value in this time: Prometheus does not reach intp, intp runs with a target, or it cannot measure this here",
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "drawStyle": "line",
+            "lineInterpolation": "linear",
+            "lineWidth": 2,
+            "fillOpacity": 10,
+            "showPoints": "auto",
+            "spanNulls": false
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "CPU"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "blue"
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom",
+          "showLegend": true,
+          "calcs": [
+            "lastNotNull",
+            "mean"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "none"
+        }
+      }
+    },
+    {
+      "id": 7,
+      "type": "timeseries",
+      "title": "Cache and memory",
+      "description": "llcmr is the share of the cache requests that miss, llcocc how full the last-level cache is, mbw the share of the peak memory bandwidth. A full cache is normal, and the misses can be high on an idle host. A load on one socket of two stops at 50 % in llcocc and mbw. 100 % of mbw is a guess where intp could not read the speed of the memory, as without root. llcocc needs RDT or the vendor's equivalent: without it intp repeats llcmr there, and this panel leaves it out.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 11,
+        "w": 12,
+        "h": 9
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "avg_over_time(intp_llcmr_ratio{exported_instance=\"$host\",instance=\"$instance\",target_kind=\"system\"}[$__interval]) or intp_llcmr_ratio{exported_instance=\"$host\",instance=\"$instance\",target_kind=\"system\"} * 1 and last_over_time(intp_llcmr_ratio{exported_instance=\"$host\",instance=\"$instance\",target_kind=\"system\"}[$__rate_interval])",
+          "editorMode": "code",
+          "instant": false,
+          "range": true,
+          "legendFormat": "Cache miss ratio (llcmr)"
+        },
+        {
+          "refId": "B",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "(avg_over_time(intp_llcocc_ratio{exported_instance=\"$host\",instance=\"$instance\",target_kind=\"system\"}[$__interval]) or intp_llcocc_ratio{exported_instance=\"$host\",instance=\"$instance\",target_kind=\"system\"} * 1 and last_over_time(intp_llcocc_ratio{exported_instance=\"$host\",instance=\"$instance\",target_kind=\"system\"}[$__rate_interval])) unless (avg_over_time(intp_llcocc_ratio{exported_instance=\"$host\",instance=\"$instance\",target_kind=\"system\"}[$__interval]) or intp_llcocc_ratio{exported_instance=\"$host\",instance=\"$instance\",target_kind=\"system\"} * 1 and last_over_time(intp_llcocc_ratio{exported_instance=\"$host\",instance=\"$instance\",target_kind=\"system\"}[$__rate_interval])) == (avg_over_time(intp_llcmr_ratio{exported_instance=\"$host\",instance=\"$instance\",target_kind=\"system\"}[$__interval]) or intp_llcmr_ratio{exported_instance=\"$host\",instance=\"$instance\",target_kind=\"system\"} * 1 and last_over_time(intp_llcmr_ratio{exported_instance=\"$host\",instance=\"$instance\",target_kind=\"system\"}[$__rate_interval]))",
+          "editorMode": "code",
+          "instant": false,
+          "range": true,
+          "legendFormat": "Cache occupancy (llcocc)"
+        },
+        {
+          "refId": "C",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "avg_over_time(intp_mbw_ratio{exported_instance=\"$host\",instance=\"$instance\",target_kind=\"system\"}[$__interval]) or intp_mbw_ratio{exported_instance=\"$host\",instance=\"$instance\",target_kind=\"system\"} * 1 and last_over_time(intp_mbw_ratio{exported_instance=\"$host\",instance=\"$instance\",target_kind=\"system\"}[$__rate_interval])",
+          "editorMode": "code",
+          "instant": false,
+          "range": true,
+          "legendFormat": "Memory bandwidth (mbw)"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percentunit",
+          "min": 0,
+          "max": 1,
+          "noValue": "No value in this time: Prometheus does not reach intp, intp runs with a target, or it cannot measure this here",
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "drawStyle": "line",
+            "lineInterpolation": "linear",
+            "lineWidth": 2,
+            "fillOpacity": 10,
+            "showPoints": "auto",
+            "spanNulls": false
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Cache miss ratio (llcmr)"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "orange"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Cache occupancy (llcocc)"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "purple"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Memory bandwidth (mbw)"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "green"
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom",
+          "showLegend": true,
+          "calcs": [
+            "lastNotNull",
+            "mean"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "none"
+        }
+      }
+    },
+    {
+      "id": 8,
+      "type": "timeseries",
+      "title": "Disk",
+      "description": "Share of the time in which the disks have requests. With eBPF, requests that run at the same time add up, and those of several disks always do, so 100 % is not the limit of an SSD or of several disks. Without eBPF the kernel does not measure this time on every version: intp says so when it starts.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 20,
+        "w": 12,
+        "h": 8
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "avg_over_time(intp_blk_ratio{exported_instance=\"$host\",instance=\"$instance\",target_kind=\"system\"}[$__interval]) or intp_blk_ratio{exported_instance=\"$host\",instance=\"$instance\",target_kind=\"system\"} * 1 and last_over_time(intp_blk_ratio{exported_instance=\"$host\",instance=\"$instance\",target_kind=\"system\"}[$__rate_interval])",
+          "editorMode": "code",
+          "instant": false,
+          "range": true,
+          "legendFormat": "Disk (blk)"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percentunit",
+          "min": 0,
+          "max": 1,
+          "noValue": "No value in this time: Prometheus does not reach intp, intp runs with a target, or it cannot measure this here",
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "drawStyle": "line",
+            "lineInterpolation": "linear",
+            "lineWidth": 2,
+            "fillOpacity": 10,
+            "showPoints": "auto",
+            "spanNulls": false
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Disk (blk)"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "blue"
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom",
+          "showLegend": true,
+          "calcs": [
+            "lastNotNull",
+            "mean"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "none"
+        }
+      }
+    },
+    {
+      "id": 9,
+      "type": "timeseries",
+      "title": "Network",
+      "description": "netp: bytes sent and received on all interfaces but lo, as a share of the speed of the link, or of 1 Gbit/s, a guess, where the kernel does not know that speed, as in many virtual machines and on Wi-Fi. On a host with containers the same bytes count at every interface that they pass. nets: time of the kernel on packets; 100 % is the time of one CPU.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 20,
+        "w": 12,
+        "h": 8
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "avg_over_time(intp_netp_ratio{exported_instance=\"$host\",instance=\"$instance\",target_kind=\"system\"}[$__interval]) or intp_netp_ratio{exported_instance=\"$host\",instance=\"$instance\",target_kind=\"system\"} * 1 and last_over_time(intp_netp_ratio{exported_instance=\"$host\",instance=\"$instance\",target_kind=\"system\"}[$__rate_interval])",
+          "editorMode": "code",
+          "instant": false,
+          "range": true,
+          "legendFormat": "Network link (netp)"
+        },
+        {
+          "refId": "B",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "avg_over_time(intp_nets_ratio{exported_instance=\"$host\",instance=\"$instance\",target_kind=\"system\"}[$__interval]) or intp_nets_ratio{exported_instance=\"$host\",instance=\"$instance\",target_kind=\"system\"} * 1 and last_over_time(intp_nets_ratio{exported_instance=\"$host\",instance=\"$instance\",target_kind=\"system\"}[$__rate_interval])",
+          "editorMode": "code",
+          "instant": false,
+          "range": true,
+          "legendFormat": "Network stack (nets)"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percentunit",
+          "min": 0,
+          "max": 1,
+          "noValue": "No value in this time: Prometheus does not reach intp, intp runs with a target, or it cannot measure this here",
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "drawStyle": "line",
+            "lineInterpolation": "linear",
+            "lineWidth": 2,
+            "fillOpacity": 10,
+            "showPoints": "auto",
+            "spanNulls": false
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Network link (netp)"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "blue"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Network stack (nets)"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "orange"
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom",
+          "showLegend": true,
+          "calcs": [
+            "lastNotNull",
+            "mean"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "none"
+        }
+      }
+    }
+  ]
+}

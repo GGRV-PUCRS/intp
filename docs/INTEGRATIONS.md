@@ -14,23 +14,34 @@ repository yet.
 listens on `127.0.0.1:9100`; the URI names another address:
 
 ```bash
-intp --serve                                # 127.0.0.1:9100
-intp --serve=prometheus://192.0.2.10:9100   # reachable from other hosts
+intp --serve                                 # 127.0.0.1:9100
+intp --serve=prometheus://127.0.0.1:10067    # another port
+intp --serve=prometheus://192.0.2.10:10067   # reachable from other hosts
 ```
 
-The endpoint has no authentication and no TLS. To scrape it from another
-host, prefer a reverse proxy to a routable address.
+The default is also the port of node_exporter: where both run, give `intp`
+another one. The endpoint has no authentication and no TLS. To scrape it
+from another host, prefer a reverse proxy to a routable address.
 
 [`packaging/systemd/intp-collector.service`](https://github.com/GGRV-PUCRS/intp/blob/main/packaging/systemd/intp-collector.service)
-is an example unit that runs it under its own account. No package
-installs it.
+is an example unit that runs it on port 10067, every 5 s and under its own
+account. No package installs it: its first lines say how to do that.
 
 ```yaml
 # scrape config
 - job_name: 'intp'
+  scrape_interval: 5s
   static_configs:
-    - targets: ['127.0.0.1:9100']
+    - targets: ['127.0.0.1:10067']
 ```
+
+A scrape gets only the last sample, and `intp` takes one every second by
+default. Give it the interval of the scrapes (`-i 5s`), so that the samples
+cover all of the time.
+
+`instance` is the address of `intp`, and the host name that `intp` writes
+becomes `exported_instance`. Do not set `honor_labels`: two hosts of the same
+name, or two `intp` on one host, would then be mixed into one series.
 
 The core metrics are gauges named `intp_<metric>_ratio`. One that the
 host cannot provide is left out, never exported as 0, and
@@ -39,6 +50,13 @@ host cannot provide is left out, never exported as 0, and
 ([METRICS.md](METRICS.md#semantic-models-adr-0010)).
 `intp_scrape_staleness_seconds` is the age of the sample, and
 `intp_build_info` carries the version and the schema.
+
+### Grafana
+
+[`integrations/grafana/`](https://github.com/GGRV-PUCRS/intp/tree/main/integrations/grafana)
+has two dashboards for these metrics, one for a host and one for its
+services, with the scrape config and the files that set up Grafana. No
+package installs them.
 
 ### JSON Lines
 
@@ -96,7 +114,6 @@ the name `profiler.tsv`; `--capture-name` sets another.
 | Kubernetes    | A DaemonSet with a Helm chart, a scheduler plugin, a descheduler strategy and a per-node `InterferenceProfile` resource. |
 | SLURM         | Prolog and epilog scripts that profile the cgroup of each job, and a SPANK plugin. |
 | IADA online   | Samples streamed to the running scheduler.                           |
-| Grafana       | Dashboards for one host and for one tenant.                          |
 | Streaming     | A Unix socket and gRPC, deferred past 1.0 ([ADR-0005](design/0005-streaming-subscriber-api.md)). |
 | Output plugins | `--format <name>` served by a plugin. The interface is in `intp/plugin.h`, but the loader does not load this kind yet. |
 

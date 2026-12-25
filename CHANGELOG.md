@@ -11,6 +11,21 @@ in any minor release and will be flagged in the relevant section below.
 
 ## [Unreleased]
 
+### Added
+
+- [`integrations/grafana/`](integrations/grafana/) has two Grafana dashboards
+  for `intp --serve`, fed by Prometheus: one for a host, and one for its
+  services, each measured by an `intp` of its own. The scrape config and the
+  files that set up Grafana are there too.
+
+### Changed
+
+- The example unit `intp-collector.service` listens on port 10067 and samples
+  every 5 s. It was 9100, which is also the port of node_exporter, and 1 s. The
+  default of `--serve` is still 9100. Where the unit is already installed, copy
+  the new one, run `systemctl daemon-reload` and `systemctl restart
+  intp-collector`, and change the port in the scrape config.
+
 ### Fixed
 
 - In 0.12.0, `llcmr` and `membw_est` of the whole host, and its `mbw` from the
@@ -21,6 +36,10 @@ in any minor release and will be flagged in the relevant section below.
   counters that had ended. The values that intp did give were right. On Linux
   6.2 to 6.6.1 and Red Hat Enterprise Linux 9.3 and 9.4 `mbw` can still be
   missing, since the kernel stops those counters too.
+- The example unit `intp-collector.service` has resctrl mounted, by the new
+  `sys-fs-resctrl.mount`, which is installed with it. Nothing mounts it at
+  boot: `llcocc` then repeated `llcmr`, and with `User=root` systemd ended intp
+  again and again, since intp tried to mount it, which the unit forbids.
 
 ## [0.12.0] — 2026-12-24
 

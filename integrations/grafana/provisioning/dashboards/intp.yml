@@ -1,0 +1,10 @@
+apiVersion: 1
+
+providers:
+  - name: intp
+    folder: intp
+    type: file
+    options:
+      # The directory with the dashboards. Keep it out of any directory that
+      # another provider reads: Grafana then updates the dashboards of neither.
+      path: /var/lib/grafana/intp

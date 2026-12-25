@@ -1,10 +1,13 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT
-"""serve.py INTP: --serve says that it serves once it answers, does not say it
-when it cannot, and ends with a signal."""
+"""serve.py INTP DASHBOARD...: --serve says that it serves once it answers, does
+not say it when it cannot, and ends with a signal. Each dashboard asks for all
+core metrics, and for nothing that intp does not export."""
 
 import http.client
+import json
 import os
+import re
 import signal
 import socket
 import subprocess
@@ -74,9 +77,33 @@ intp = serving(port, f"--pid={os.getpid()}",
                before=": of the whole host, not only of the target")
 try:
     conn = http.client.HTTPConnection("127.0.0.1", port, timeout=60)
-    conn.request("GET", "/metrics")
-    if b"intp_build_info" not in conn.getresponse().read():
-        sys.exit("serving, but without the metrics")
+    page = ""
+    end = time.monotonic() + 60
+    while "intp_scrape_staleness_seconds" not in page:  # no sample yet
+        if time.monotonic() > end:
+            sys.exit(f"serving, but without the metrics: {page!r}")
+        conn.request("GET", "/metrics")
+        page = conn.getresponse().read().decode()
 finally:
     intp.send_signal(signal.SIGTERM)
-sys.exit(intp.wait(timeout=60))
+if intp.wait(timeout=60):
+    sys.exit(f"exit {intp.returncode} after SIGTERM")
+
+# In a dashboard, a name that intp does not have looks like a metric that the
+# host cannot provide. This host may not provide all of the core metrics, but
+# the schema has them, and their units, which are the ends of the names.
+schema = json.loads(subprocess.check_output([sys.argv[1], "--print-schema"]))
+ratios = {f"intp_{name.rpartition('.')[2]}_{m['unit']}"
+          for name, m in schema["metrics"].items()
+          if name.startswith("system.interference.")}
+exported = set(re.findall(r"^# TYPE (\S+)", page, re.M))
+here = int(re.search(r"^intp_metrics_implemented.* (\d+)$", page, re.M)[1])
+if len(ratios & exported) != here:
+    sys.exit(f"{here} core metrics, but {ratios & exported} of {ratios}")
+exported |= ratios
+for path in sys.argv[2:]:
+    with open(path, encoding="utf-8") as f:
+        asked = set(re.findall(r"intp_\w+", json.dumps(json.load(f))))
+    if asked - exported or ratios - asked:
+        sys.exit(f"{path}: {asked - exported} not in intp, "
+                 f"{ratios - asked} not in the dashboard")

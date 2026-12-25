@@ -1,0 +1,12 @@
+apiVersion: 1
+
+datasources:
+  # Grafana overwrites a data source that has the name of one in here. This one
+  # therefore has a name of its own.
+  - name: intp-prometheus
+    uid: intp-prometheus
+    type: prometheus
+    access: proxy
+    url: http://127.0.0.1:9090
+    jsonData:
+      timeInterval: 5s

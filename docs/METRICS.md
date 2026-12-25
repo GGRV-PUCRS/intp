@@ -168,7 +168,11 @@ to 6 percentage points less, and with `--disable-metric llcmr` at most 2 less.
 
 A network load in a cgroup other than the target changes too. While intp
 measured an idle cgroup, the load did 2 % fewer operations by default, and
-2 % more with `--engine=stable` and the portable metrics.
+2 % more with `--engine=stable` and the portable metrics. Each further intp
+adds to that. On a 2x Xeon Silver 4514Y host with kernel 7.3.8, with the load
+on any of the 64 CPUs, it did 5 % fewer operations while one intp measured an
+idle cgroup, 19 % fewer with 5, 33 % fewer with 10 and 50 % fewer with 20. With
+20 and `--engine=stable` it did 2 % more.
 
 What to do about it:
 
@@ -693,9 +697,6 @@ The full hardware compatibility matrix is in
   the host. It has no pressure files either, so its `psi_mem`
   and `psi_io` are those of the host, as `--print-schema` shows with the
   backends `psi_mem_system` and `psi_io_system`.
-- **Cadence:** low-rate event counts and miss-derived signals under CPU
-  oversubscription lose fidelity at multi-second intervals; keep the
-  interval at or below 1 s when those metrics matter.
 - **Attach order and `llcocc`:** for a PID or cgroup target, the L3
   charges a line to the monitoring group that brought it in, and a later
   hit does not move the charge (kernel documentation of resctrl, "Notes
@@ -800,7 +801,8 @@ unmounted meanwhile. Through 0.11.0 only the PID in the name told that, so an
 that measures a process or a cgroup in a container still removes those of the
 older versions outside.
 
-`intp` mounts `/sys/fs/resctrl` when nobody has, and leaves it mounted. The
+`intp` mounts `/sys/fs/resctrl` when nobody has, which needs root, and leaves
+it mounted. For a service, `packaging/systemd/sys-fs-resctrl.mount` does it. The
 kernel mounts it only once. When it was unmounted, but a service that had
 started before still has it in a mount namespace of its own, mounting it fails
 (`mount` says "already mounted or mount point busy"). `intp` goes on without

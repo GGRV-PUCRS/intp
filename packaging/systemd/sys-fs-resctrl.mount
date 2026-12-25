@@ -1,0 +1,14 @@
+# Mounts resctrl, by which the kernel counts the cache and the memory bandwidth
+# of each group of threads (Intel RDT and its equivalents), for
+# intp-collector.service. Nothing mounts it at boot, and that service may not.
+
+[Unit]
+Description=Resource Control File System
+Documentation=https://docs.kernel.org/filesystems/resctrl.html
+# A host without RDT does not have this directory.
+ConditionPathExists=/sys/fs/resctrl
+
+[Mount]
+What=resctrl
+Where=/sys/fs/resctrl
+Type=resctrl
