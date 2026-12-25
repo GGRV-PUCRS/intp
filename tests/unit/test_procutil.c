@@ -8,10 +8,12 @@
  */
 
 #include <sys/stat.h>
+#include <sys/syscall.h>
 #include <sys/wait.h>
 
 #include <errno.h>
 #include <pthread.h>
+#include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -466,6 +468,52 @@ static void test_has_ended(void)
 	close(fds[0]);
 }
 
+/* Stands for /proc/PID of a process of which another thread than the first
+ * calls exec(). That thread gets the ID, and for a moment the file is still
+ * that of the first one, without any thread. */
+static char process[80];
+static int looks, exec_done_at;
+
+static void write_stat(char state, int threads)
+{
+	char line[80];
+
+	snprintf(line, sizeof(line),
+		 "1 (x) %c 1 1 1 0 -1 0 0 0 0 0 0 0 0 0 20 0 %d 0 100\n", state,
+		 threads);
+	write_cg_file(process, "stat", line);
+}
+
+/* The first thing that a look at a process does. */
+int kill(pid_t pid, int sig)
+{
+	if (++looks == exec_done_at)
+		write_stat('R', 1);
+	return (int)syscall(SYS_kill, pid, sig);
+}
+
+static void test_exec_in_thread(void)
+{
+	char top[] = "/tmp/intp-exec-XXXXXX", proc[64], file[96];
+
+	INTP_EXPECT(mkdtemp(top) != NULL);
+	snprintf(proc, sizeof(proc), "%s/proc", top);
+	snprintf(process, sizeof(process), "%s/%d", proc, (int)getpid());
+	snprintf(file, sizeof(file), "%s/stat", process);
+	INTP_EXPECT(mkdir(proc, 0755) == 0 && mkdir(process, 0755) == 0);
+	procutil_set_root(top);
+
+	write_stat('X', 0);
+	INTP_EXPECT(procutil_process_has_ended(getpid()));
+	exec_done_at = looks + 2;
+	INTP_EXPECT(!procutil_process_has_ended(getpid()));
+	exec_done_at = 0;
+
+	procutil_set_root("");
+	INTP_EXPECT(unlink(file) == 0 && rmdir(process) == 0 &&
+		    rmdir(proc) == 0 && rmdir(top) == 0);
+}
+
 int main(void)
 {
 	INTP_TEST_BEGIN("backends/procutil");
@@ -511,6 +559,7 @@ int main(void)
 	test_cpu_capacity();
 	test_has_controller();
 	test_has_ended();
+	test_exec_in_thread();
 
 	return INTP_TEST_END();
 }

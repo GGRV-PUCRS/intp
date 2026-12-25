@@ -74,6 +74,10 @@ in any minor release and will be flagged in the relevant section below.
   more: `--cgroup` measures what they started, too. When the cgroup of the target
   goes, intp says so: up to now only the metrics of the whole host went on,
   without a word.
+- When another thread than the first of a process called `exec()` at the moment
+  of a sample, intp could take the process for ended, and say that the target had
+  ended while it ran. This was rare: at one sample a second, less than one in a
+  million such calls.
 - `intp_sample_find()` returned a metric without a value too, which a program
   then read as 0. It returns NULL, as `intp/metrics.h` says.
 - A plugin could replace the value of a core metric, without a word.
