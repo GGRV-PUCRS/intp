@@ -126,9 +126,12 @@ problems for everyone else.
 - **Discoverability** — `apt search noisy neighbour` should find this.
 - **Reproducibility** — *"install `intp` ≥ 1.0 and run it like this"*
   is a citation that survives infrastructure churn.
-- **Trust** — distro packaging means somebody (a sponsor, a maintainer,
-  a security team) is on the hook for the code, not just an academic
-  page that might 404 in five years.
+- **Trust** — the packaging and the licenses of a distro package are
+  checked before it goes in, and it has a named maintainer and a public
+  bug tracker. It does not 404 as an academic page might in five years.
+  The maintainer of `intp` stays responsible for the code, including
+  security fixes for the version in a Debian release: packaging does not
+  hand that work to the distribution.
 - **Adoption gradient** — a tool you can `apt install` ends up in
   scripts, in dashboards, in Ansible playbooks. A tool you have to
   `git clone && make` does not.
