@@ -52,6 +52,23 @@ and the changelog unless they ask to remain anonymous.
 
 ---
 
+## Supported versions
+
+Security fixes go to:
+
+- **the latest release.** The fix comes out as a new release. Older
+  releases get none, so update to the latest one.
+- **the version in each supported Debian release that contains `intp`.**
+  No Debian release has it yet. A release is supported as stable, then
+  as oldstable, then by LTS (long-term support), about five years in all.
+  The fix is a small patch for that version, not a new upstream version.
+  The maintainer first agrees on it with the Debian security team or,
+  when the release is in LTS, with the LTS team.
+
+`ppa:norohim/intp` carries the latest release.
+
+---
+
 ## Verifying releases
 
 The release tags from `v0.10.0` on, the orig tarballs attached to the
@@ -141,11 +158,14 @@ For coordinated disclosure on validated vulnerabilities:
 
 1. **T+0:** Report received and acknowledged privately.
 2. **T+0–14 days:** Triage, severity assessment, reproduction.
-3. **T+14–60 days:** Fix developed and reviewed privately. CVE
-   requested if appropriate.
+3. **T+14–60 days:** Fix developed and tested privately, for each
+   supported version. If a Debian release is affected, the Debian
+   security team, or the LTS team, gets the patch before the
+   disclosure, and the date is agreed with them. CVE requested if
+   appropriate.
 4. **T+60–90 days:** Coordinated public disclosure: GitHub advisory
-   published, fix released, distro packagers notified via the standard
-   `linux-distros` mailing list when warranted.
+   published, fix released. If other distributions ship `intp` too, the
+   private `linux-distros` list is told at most 14 days before.
 
 We can move faster on critical severity, and can hold longer if the
 reporter requests it for responsible-disclosure reasons.

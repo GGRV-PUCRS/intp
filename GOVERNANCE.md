@@ -26,6 +26,10 @@ The project is the working artefact of a Master's dissertation
   phase. Out-of-tree plugins are encouraged, but we make no compatibility
   promise across pre-1.0 releases.
 
+The maintenance of `intp` does not end with the dissertation:
+[SECURITY.md](SECURITY.md#supported-versions) says which versions get
+security fixes, and for how long.
+
 ### Phase 1 — Maintainers council (v1.0 → v2.0)
 
 Once `intp 1.0` ships and the plugin ABI freezes, governance shifts to
@@ -47,13 +51,12 @@ a small council of maintainers (target size: 3–5).
   vote and the keys to the release infrastructure. The role rotates
   by council vote at most once per year.
 
-### Phase 2 — Hand-off (post-defense, indefinite)
+### Phase 2 — Possible hand-off (after v2.0)
 
-If the project outlives the dissertation by enough that distro
-packagers, downstream consumers, and the maintainer council are all
-load-bearing, governance can be handed off to a neutral foundation
-(Linux Foundation, OpenSSF, etc.) by council vote. This is a *should
-be possible*, not a *must happen* — it depends on adoption.
+If distro packagers, downstream consumers, and the maintainer council
+are all load-bearing, governance can be handed off to a neutral
+foundation (Linux Foundation, OpenSSF, etc.) by council vote. This is a
+*should be possible*, not a *must happen* — it depends on adoption.
 
 ---
 

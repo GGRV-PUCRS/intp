@@ -3,8 +3,8 @@
 # Format documented at:
 #   https://docs.github.com/en/repositories/managing-your-repositorys-settings-and-features/customizing-your-repository/about-code-owners
 #
-# Review rule: every PR needs at least one approval from a code owner
-# of the touched area. Owners are also pinged automatically. The
+# Review rule: see "Reviews" in /CONTRIBUTING.md. GitHub asks the code
+# owner of the touched area for a review automatically. The
 # authoritative roster is in /MAINTAINERS; this file routes reviews,
 # /MAINTAINERS records who can merge.
 #
