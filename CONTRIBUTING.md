@@ -127,8 +127,14 @@ in `tests/regression/`.
 
 ## Reviews
 
-- Two maintainer approvals to merge into `main`. ABI-touching changes
-  require a `area/plugin-abi` reviewer (see [CODEOWNERS](.github/CODEOWNERS)).
+- Every change to `main` goes through a pull request, and the checks of
+  `ci.yml` must pass. GitHub enforces this for everybody, the maintainer
+  included.
+- `intp` has one maintainer today (see [MAINTAINERS](MAINTAINERS)), who
+  reviews and merges the pull requests of others. The maintainer's own
+  pull requests have no second reviewer, so a review by anybody is
+  welcome, most of all when they touch the public headers in
+  `include/intp/`.
 - Reviews focus on correctness, scope, and packaging impact in that
   order. Style is the linter's job.
 - "I'd do it differently" is not a blocker; "this breaks downstream"
