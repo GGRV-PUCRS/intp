@@ -19,33 +19,50 @@ def ratio(metric: str, labels: str) -> str:
     return f"intp_{metric}_ratio{{{labels}}}"
 
 
+def meant(values: str, metric: str, labels: str) -> str:
+    """The values without those that are not what the panel says, as intp tells:
+    without RDT llcocc repeats llcmr, and without eBPF some metrics of a service
+    are those of the whole host, and in a container they can be only its own."""
+
+    info = f'intp_metric_info{{metric="{metric}"'
+    address = "instance, exported_instance"
+
+    def but(what: str) -> str:
+        told = f"last_over_time({info},{what}}}[$__rate_interval])"
+        return f"({values}) unless on ({address}, target_kind, cgroup) {told}"
+
+    def answers(series: str) -> str:
+        return f"sum by ({address}) (count_over_time({series}[$__rate_interval]))"
+
+    if metric == "llcocc":
+        values = but('backend!="resctrl"')
+        # 0.12.0 does not tell the source, and a step can have samples of it,
+        # too: each answer of intp has to tell it.
+        told = f"{answers('intp_build_info')} <= {answers(info + '}')}"
+        return f"({values}) and on ({address}) ({told})"
+    if metric in ("blk", "netp", "nets") and "cgroup" in labels:
+        values = but('target_kind="cgroup",scope="system"')
+    if metric in ("netp", "nets"):
+        values = but('scope="netns"')
+    return values
+
+
 def mean(metric: str, labels: str) -> str:
     """The mean of the samples of each step. Where a step has none, the newest
     one goes on for some scrapes, and not for the 5 minutes of Prometheus."""
-
-    def of(x: str) -> str:
-        newest = f"{x} * 1 and last_over_time({x}[$__rate_interval])"
-        return f"avg_over_time({x}[$__interval]) or {newest}"
-
-    m = of(ratio(metric, labels))
-    if metric != "llcocc":
-        return m
-    # Without RDT llcocc repeats llcmr.
-    return f"({m}) unless ({m}) == ({of(ratio('llcmr', labels))})"
+    x = ratio(metric, labels)
+    newest = f"{x} * 1 and last_over_time({x}[$__rate_interval])"
+    return meant(f"avg_over_time({x}[$__interval]) or {newest}", metric, labels)
 
 
 def mean_of_range(metric: str, labels: str) -> str:
     """One mean for all of the time range."""
-    if metric != "llcocc":
-        return f"avg_over_time({ratio(metric, labels)}[$__range])"
-    occ = f"last_over_time({ratio('llcocc', labels)}[$__interval])"
-    miss = f"last_over_time({ratio('llcmr', labels)}[$__interval])"
-    # Without RDT llcocc repeats llcmr in every sample. With RDT both can be 0,
-    # or at their upper end, 0.99.
-    return (
-        f"avg_over_time(({occ} unless {occ} == {miss} > 0 < 0.99)[$__range:$__interval]) and "
-        f"avg_over_time(({occ} unless {occ} == {miss})[$__range:$__interval])"
-    )
+    x = ratio(metric, labels)
+    all_of_a_step = f"avg_over_time({x}[$__interval])"
+    of_a_step = meant(all_of_a_step, metric, labels)
+    if of_a_step == all_of_a_step:
+        return f"avg_over_time({x}[$__range])"
+    return f"avg_over_time(({of_a_step})[$__range:$__interval])"
 
 
 # ---- parts of a dashboard ---------------------------------------------------
@@ -293,6 +310,58 @@ def busy_strip(place: tuple) -> dict:
     )
 
 
+def origins(place: tuple) -> dict:
+    columns = {
+        "metric": "Metric",
+        "backend": "Measured by",
+        "model": "Which gives",
+        "ceiling_fallback": "Its 100 %",
+    }
+    guess = {"true": {"text": "a guess", "color": "orange"}, "false": {"text": "known"}}
+    return panel(
+        "table",
+        "What measures each metric",
+        "The source that intp chose on this host for each metric, and what it gives, by the names "
+        "of intp --print-schema. Where 100 % is a guess, the values show how a load changes, but "
+        "not how close it is to the limit: intp says when it starts what it guessed, and which "
+        "option sets it. Metrics that nothing measures here are not in the list.",
+        place,
+        [target("A", f"intp_metric_info{{{HOST}}}", "", now=True, format="table")],
+        {
+            "noValue": "No value: Prometheus does not reach intp, or intp is older than this panel",
+            "custom": {"align": "auto", "filterable": False, "inspect": False},
+        },
+        {
+            "showHeader": True,
+            "cellHeight": "sm",
+            "sortBy": [{"displayName": "Metric", "desc": False}],
+        },
+        [
+            override(
+                "Its 100 %",
+                noValue="",
+                mappings=[{"type": "value", "options": guess}],
+                custom_cellOptions={"type": "color-text"},
+            ),
+            # The portable metrics have none.
+            override("Which gives", noValue=""),
+        ],
+        transformations=[
+            {
+                "id": "filterFieldsByName",
+                "options": {"include": {"names": list(columns)}},
+            },
+            {
+                "id": "organize",
+                "options": {
+                    "indexByName": {c: i for i, c in enumerate(columns)},
+                    "renameByName": columns,
+                },
+            },
+        ],
+    )
+
+
 def host_dashboard() -> dict:
     yes_no = {
         "0": {"text": "no", "color": "red", "index": 1},
@@ -363,7 +432,8 @@ def host_dashboard() -> dict:
                 "last-level cache is, mbw the share of the peak memory bandwidth. A full cache is "
                 "normal, and the misses can be high on an idle host. A load on one socket of two "
                 "stops at 50 % in llcocc and mbw. 100 % of mbw is a guess where intp could not "
-                "read the speed of the memory, as without root. llcocc needs RDT or the vendor's "
+                "read the speed of the memory, as without root: the last panel says so. llcocc "
+                "needs RDT or the vendor's "
                 "equivalent: without it intp repeats llcmr there, and this panel leaves it out.",
                 (12, 11, 12, 9),
                 [
@@ -386,14 +456,16 @@ def host_dashboard() -> dict:
                 "netp: bytes sent and received on all interfaces but lo, as a share of the speed "
                 "of the link, or of 1 Gbit/s, a guess, where the kernel does not know that speed, "
                 "as in many virtual machines and on Wi-Fi. On a host with containers the same "
-                "bytes count at every interface that they pass. nets: time of the kernel on "
-                "packets; 100 % is the time of one CPU.",
+                "bytes count at every interface that they pass. An intp without eBPF in a "
+                "container can have only the netp of that container, which this panel leaves out. "
+                "nets: time of the kernel on packets; 100 % is the time of one CPU.",
                 (12, 20, 12, 8),
                 [
                     ("netp", "Network link (netp)", BLUE),
                     ("nets", "Network stack (nets)", ORANGE),
                 ],
             ),
+            origins((0, 28, 24, 8)),
         ],
     )
 
@@ -412,10 +484,9 @@ def of_services(metric: str) -> str:
     Grafana gives a service the same colour in each."""
     m = mean(metric, SERVICES)
     if metric != "cpu":
-        some = ratio(metric, SERVICES)
-        if metric == "llcocc":
-            some = f"({some} unless {some} == {ratio('llcmr', SERVICES)})"
-        m += f" or ({ratio('cpu', SERVICES)} * NaN and on() {some})"
+        some = f"last_over_time({ratio(metric, SERVICES)}[$__rate_interval])"
+        some = meant(some, metric, SERVICES)
+        m += f" or ({ratio('cpu', SERVICES)} * NaN and on() ({some}))"
     return f"label_replace({m}, {NAME})"
 
 
@@ -534,6 +605,7 @@ def service_table(place: tuple) -> dict:
 
 def services_dashboard() -> dict:
     rdt = "it needs RDT or the vendor's equivalent, and intp as root"
+    ebpf = "for a service it needs eBPF"
     counters = "it needs the counters of the processor, and root or CAP_PERFMON to use them"
     return dashboard(
         "intp-services",
@@ -578,8 +650,7 @@ def services_dashboard() -> dict:
                 "Share of the last-level cache of all sockets that holds data of the service. What "
                 "the service had there before intp started is missing until it is replaced. It "
                 "needs RDT or the vendor's equivalent, and intp as root. Without them intp repeats "
-                "llcmr there. This panel leaves out where the two are equal, and so also a service "
-                "at rest, where both are 0.",
+                "llcmr there, and this panel leaves it out.",
                 (0, 15, 12, 8),
             ),
             service_lines(
@@ -596,29 +667,33 @@ def services_dashboard() -> dict:
             service_lines(
                 "blk",
                 "Disk (blk)",
-                "intp did not measure it",
+                f"{ebpf} or the io controller",
                 "Time of the disks on the requests of the service. Without the io controller, "
                 "which IOAccounting=yes in the unit of the service turns on, what the kernel "
                 "writes to the disk later is missing. Without eBPF it is the bytes of the service "
                 "as a share of a fixed speed for that kind of disk, which does not compare with "
-                "the whole host, or, without that controller, the value of the whole host.",
+                "the whole host. Without both, intp has only the value of the whole host, which "
+                "this panel does not show as that of the service.",
                 (0, 23, 8, 8),
             ),
             service_lines(
                 "netp",
                 "Network link (netp)",
-                "intp did not measure it",
+                f"{ebpf} or a network namespace without intp",
                 "Bytes of the sockets that were made in the service, without those on lo, as a "
-                "share of the speed of the link. Without eBPF it is the traffic of the whole host, "
-                "or of the network namespace of the service.",
+                "share of the speed of the link. Without eBPF it is the traffic of the network "
+                "namespace of the service. Where intp is in the same one, as in that of the host, "
+                "it has only the value of all there, which this panel does not show as that of "
+                "the service.",
                 (8, 23, 8, 8),
             ),
             service_lines(
                 "nets",
                 "Network stack (nets)",
-                "intp did not measure it",
+                ebpf,
                 "Time of the kernel on packets; 100 % is the time of one CPU. That of a service is "
-                "a guess by its share of the bytes. Without eBPF it is that of the whole host.",
+                "a guess by its share of the bytes. Without eBPF intp has only the value of the "
+                "whole host, which this panel does not show as that of the service.",
                 (16, 23, 8, 8),
             ),
         ],

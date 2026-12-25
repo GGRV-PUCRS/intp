@@ -2,7 +2,8 @@
 /*
  * test_jsonl_golden.c — structural golden test for the JSONL sink (the
  * default --format). Pins: the "target" object, host escaping, NONE
- * omission, NaN→null, and INT64/UINT64 rendering. The timestamp is
+ * omission, NaN→null, the decimal point of a double, and INT64/UINT64
+ * rendering. The timestamp is
  * non-deterministic, so we assert on substrings rather than byte-equal.
  * Also which bytes are UTF-8, for every output that is JSON or Prometheus.
  */
@@ -147,6 +148,27 @@ int main(void)
 	HAS(out, "\"system.interference.mbw\":null");
 	HAS(out, "\"host\":\"\\u0001\\u0009\\u000a\\\\ \\ufffdt\\ufffd "
 		 "\xc3\xa9t\xc3\xa9 \\ufffd\\ufffd\\ufffd\"");
+
+	/* A double looks like one whatever its value is. */
+	static const struct {
+		double d;
+		const char *text;
+	} doubles[] = {
+		{0, "0.0"},	     {1, "1.0"},      {-0.0, "-0.0"},
+		{0.5, "0.5"},	     {1e-5, "1e-05"}, {123456, "123456.0"},
+		{2.5e10, "2.5e+10"}, {1e6, "1e+06"},
+	};
+
+	for (size_t i = 0; i < sizeof(doubles) / sizeof(doubles[0]); i++) {
+		char want[64];
+
+		vals[3].d = doubles[i].d;
+		snprintf(want, sizeof(want), "\"system.interference.mbw\":%s,",
+			 doubles[i].text);
+		INTP_EXPECT_EQ(emit_to_string("jsonl", &s, out, sizeof(out)),
+			       0);
+		HAS(out, want);
+	}
 
 	return INTP_TEST_END();
 }

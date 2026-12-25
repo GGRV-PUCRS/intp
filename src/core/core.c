@@ -23,6 +23,7 @@
 #include <unistd.h>
 
 #include "../backends/common/procutil.h"
+#include "../backends/netp/netp.h"
 #include "../output/output.h"
 #include "../plugins/portable-metrics/portable.h"
 #include "detect.h"
@@ -224,6 +225,58 @@ static void force_backend(struct intp_ctx *ctx, const struct intp_core_force *f)
 			f->backend_id, why);
 }
 
+const char *intp_core_own_name(const char *name)
+{
+	static const char *const own[] = {"system.interference.",
+					  "system.portable."};
+
+	for (size_t i = 0; i < sizeof(own) / sizeof(own[0]); i++)
+		if (strncmp(name, own[i], strlen(own[i])) == 0)
+			return name + strlen(own[i]);
+	return NULL;
+}
+
+int intp_core_schema_add(struct intp_ctx *ctx,
+			 const struct intp_metric_schema *m)
+{
+	struct intp_metric_schema *all =
+		realloc(ctx->schema, (ctx->schema_len + 1) * sizeof(*all));
+
+	if (!all)
+		return -ENOMEM;
+	all[ctx->schema_len++] = *m;
+	ctx->schema = all;
+	return 0;
+}
+
+/* The schema of the core and of the portable metrics. */
+static int add_own_metrics(struct intp_ctx *ctx)
+{
+	int rc = 0;
+
+	for (size_t m = 0; m < INTP_CORE_METRICS_COUNT && !rc; m++) {
+		const struct intp_metric_schema s = {
+			.name = intp_core_metric_names[m],
+			.unit = INTP_UNIT_RATIO,
+			.description = metric_descriptions[m],
+			.always_present = ctx->sel[m].active != NULL,
+		};
+
+		rc = intp_core_schema_add(ctx, &s);
+	}
+	for (size_t i = 0;
+	     ctx->portable_enabled && i < intp_portable_count() && !rc; i++) {
+		const struct intp_metric_schema s = {
+			.name = intp_portable_name(i),
+			.unit = intp_portable_unit(i),
+			.description = portable_descriptions[i],
+		};
+
+		rc = intp_core_schema_add(ctx, &s);
+	}
+	return rc;
+}
+
 /* intp_core_open_ex(), or -ESTALE when the cgroup of the target went away
  * meanwhile. */
 static int open_target(const struct intp_options *opts,
@@ -381,25 +434,13 @@ static int open_target(const struct intp_options *opts,
 		return -ESTALE;
 	}
 
-	for (size_t m = 0; m < INTP_CORE_METRICS_COUNT; m++) {
-		ctx->schema[m].name = intp_core_metric_names[m];
-		ctx->schema[m].unit = INTP_UNIT_RATIO;
-		ctx->schema[m].description = metric_descriptions[m];
-		ctx->schema[m].always_present = ctx->sel[m].active != NULL;
+	rc = add_own_metrics(ctx);
+	if (rc) {
+		intp_core_close(ctx);
+		return rc;
 	}
-	ctx->schema_len = INTP_CORE_METRICS_COUNT;
 
-	if (ctx->portable_enabled) {
-		for (size_t i = 0; i < intp_portable_count(); i++) {
-			struct intp_metric_schema *s =
-				&ctx->schema[ctx->schema_len++];
-
-			s->name = intp_portable_name(i);
-			s->unit = intp_portable_unit(i);
-			s->description = portable_descriptions[i];
-			s->always_present = false;
-		}
-	}
+	size_t own = ctx->schema_len;
 
 	/* Load plugins last, so their metrics append after the frozen seven
 	 * and the portable set (preserving tsv-legacy column order). A bad
@@ -407,10 +448,6 @@ static int open_target(const struct intp_options *opts,
 	intp_plugin_load_all(ctx, ctx->opts.plugin_dirs,
 			     extras ? extras->enabled_plugins : NULL,
 			     ctx->opts.disabled_plugins);
-
-	size_t own = ctx->schema_len;
-
-	intp_plugin_merge_schema(ctx);
 	if (ctx->schema_len > own)
 		ctx->n_active++; /* the metrics of plugins */
 
@@ -448,6 +485,7 @@ void intp_core_close(struct intp_ctx *ctx)
 		intp_portable_cleanup();
 	intp_core_cleanup_backends(ctx);
 	free(ctx->buf.vals);
+	free(ctx->schema);
 	if (g_open_ctx == ctx)
 		g_open_ctx = NULL;
 	free(ctx);
@@ -469,24 +507,110 @@ static const char *target_scope(const struct intp_core_target *t)
 	return t->n_pids > 0 ? "pid" : "system";
 }
 
-/* --print-schema: the mbw normalization ceiling and where it came from,
- * so a fallback ceiling (across-intp C34) is visible up front. */
-static void print_mbw_ceiling(FILE *f, const struct intp_ctx *ctx)
+const char *intp_core_scope(const struct intp_ctx *ctx,
+			    const struct intp_core_backend *b)
 {
-	long over = ctx->target.mem_bw_max_bps_override;
+	return b->scope ? b->scope : target_scope(&ctx->target);
+}
 
-	if (over > 0) {
-		fprintf(f, "      \"ceiling_bps\": %ld,\n", over);
-		fprintf(f, "      \"ceiling_source\": \"--mem-bw-max-bps\",\n");
-		return;
+/* The same for people and programs outside. Some backends read the counters of
+ * the interfaces that intp sees. These are not those of the host in a container
+ * with a network of its own. */
+static const char *told_scope(const struct intp_ctx *ctx,
+			      const struct intp_core_backend *b)
+{
+	bool netp = strcmp(b->metric, "netp") == 0;
+	bool by_iface = (netp && strcmp(b->id, "procfs") == 0) ||
+			(netp && strcmp(b->id, "sysfs") == 0) ||
+			strcmp(b->id, "procfs_throughput") == 0;
+
+	return by_iface && detect_own_netns() ? "netns"
+					      : intp_core_scope(ctx, b);
+}
+
+/* What 100 % is for a metric that is a share of a speed. */
+struct ceiling {
+	long bps; /* bytes per second */
+	bool guess;
+	const char *option; /* it sets the speed */
+	char source[256];
+};
+
+/* That of the metric of b. Returns whether it is a share of a speed. */
+static bool ceiling_of(const struct intp_ctx *ctx,
+		       const struct intp_core_backend *b, struct ceiling *c)
+{
+	const struct intp_core_target *t = &ctx->target;
+	const char *iface =
+		t->iface && t->iface[0] ? t->iface : detect_default_iface();
+	long over;
+
+	if (strcmp(b->metric, "mbw") == 0) {
+		over = t->mem_bw_max_bps_override;
+		c->option = "--mem-bw-max-bps";
+		c->bps = detect_cached()->mem_bw_max_bps;
+		c->guess = detect_memory_bandwidth_is_fallback();
+		snprintf(c->source, sizeof(c->source), "%s",
+			 detect_memory_bandwidth_source());
+	} else if (strcmp(b->metric, "netp") == 0) {
+		struct detect_ifaces here;
+		char card[64];
+		int assumed;
+
+		over = t->nic_speed_bps_override;
+		c->option = "--nic-speed-bps";
+		c->bps = netp_resolve_speed(iface, &assumed);
+		detect_ifaces_here(&here);
+		detect_card_below(iface, card);
+		/* That of a veth is always 10 Gbit/s, and that of a bridge the
+		 * highest one of its ports. */
+		c->guess = assumed || here.foreign ||
+			   detect_nic_speed_bps(card) != c->bps;
+		snprintf(
+			c->source, sizeof(c->source),
+			assumed ? "1 Gbit/s: the speed of %s is not known"
+			: here.foreign
+				? "the speed of %s in another network namespace"
+			: c->guess ? "the speed of %s, which is no network card"
+				   : "the speed of %s",
+			iface[0] ? iface : "the network");
+	} else if (strcmp(b->metric, "blk") == 0 &&
+		   strcmp(b->id, "cgroup") == 0) {
+		long bps = detect_disk_max_bps(t->disk);
+
+		over = t->disk_bw_max_bps_override;
+		c->option = "--disk-bw-max-bps";
+		c->bps = bps > 0 ? bps : 500000000;
+		c->guess = true;
+		snprintf(c->source, sizeof(c->source), "%ld MB/s%s",
+			 c->bps / 1000000,
+			 bps > 0 ? " for this kind of disk" : "");
+	} else {
+		return false;
 	}
-	fprintf(f, "      \"ceiling_bps\": %ld,\n",
-		detect_memory_bandwidth_max_bps());
+	if (over > 0) {
+		c->bps = over;
+		c->guess = false;
+		snprintf(c->source, sizeof(c->source), "%s", c->option);
+	}
+	return true;
+}
+
+/* --print-schema: what 100 % is and where that came from, so a guess
+ * (across-intp C34) is visible up front. */
+static void print_ceiling(FILE *f, const struct intp_ctx *ctx,
+			  const struct intp_core_backend *b)
+{
+	struct ceiling c;
+
+	if (!ceiling_of(ctx, b, &c))
+		return;
+	fprintf(f, "      \"ceiling_bps\": %ld,\n", c.bps);
 	fprintf(f, "      \"ceiling_source\": \"");
-	intp_json_text(f, detect_memory_bandwidth_source());
+	intp_json_text(f, c.source);
 	fprintf(f, "\",\n");
 	fprintf(f, "      \"ceiling_fallback\": %s,\n",
-		detect_memory_bandwidth_is_fallback() ? "true" : "false");
+		c.guess ? "true" : "false");
 }
 
 /* --print-schema: the cpu normalization basis, so a consumer can tell
@@ -533,22 +657,37 @@ static const char *blk_attribution(const struct intp_ctx *ctx,
 							     : "submitter";
 }
 
+/* The root cgroup has all processes. */
+static bool target_is_root(const struct intp_ctx *ctx)
+{
+	return ctx->target.cgroup_path &&
+	       procutil_cgroup_is_root(ctx->target.cgroup_path);
+}
+
 /* The metrics that a backend of the whole host serves although intp has a
- * target. The root cgroup has all processes. */
+ * target. */
 static void print_host_metrics(FILE *f, const struct intp_ctx *ctx)
 {
-	const char *cgroup = ctx->target.cgroup_path;
 	bool any = false;
 
-	if (ctx->opts.target.kind == INTP_TARGET_SYSTEM ||
-	    (cgroup && procutil_cgroup_is_root(cgroup)))
+	if (ctx->opts.target.kind == INTP_TARGET_SYSTEM)
 		return;
+	/* As the path of a container that does not run, which is empty. */
+	if (target_is_root(ctx)) {
+		fprintf(f,
+			"intp: the target is the root of all cgroups, so the "
+			"whole host%s\n",
+			ctx->opts.target.kind == INTP_TARGET_VM
+				? ", but for netp"
+			: ctx->target.exact
+				? ", but for what --exact leaves out"
+				: "");
+		return;
+	}
 	for (size_t m = 0; m < INTP_CORE_METRICS_COUNT; m++) {
 		const struct intp_core_backend *b = ctx->sel[m].active;
-		const char *scope =
-			b && b->scope ? b->scope : target_scope(&ctx->target);
 
-		if (!b || strcmp(scope, "system") != 0)
+		if (!b || strcmp(told_scope(ctx, b), "system") != 0)
 			continue;
 		fprintf(f, "%s%s",
 			any ? ", " : "intp: ", intp_core_metric_short_names[m]);
@@ -567,37 +706,14 @@ static void print_host_metrics(FILE *f, const struct intp_ctx *ctx)
 }
 
 /* What 100 % of the metric is, when that is a guess. */
-static void print_guess(FILE *f, const struct intp_core_target *t,
-			const char *metric, const char *backend)
+static void print_guess(FILE *f, const struct intp_ctx *ctx,
+			const struct intp_core_backend *b)
 {
-	if (strcmp(metric, "netp") == 0 && t->nic_speed_bps_override <= 0) {
-		const char *iface = t->iface && t->iface[0]
-					    ? t->iface
-					    : detect_default_iface();
+	struct ceiling c;
 
-		if (detect_nic_speed_bps(iface) <= 0)
-			fprintf(f,
-				"intp: netp: 100 %% is a guess, 1 Gbit/s: the "
-				"speed of %s is not known (--nic-speed-bps "
-				"sets it)\n",
-				iface[0] ? iface : "the network");
-	}
-	if (strcmp(metric, "blk") == 0 && strcmp(backend, "cgroup") == 0 &&
-	    t->disk_bw_max_bps_override <= 0) {
-		long bps = detect_disk_max_bps(t->disk);
-
-		fprintf(f,
-			"intp: blk: 100 %% is a guess, %ld MB/s%s "
-			"(--disk-bw-max-bps sets it)\n",
-			bps > 0 ? bps / 1000000 : 500,
-			bps > 0 ? " for this kind of disk" : "");
-	}
-	if (strcmp(metric, "mbw") == 0 && t->mem_bw_max_bps_override <= 0 &&
-	    detect_memory_bandwidth_is_fallback())
-		fprintf(f,
-			"intp: mbw: 100 %% is a guess, %s (--mem-bw-max-bps "
-			"sets it)\n",
-			detect_memory_bandwidth_source());
+	if (ceiling_of(ctx, b, &c) && c.guess)
+		fprintf(f, "intp: %s: 100 %% is a guess, %s (%s sets it)\n",
+			b->metric, c.source, c.option);
 }
 
 /* While a CPU has counters of a cgroup, the kernel does extra work at each
@@ -690,20 +806,14 @@ static bool is_by_tick(const struct intp_ctx *ctx,
 		  !disk_has(disk, "../mq"))));
 }
 
-/* When b counts all disks or interfaces although one is given, or only one
- * disk although none is. */
-static void print_all_counted(FILE *f, const struct intp_ctx *ctx,
-			      const struct intp_core_selection *sel)
+/* When b counts all disks although one is given, or only one although none
+ * is. */
+static void print_disks(FILE *f, const struct intp_ctx *ctx,
+			const struct intp_core_backend *b)
 {
-	static const char stable[] = " (it does with --engine=stable)";
-	const struct intp_core_backend *b = sel->active;
-	const char *scope = b->scope ? b->scope : "";
 	bool blk = strcmp(b->metric, "blk") == 0;
-	bool netp = strcmp(b->metric, "netp") == 0;
 	bool disk = ctx->target.disk && ctx->target.disk[0];
-	bool iface = ctx->target.iface && ctx->target.iface[0];
-	/* --force-backend goes before --engine. */
-	bool host = strcmp(scope, "system") == 0 && sel->forced != b;
+	bool host = b->scope && strcmp(b->scope, "system") == 0;
 	/* A backend that counts all disks leaves these out, and none counts a
 	 * RAM disk. */
 	bool ram = disk && strncmp(ctx->target.disk, "ram", 3) == 0;
@@ -715,22 +825,69 @@ static void print_all_counted(FILE *f, const struct intp_ctx *ctx,
 			"intp: blk: of all disks%s, --disk does not pick "
 			"one%s\n",
 			ram || zram ? " but zram and RAM disks" : "",
-			host && !ram ? stable : "");
+			host && !ram ? " (it does with --force-backend "
+				       "blk:diskstats)"
+				     : "");
 	if (blk && !disk && strcmp(b->id, "sysfs") == 0 &&
 	    detect_default_disk(first, sizeof(first)) == 0)
 		fprintf(f, "intp: blk: only of %s (--disk picks another one)\n",
 			first);
+}
+
+/* Which interfaces netp and nets are of, when that can surprise. */
+static void print_interfaces(FILE *f, const struct intp_ctx *ctx,
+			     const struct intp_core_backend *b)
+{
+	const char *scope = b->scope ? b->scope : "";
+	bool given = ctx->target.iface && ctx->target.iface[0];
+	bool all = strcmp(scope, "system") == 0;
+	bool host = all && (ctx->opts.target.kind == INTP_TARGET_SYSTEM ||
+			    target_is_root(ctx));
+	bool ebpf = strcmp(b->id, "ebpf_bytes") == 0;
+	bool from_container = ebpf && detect_own_netns();
+	const char *remedy = ebpf ? "--force-backend netp:procfs " : "";
+	struct detect_ifaces here;
+
+	if (strcmp(told_scope(ctx, b), "netns") == 0)
+		fprintf(f, "intp: %s: %s\n", b->metric,
+			host ? "only of the network namespace of intp, not of "
+			       "the host"
+			     : "of the whole network namespace of intp, not "
+			       "only of the target");
+	if (strcmp(b->metric, "netp") != 0)
+		return;
+	detect_ifaces_here(&here);
+	/* From there, --iface cannot pick an interface of the host. */
+	if (from_container)
+		here.main[0] = '\0';
+	/* The BPF programs see all network namespaces. The interface of a
+	 * container can leave no trace in this one, as a macvlan. */
+	if (all && !given && (ebpf || here.several)) {
+		fprintf(f,
+			"intp: netp: what passes through several interfaces");
+		if (ebpf || here.other[0])
+			fprintf(f, ", as the traffic of %s does,",
+				here.other[0] ? here.other : "a container");
+		/* What the BPF programs see of a packet that is received
+		 * through a bond or a VLAN is only one of the interfaces. */
+		fprintf(f, " %s for each of them",
+			ebpf ? "can count" : "counts");
+		if (here.main[0])
+			fprintf(f, " (%s--iface %s counts only that one)",
+				remedy, here.main);
+		else if (!from_container)
+			fprintf(f, " (%s--iface picks one)", remedy);
+		fprintf(f, "\n");
+	}
 	/* A process can have a network namespace of its own. Of that the other
-	 * engine counts all interfaces, too. */
-	if (netp && iface &&
-	    (strcmp(b->id, "cgroup") == 0 ||
-	     (strcmp(b->id, "ebpf_bytes") == 0 && strcmp(scope, "vm") != 0)))
+	 * backends count all interfaces, too. */
+	if (given && (strcmp(b->id, "cgroup") == 0 ||
+		      (ebpf && strcmp(scope, "vm") != 0)))
 		fprintf(f,
 			"intp: netp: of all interfaces, --iface does not "
 			"pick one%s\n",
-			host && ctx->opts.target.kind == INTP_TARGET_SYSTEM
-				? stable
-				: "");
+			host ? " (it does with --force-backend netp:procfs)"
+			     : "");
 }
 
 /* The BPF programs count requests, which a pmem disk does not have. Nor do
@@ -805,8 +962,9 @@ void intp_core_print_caveats(FILE *f, const struct intp_ctx *ctx)
 
 		if (!b)
 			continue;
-		print_guess(f, &ctx->target, metric, b->id);
-		print_all_counted(f, ctx, &ctx->sel[m]);
+		print_guess(f, ctx, b);
+		print_disks(f, ctx, b);
+		print_interfaces(f, ctx, b);
 		print_pmem(f, b);
 		/* The raw codes, which are for Intel, count the same. */
 		if (strcmp(metric, "llcmr") == 0 && family &&
@@ -855,6 +1013,30 @@ void intp_core_print_caveats(FILE *f, const struct intp_ctx *ctx)
 	}
 }
 
+/* --print-schema: the same as a list of strings. */
+static void print_caveat_list(FILE *f, const struct intp_ctx *ctx)
+{
+	char *text = NULL;
+	size_t len = 0;
+	FILE *lines = open_memstream(&text, &len);
+	const char *sep = "";
+
+	if (lines) {
+		intp_core_print_caveats(lines, ctx);
+		fclose(lines);
+	}
+	fprintf(f, "  \"caveats\": [");
+	for (char *l = text, *end; l && (end = strchr(l, '\n')); l = end + 1) {
+		*end = '\0';
+		fprintf(f, "%s\n    \"", sep);
+		intp_json_text(f, l + strlen("intp: "));
+		fprintf(f, "\"");
+		sep = ",";
+	}
+	fprintf(f, "%s],\n", *sep ? "\n  " : "");
+	free(text);
+}
+
 static const char *target_kind_str(const struct intp_ctx *ctx)
 {
 	switch (ctx->opts.target.kind) {
@@ -875,6 +1057,7 @@ int intp_core_output_target(struct intp_output_target *out)
 	out->kind = "system";
 	out->pid = 0;
 	out->cgroup = NULL;
+	out->up = -1;
 	if (!g_open_ctx)
 		return -1;
 
@@ -886,7 +1069,44 @@ int intp_core_output_target(struct intp_output_target *out)
 	if (ctx->opts.target.kind == INTP_TARGET_CGROUP &&
 	    ctx->cgroup_path_buf[0])
 		out->cgroup = ctx->cgroup_path_buf;
+	if (ctx->target.cgroup_path || ctx->target.n_pids > 0)
+		out->up = !ctx->target_gone;
 	return 0;
+}
+
+static const char *portable_scope(const struct intp_ctx *ctx, size_t i)
+{
+	return intp_portable_of_host(i) ? "system" : target_scope(&ctx->target);
+}
+
+int intp_core_origin(size_t i, struct intp_core_origin *out)
+{
+	const struct intp_ctx *ctx = g_open_ctx;
+
+	if (!ctx)
+		return -1;
+	if (i < INTP_CORE_METRICS_COUNT) {
+		const struct intp_core_backend *b = ctx->sel[i].active;
+		struct ceiling c;
+
+		if (!b)
+			return 0;
+		out->metric = ctx->sel[i].full_name;
+		out->backend = b->id;
+		out->model = b->model;
+		out->scope = told_scope(ctx, b);
+		out->guess = ceiling_of(ctx, b, &c) ? c.guess : -1;
+		return 1;
+	}
+	i -= INTP_CORE_METRICS_COUNT;
+	if (!ctx->portable_enabled || i >= intp_portable_count())
+		return -1;
+	out->metric = intp_portable_name(i);
+	out->backend = intp_portable_backend(i);
+	out->model = NULL;
+	out->scope = portable_scope(ctx, i);
+	out->guess = -1;
+	return out->backend != NULL;
 }
 
 const char *intp_core_metric_help(const char *name)
@@ -954,6 +1174,7 @@ int intp_core_print_schema(struct intp_ctx *ctx, int fd)
 	fprintf(f, "  \"interval_ms\": %u,\n", ctx->opts.interval_ms);
 	fprintf(f, "  \"engine\": \"%s\",\n",
 		intp_core_engine_name(intp_core_engine_get()));
+	print_caveat_list(f, ctx);
 	fprintf(f, "  \"metrics\": {\n");
 
 	for (size_t m = 0; m < INTP_CORE_METRICS_COUNT; m++) {
@@ -978,8 +1199,7 @@ int intp_core_print_schema(struct intp_ctx *ctx, int fd)
 			fprintf(f, "      \"model\": \"%s\",\n",
 				b->model ? b->model : "unspecified");
 			fprintf(f, "      \"scope\": \"%s\",\n",
-				b->scope ? b->scope
-					 : target_scope(&ctx->target));
+				told_scope(ctx, b));
 			const char *metric = intp_core_metric_short_names[m];
 			const char *family = intp_llcmr_event_family();
 
@@ -992,8 +1212,7 @@ int intp_core_print_schema(struct intp_ctx *ctx, int fd)
 				fprintf(f,
 					"      \"event_encoding\": \"%s\",\n",
 					encoding);
-			if (strcmp(metric, "mbw") == 0)
-				print_mbw_ceiling(f, ctx);
+			print_ceiling(f, ctx, b);
 			if (strcmp(metric, "cpu") == 0)
 				print_cpu_norm(f, ctx, b);
 
@@ -1032,7 +1251,10 @@ int intp_core_print_schema(struct intp_ctx *ctx, int fd)
 		if (intp_portable_disabled(i))
 			fprintf(f, ",\n      \"disabled\": true");
 		if (backend)
-			fprintf(f, ",\n      \"backend\": \"%s\"", backend);
+			fprintf(f,
+				",\n      \"backend\": \"%s\",\n"
+				"      \"scope\": \"%s\"",
+				backend, portable_scope(ctx, i));
 		fprintf(f, "\n    }");
 	}
 

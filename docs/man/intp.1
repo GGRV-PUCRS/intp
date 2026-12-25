@@ -71,7 +71,7 @@ with a message, and one that \fI/proc\fR hides from the user (its
 Profile every process whose \fI/proc/<pid>/comm\fR equals \fINAME\fR when
 intp starts. One that starts later does not count: for a service that
 restarts, use \fB\-\-cgroup\fR. When all processes of the target have ended,
-intp says so on standard error.
+intp says so on standard error, and only the metrics of the whole host go on.
 \fB\-\-pids\fR and \fB\-\-comm\fR take up to 4096 processes; for more,
 use a cgroup.
 .TP
@@ -259,7 +259,10 @@ when the kind cannot be detected.
 .B \-\-iface \fINAME\fR
 Network interface whose speed netp is divided by, also by an alternative
 name. For the whole host, the stable-ABI backends also count the traffic of
-this interface only.
+this interface only, where they otherwise add up all of them: what passes
+through a bridge or a tunnel then counts more than once.
+.B \-\-force\-backend netp:procfs
+picks one of these backends.
 .TP
 .B \-\-disk \fINAME\fR
 Disk that the stable-ABI backends of blk read for the whole host. Without
@@ -325,7 +328,9 @@ keeps emitting exactly the seven frozen columns.
 .SS Plugins
 .TP
 .B \-\-plugin\-dir \fIDIR\fR
-Also load the plugins in \fIDIR\fR. Repeatable.
+Also load the plugins in \fIDIR\fR. Repeatable. intp ignores it, and says so,
+when it can have more rights than the user who started it, as with setuid or file
+capabilities. Its plugins belong in \fI/usr/local/lib/intp/plugins\fR then.
 .TP
 .B \-\-enable\-plugin \fINAME\fR
 Load only the named plugins (comma-separated). intp says which of them it
@@ -393,8 +398,12 @@ go by a guess, such as netp where the kernel does not know the speed of the
 link, which are of more or less than the target, such as those of the whole
 host, which are not what the metric stands for, which can be too low because
 the counters change the load, and which the kernel does not measure, such as
-nets and blk without eBPF, which go by its clock tick. No output format has a
+nets and blk without eBPF, which go by its clock tick. The samples have no
 place for it.
+.B \-\-print\-schema
+has the same lines, and for Prometheus the series
+.B intp_metric_info
+says what measures each metric, of what, and whether its 100\ % is a guess.
 .SH PRIVILEGES
 netp, nets, blk and cpu collect unprivileged. llcmr needs root, the
 capability CAP_PERFMON, or

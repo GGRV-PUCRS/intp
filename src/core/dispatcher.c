@@ -86,6 +86,10 @@ int intp_core_buf_append(struct intp_sample_buffer *buf, const char *name,
 	if (!buf || !name)
 		return -EINVAL;
 
+	/* As 0/0. Prometheus refuses the whole page for one "-nan". */
+	if (kind == INTP_VALUE_DOUBLE && !isfinite(d))
+		kind = INTP_VALUE_NONE;
+
 	/* Replace an existing entry with the same name (one value per
 	 * metric per tick). */
 	struct intp_metric_value *slot = NULL;
@@ -108,9 +112,11 @@ int intp_core_buf_append(struct intp_sample_buffer *buf, const char *name,
 			buf->cap = ncap;
 		}
 		slot = &buf->vals[buf->len++];
+		slot->name = name;
 	}
 
-	slot->name = name;
+	/* The name that is there stays: it lasts, while that of a plugin may
+	 * be gone when its sample() returns. */
 	slot->unit = unit;
 	slot->kind = kind;
 	switch (kind) {
@@ -131,15 +137,12 @@ int intp_core_buf_append(struct intp_sample_buffer *buf, const char *name,
 	return 0;
 }
 
-/* See which processes of the target have ended, and say when none is left,
- * once: what intp measures from then on is nothing. */
-static void look_at_target(struct intp_ctx *ctx)
+/* See which processes of the target have ended. Returns whether all have. */
+static bool processes_ended(struct intp_ctx *ctx)
 {
 	struct intp_core_target *t = &ctx->target;
 	bool gone = false;
 
-	if (t->cgroup_path)
-		return;
 	/* Another program can get the ID of one that is gone. The backends get
 	 * one that no process has. */
 	for (int i = 0; i < t->n_pids; i++) {
@@ -151,16 +154,33 @@ static void look_at_target(struct intp_ctx *ctx)
 	}
 	if (gone)
 		intp_core_target_set(t);
-	if (ctx->n_ended == t->n_pids)
-		return;
 	while (ctx->n_ended < t->n_pids &&
 	       procutil_process_has_ended(t->pids[ctx->n_ended]))
 		ctx->n_ended++;
-	if (ctx->n_ended == t->n_pids)
-		fprintf(stderr,
-			"intp: the target has ended; what starts later is not "
-			"measured (--cgroup follows a service that "
-			"restarts)\n");
+	return t->n_pids > 0 && ctx->n_ended == t->n_pids;
+}
+
+/* See whether the target is still there, its cgroup or one of its processes,
+ * and say so when it is not, once. */
+static void look_at_target(struct intp_ctx *ctx)
+{
+	const char *gone = NULL;
+
+	if (ctx->target.cgroup_path) {
+		if (!intp_core_target_cgroup())
+			gone = "the cgroup of the target is gone; what is "
+			       "measured of it has no value until it is there "
+			       "again";
+	} else if (processes_ended(ctx)) {
+		gone = "the target has ended; what it started is not measured "
+		       "any more (--cgroup measures that, and a service that "
+		       "restarts)";
+	}
+	if (gone && !ctx->told_gone) {
+		fprintf(stderr, "intp: %s\n", gone);
+		ctx->told_gone = true;
+	}
+	ctx->target_gone = gone != NULL;
 }
 
 /* Start the first interval now, for every metric at once. A backend takes
@@ -179,6 +199,7 @@ static void start_first_interval(struct intp_ctx *ctx)
 	if (ctx->portable_enabled)
 		for (size_t i = 0; i < intp_portable_count(); i++)
 			intp_portable_read(i, &s);
+	look_at_target(ctx);
 
 	/* The readings can take a while themselves. */
 	ctx->readings_sec = intp_core_now() - began;
@@ -214,13 +235,21 @@ int intp_core_sample(struct intp_ctx *ctx, struct intp_sample *out)
 
 	double began = intp_core_now();
 
+	/* Of processes that had all ended before this interval there is nothing
+	 * to measure, which is not 0. When they ended in it, the values are of
+	 * the time up to then. A cgroup can come back: its backends see to
+	 * that. */
+	const bool ended = ctx->target_gone && !ctx->target.cgroup_path;
+
 	ctx->buf.len = 0;
 	for (size_t m = 0; m < INTP_CORE_METRICS_COUNT; m++) {
+		const struct intp_core_backend *b = ctx->sel[m].active;
 		struct intp_core_sample s;
 
 		intp_core_read_metric(&ctx->sel[m], &s);
 
-		if (s.status == INTP_CORE_UNAVAILABLE || isnan(s.value)) {
+		if (s.status == INTP_CORE_UNAVAILABLE || isnan(s.value) ||
+		    (ended && strcmp(intp_core_scope(ctx, b), "pid") == 0)) {
 			intp_core_buf_append(&ctx->buf,
 					     intp_core_metric_names[m],
 					     INTP_UNIT_RATIO, INTP_VALUE_NONE,
@@ -246,7 +275,8 @@ int intp_core_sample(struct intp_ctx *ctx, struct intp_sample *out)
 			intp_portable_read(i, &s);
 
 			if (s.status == INTP_CORE_UNAVAILABLE ||
-			    isnan(s.value)) {
+			    isnan(s.value) ||
+			    (ended && !intp_portable_of_host(i))) {
 				intp_core_buf_append(&ctx->buf, name, unit,
 						     INTP_VALUE_NONE, 0.0, 0,
 						     0);
@@ -265,7 +295,7 @@ int intp_core_sample(struct intp_ctx *ctx, struct intp_sample *out)
 	}
 
 	/* Plugin metric-providers append last, under their own namespaces
-	 * (never system.interference.*; enforced at load). */
+	 * (never one of intp; enforced at load). */
 	intp_plugin_sample_providers(ctx, &ctx->buf);
 	look_at_target(ctx);
 	leave_time(ctx, began);

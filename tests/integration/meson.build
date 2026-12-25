@@ -165,6 +165,41 @@ sys.exit(len(m) != $n or m['app.hello.tick']['plugin'] != 'hello-world')"
         )
 endif
 
+# Plugins with metrics that intp must not take as they are.
+test_plugins = []
+too_long = 'app.'
+foreach i : range(124)
+        too_long += 'x'
+endforeach
+units = {'pressure': 'UNSPECIFIED', 'staleness': 'SECONDS'}
+foreach name, metric : {
+        'long': too_long,
+        'many': '',
+        'nameless': 'cpu',
+        'own': 'system.portable.steal',
+        'pressure': 'psi.mem',
+        'punctuation': 'app.many-cpu',
+        'staleness': 'scrape.staleness',
+        'stops': 'app.stops.x',
+}
+        test_plugins += shared_module(
+                'intp-plugin-' + name,
+                metric == '' ? 'plugins/many.c' : 'plugins/one.c',
+                include_directories: intp_include,
+                link_with: libintp,
+                c_args: ['-DNAME="' + name + '"', '-DMETRIC="' + metric + '"',
+                         '-DUNIT=INTP_UNIT_' + units.get(name, 'RATIO')],
+                gnu_symbol_visibility: 'hidden',
+                name_prefix: '',
+        )
+endforeach
+test('cli/plugin-metrics',
+     python,
+     args: [files('plugins.py'), intp_exe, meson.current_build_dir()],
+     suite: 'integration',
+     depends: test_plugins,
+)
+
 # The dashboards are what their script writes.
 grafana = meson.project_source_root() / 'integrations/grafana'
 test('grafana/dashboards',
@@ -178,10 +213,11 @@ test('grafana/dashboards',
 if prometheus_enabled
         test('cli/serve',
              python,
-             args: [files('serve.py'), intp_exe,
+             args: [files('serve.py'), intp_exe, meson.current_build_dir(),
                     files(grafana / 'dashboards/intp-host.json',
                           grafana / 'dashboards/intp-services.json')],
              suite: 'integration',
+             depends: test_plugins,
         )
 endif
 
@@ -302,6 +338,7 @@ test('cli/cpu-norm-schema-declares-basis',
 
 # The samples have no place for it, so intp says when it starts which values go
 # by a guess, such as the share of a link whose speed the kernel does not know.
+# The schema has the same lines.
 test('cli/caveats',
      find_program('sh'),
      args: ['-c', '''
@@ -316,6 +353,8 @@ test('cli/caveats',
         for what in --print-schema --list-backends; do
                 @0@ --iface lo $what 2>&1 >/dev/null | grep -q "$guess" && exit 1
         done
+        @0@ --iface lo --print-schema |
+                grep -q '^    "netp: 100 % is a guess, .* lo ' || exit 1
         # Of the whole host, although the target is a process: two that always
         # are, and one that is not where the kernel has the times of a thread.
         host=$(@0@ -p $$ --engine=stable --experimental --portable-metrics \
@@ -335,8 +374,9 @@ test('cli/caveats',
      depends: intp_exe,
 )
 
-# When no process of the target is left, there is nothing to measure any more,
-# and intp says so once.
+# When no process of the target is left, there is nothing to measure any more.
+# intp says so once, and gives no value for it. Through 0.12.0 cpu went on
+# with 0.
 test('cli/target-ended',
      find_program('sh'),
      args: ['-c', '''
@@ -350,6 +390,23 @@ test('cli/target-ended',
         [ "$(said $pid 2s)" -eq 1 ] || exit 1
         sleep 60 & pid=$!
         [ "$(said $pid,$$ 500ms)" -eq 0 ] || exit 1
+        # No value from the second sample without it on.
+        silent() {
+                @0@ --experimental --portable-metrics --pid $1 -f prometheus \
+                                -i 50ms -d 1s 2>/dev/null |
+                        { read -r line; kill $1; cat; } |
+                        awk '/^intp_target_up/ { if ($2) up++; else gone++ }
+                             /^intp_(cpu_ratio|schedlat|psp)/ {
+                                     if (gone > 1) after++; else before++ }
+                             END { exit !(up && before && gone > 1 && !after) }'
+        }
+        sleep 60 & silent $! || exit 1
+        # Its parent does not collect it: it stays in /proc.
+        set -- $(sh -c 'sleep 60 >/dev/null & echo $! $$
+                        exec sleep 60 >/dev/null' &)
+        silent $1; rc=$?
+        kill $2
+        exit $rc
      '''.format(meson.project_build_root() / 'src/cli/intp')],
      suite: 'integration',
      depends: intp_exe,

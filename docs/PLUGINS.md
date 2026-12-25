@@ -57,6 +57,29 @@ The full struct lives in
 
 ---
 
+## What a plugin publishes
+
+The name of a metric starts with a namespace of your own, such as
+`gpu.nvidia.*` or `app.<service>.*`. Prometheus gets the whole name, with the
+unit: `app.hello.tick` is `intp_app_hello_tick_total`. `intp` skips a plugin
+that declares a metric
+
+- without a namespace, such as `cpu`;
+- in `system.interference.*` or `system.portable.*`, which are those of `intp`;
+- that is there already, or that Prometheus takes for another one: it has a `_`
+  for each `.` and `-`, so `app.web.p99` and `app.web-p99` of the same unit are
+  one, and `psi.mem` in `ratio` is the `system.portable.psi_mem` of `intp` (a
+  metric without a unit in the list can have any);
+- with a name of more than 127 characters.
+
+`intp` reads the list of the metrics after `init()`, which can fill it. From
+then on `sample()` can publish these metrics, in the units of the list, and
+nothing else: `intp` leaves the rest out, and says so once. A value that is not
+a finite number, such as 0/0, counts as unavailable. When `sample()` fails 8
+times in a row, `intp` says so and does not call it again.
+
+---
+
 ## Where plugins are looked up
 
 In order:
@@ -72,7 +95,13 @@ In order:
 Only files named `intp-plugin-<name>.so` are loaded. The directory must
 belong to root, or to you for 1, 2 and 5, and the file to root or to the
 owner of the directory. Neither may be writable by everyone, nor, in 3 and
-4, by a group. A setuid `intp` skips 1, 2 and 5.
+4, by a group.
+
+An `intp` that can have more rights than the user who started it skips 1, 2
+and 5, and says so (for 5 only with `-v`). That is one that is setuid or
+setgid, one that has file capabilities (`setcap`), and one that a rule of
+SELinux (without `noatsecure`) or AppArmor (such as `Px`) moves to another
+domain. Its plugins belong in 3.
 
 If two directories have a plugin with the same name, the first one found
 is used. Disable a plugin without uninstalling it:

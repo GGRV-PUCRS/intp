@@ -116,7 +116,9 @@ struct intp_options {
 	uint32_t interval_ms;
 
 	/** Optional plugin search dirs (NULL-terminated). NULL → use
-	 *  the standard search path documented in PLUGINS.md. */
+	 *  the standard search path documented in PLUGINS.md. Ignored,
+	 *  with a message, in a program that is setuid or setgid or has
+	 *  file capabilities. */
 	const char *const *plugin_dirs;
 
 	/** Optional list of explicitly disabled plugins (by name). */

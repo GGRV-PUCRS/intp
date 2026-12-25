@@ -82,8 +82,8 @@ of cache events needs no BPF program
 ([ADR-0021](design/0021-count-llc-events.md)).
 `--list-backends` prints each candidate's lineage, the one selected,
 and, for the core metrics, why every other candidate was rejected.
-`--print-schema` gives the selection as JSON (`engine`, `backend` and,
-for the core metrics, `model` and `rejected`), without the lineage.
+`--print-schema` gives the selection as JSON (`engine`, `backend`, `scope`
+and, for the core metrics, `model` and `rejected`), without the lineage.
 
 ### How a backend is chosen
 
@@ -269,16 +269,22 @@ model family:
 
 - **netp** divides the traffic by the speed of the default-route
   interface, or 1 Gbit/s when the kernel reports none (a virtual
-  interface). For the whole host it adds the traffic of every interface
-  except `lo`, so on a container host the bytes that cross a veth pair,
-  a bridge and the NIC count more than once. For a cgroup eBPF counts what
+  interface). A bridge has the speed of its fastest port, which is 10 Gbit/s
+  with a container on it. For the whole host `netp` adds the traffic of every
+  interface except `lo`, so on a container host the bytes that cross a veth
+  pair, a bridge and the NIC count more than once, and so do those of a VPN.
+  `--force-backend netp:procfs --iface eth0` counts one interface. Give the
+  NIC, also where it is a port of a bridge: the bridge does not count what it
+  passes on for a container. For a cgroup eBPF counts what
   the sockets that were made in it send and receive, but for the traffic on
   `lo`. An accepted connection belongs to the cgroup of the listening
   socket, and a socket stays in its cgroup when the process moves. `--iface`
   picks the
   interface whose speed is used, and for the whole host with the `procfs`
   and `sysfs` backends also the only one counted. These two read only the
-  interfaces in the network namespace of intp. For a target in network
+  interfaces in the network namespace of intp: in a container that is its own
+  (`scope` is `netns`), unless it runs with `--network=host`. eBPF counts those
+  of all namespaces. For a target in network
   namespaces of its own, the `cgroup` backend adds the traffic of each
   namespace once, also that of processes outside the target.
   With `--target-vm` it is the traffic of the interface of that name in
@@ -393,8 +399,9 @@ model family:
   of its uncore_imc boxes or, on AMD from Zen to Zen 3, follows from the name
   of the processor. The numerator covers every socket too, but for one whose
   CPUs are all offline: on Intel and AMD the kernel then does not count the
-  traffic of its memory controllers. `--print-schema` shows `ceiling_bps`,
-  `ceiling_source` and `ceiling_fallback`. When dmidecode is not
+  traffic of its memory controllers. `--print-schema` shows the ceiling in
+  bytes per second (`ceiling_bps`), where it is from (`ceiling_source`) and
+  whether it is a guess (`ceiling_fallback`). When dmidecode is not
   installed, cannot run (no root) or reports no speed, the speed defaults
   to DDR4 2400 MT/s, which can understate a DDR5 host several times;
   `ceiling_fallback` is then `true`. So it is without EDAC where intp does not
@@ -423,17 +430,23 @@ model family:
   users of the accelerators, such as zswap compression, were not
   tested).
 
-No format of the samples has a place for such limits. When it starts to
-sample or to serve, intp therefore says on stderr which values
+The samples have no place for such limits. When it starts to sample or to
+serve, intp therefore says on stderr which values have them, and
+`--print-schema` says it in `caveats`. These are the values that
 
 - go by a guess: 100 % of `netp`, of `mbw`, or of the `blk` of a cgroup
   without eBPF, and `nets` from `procfs_throughput`, which takes 1 µs for
   each packet, or of a cgroup, by its bytes;
 - are of more than the target: of the whole host, or `netp` of all processes
   in the network namespace of the target; or of all disks or interfaces,
-  although `--disk` or `--iface` names one;
+  although `--disk` or `--iface` names one; or everything of the whole host,
+  since the target is the root of all cgroups, as when `podman inspect` gives
+  no path for a container that does not run;
+- count the same traffic more than once: `netp` of the whole host, where
+  packets pass through several interfaces, as those of a container do;
 - are of less: `netp` and `nets` of the sockets that were made in the
-  cgroup, `blk` with eBPF without what the kernel writes back later, for a
+  cgroup, `netp` without eBPF of the network of a container that intp runs in,
+  `blk` with eBPF without what the kernel writes back later, for a
   cgroup without the `io` controller, `blk` with eBPF without the `pmem` disks
   of the host, and `blk` from `sysfs` of one disk only, although no `--disk` is
   given;
@@ -649,9 +662,13 @@ The full hardware compatibility matrix is in
   running could read 0. The processes are those that exist when intp starts,
   also with `--comm`. `cpu` has no value for the sample in which one of them
   ends, and intp says when all have ended: a service that restarts needs `-c`.
+  From the next sample on only the metrics of the whole host have a value, also
+  when something that the processes started still runs, which `-c` measures.
+  Through 0.12.0 `cpu` went on with 0, and those that come from counters with
+  what the processes had started, or with 0.
   Another program that gets the ID of one that has ended is not measured,
   unless it gets it within the same interval.
-  The two counters and the resctrl group also follow the
+  Up to then the two counters and the resctrl group also follow the
   threads and processes that the target creates later. When a thread starts
   while the counters open, intp opens them again. After eight times, which
   takes a program that starts threads all the time, it goes on with a message
@@ -685,12 +702,12 @@ The full hardware compatibility matrix is in
   `psp` and the counters per thread are unavailable. So is `schedlat`, or
   it comes from the PSI of the cgroup when such a thread is there at the
   start. A cgroup that
-  is removed and created again, as when a service or a container restarts,
+  is removed and created again under the same path, as when a service restarts,
   goes on being measured. What is read per cgroup is unavailable while it is
-  gone and in the first sample after that. The CPU time and the I/O of the
-  root cgroup are those of the host, so `cpu` reads as without a target.
-  Without eBPF so does `blk`, `schedlat` comes from PSI, and `psp` is
-  unavailable.
+  gone, which intp says the first time, and in the first sample after that. The
+  CPU time and the I/O of the root cgroup are those of the host, so `cpu` reads
+  as without a target. Without eBPF so does `blk`, `schedlat` comes from PSI,
+  and `psp` is unavailable.
   A cgroup v1 directory is measured
   without eBPF, which knows the cgroups of v2 only. Without the `cpuacct`
   controller its `cpu` and `psp` are unavailable, and `schedlat` is that of

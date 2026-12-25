@@ -21,6 +21,7 @@
 #include <inttypes.h>
 #include <math.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <unistd.h>
 
 #include "../core/core.h"
@@ -28,6 +29,7 @@
 #include "prom_common.h"
 
 static FILE *g_out;
+static char *g_info; /* the same in every sample */
 
 static int prom_open(struct intp_plugin_ctx *ctx, int fd)
 {
@@ -67,6 +69,11 @@ static int prom_emit(struct intp_plugin_ctx *ctx,
 		"# TYPE intp_build_info gauge\n"
 		"intp_build_info{version=\"%s\",schema=\"%s\"} 1\n",
 		INTP_VERSION, INTP_SCHEMA_VERSION_STR);
+	if (!g_info)
+		g_info = intp_prom_metric_info(labels);
+	fputs(g_info ? g_info : "", g_out);
+	if (ot.up >= 0)
+		fprintf(g_out, INTP_PROM_TARGET_UP, labels, ot.up);
 
 	for (size_t i = 0; i < sample->values_len; i++) {
 		const struct intp_metric_value *v = &sample->values[i];
@@ -108,6 +115,8 @@ static int prom_emit(struct intp_plugin_ctx *ctx,
 static void prom_close(struct intp_plugin_ctx *ctx)
 {
 	(void)ctx;
+	free(g_info);
+	g_info = NULL;
 	if (g_out) {
 		fclose(g_out);
 		g_out = NULL;

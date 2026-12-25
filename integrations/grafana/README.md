@@ -167,14 +167,14 @@ Add `127.0.0.1:10068` to the `targets` of the job, and reload Prometheus.
 - `llcocc` is without what the service had in the cache before `intp` started,
   until that is replaced
   ([METRICS.md](../../docs/METRICS.md#sampling-cadence-and-pid-attribution)).
-- The package for Ubuntu 22.04 has no eBPF. `nets` of a service is then that
-  of the whole host, and so can `netp` be, and `blk` without the io controller.
+- The package for Ubuntu 22.04 has no eBPF. A service then has no `nets`, and
+  can be without `netp`, and without `blk` when it has no io controller: `intp`
+  measures them only for the whole host, and the dashboard leaves them out.
 - Each `intp` slows down the loads that use the network a lot, also those that
   it does not measure: one took 5 % from processes that exchange data over the
   loopback interface, five took 19 % and twenty took half. With
-  `--engine=stable` they lost nothing, but `nets` and `netp` are then those of
-  the whole host and `blk` is a guess: add `--disable-metric nets
-  --disable-metric netp`.
+  `--engine=stable` they lost nothing, but a service is then without `nets`
+  and mostly without `netp`, and its `blk` is a guess.
 - `llcmr` of a service that uses the network a lot reads some points too low
   ([METRICS.md](../../docs/METRICS.md#effect-on-the-load)).
 - With `intp` 0.12.0, `llcmr` and `mbw` of the whole host can be missing
@@ -211,16 +211,20 @@ front.
 - On a host with containers behind a bridge, `netp` of the whole host counts
   their traffic three or four times. With `--force-backend netp:procfs --iface
   eth0`, where `eth0` is the network card, `intp` counts it once.
-- When it starts, `intp` names the values that are a guess or are not what
-  their name says, such as `netp: 100 % is a guess, 1 Gbit/s`. The exporter
-  does not pass this on, so the dashboards cannot show it: read it in the
-  terminal, or with `journalctl -u intp-collector`.
+- *What measures each metric*, in the dashboard of a host, has the source of
+  each value and whether its 100 % is a guess. When it starts, `intp` says more,
+  such as `netp: 100 % is a guess, 1 Gbit/s`: read it in the terminal, or with
+  `journalctl -u intp-collector`.
 - An `intp` that hangs still answers, and its lines then stay flat. *Age of the
   sample* in the dashboard of a host shows this; the dashboard of the services
   does not.
-- Without RDT or the vendor's equivalent, `intp` repeats `llcmr` as `llcocc`.
-  The dashboards leave `llcocc` out where the two are equal. With RDT it
-  then has a gap while both are 0, or both at their limit of 99 %.
+- What has the name of something else is left out: `llcocc` where `intp`
+  repeats `llcmr`, as it does without RDT or the vendor's equivalent, the
+  metrics of a service that are those of the whole host, and those of the host
+  that an `intp` in a container has only of the network of that container. The
+  dashboards know this from `intp_metric_info`, which 0.12.0 does not have: with
+  it `llcocc` is always left out, and the others are not. When `intp` starts
+  again with another source, the step with values of both is left out, too.
 - The dashboard of a host shows the `intp` that measures all of it. One with a
   target is only in the dashboard of the services, if the target is a cgroup.
 - The portable metrics (`--experimental --portable-metrics`) are exported,

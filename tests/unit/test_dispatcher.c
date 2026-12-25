@@ -2,10 +2,11 @@
 /*
  * test_dispatcher.c — sampling pipeline: ratio conversion, frozen
  * metric order, unavailable metrics carried as INTP_VALUE_NONE, the
- * first interval, the end of a target process, and the sample-buffer
- * append helpers.
+ * first interval, the end of a target process or cgroup, and the
+ * sample-buffer append helpers.
  */
 
+#include <sys/stat.h>
 #include <sys/wait.h>
 
 #include <errno.h>
@@ -137,7 +138,7 @@ static double accrual_sample(struct intp_ctx *ctx)
 	const struct intp_metric_value *v =
 		intp_sample_find(&s, INTP_METRIC_LLCOCC);
 
-	return v && v->kind != INTP_VALUE_NONE ? v->d : 0;
+	return v ? v->d : 0;
 }
 
 /* When the next sample is due. */
@@ -163,6 +164,38 @@ static int reads_nothing(struct intp_ctx *ctx, int samples)
 	return ok;
 }
 
+/* Whether the sample has a value of the target (cpu), and one of the whole host
+ * (mbw); and what the outputs are told of the target. */
+static int has(const struct intp_sample *s, int cpu, int mbw)
+{
+	return !intp_sample_find(s, INTP_METRIC_CPU) == !cpu &&
+	       !intp_sample_find(s, INTP_METRIC_MBW) == !mbw;
+}
+
+static int target_up(void)
+{
+	struct intp_output_target ot;
+
+	intp_core_output_target(&ot);
+	return ot.up;
+}
+
+/* What the outputs are told of the metric: its backend, what the values are of,
+ * and whether 100 % is a guess. "" when nothing measures it. */
+static const char *origin(const char *metric)
+{
+	struct intp_core_origin o;
+	static char text[128];
+	int rc;
+
+	text[0] = '\0';
+	for (size_t i = 0; (rc = intp_core_origin(i, &o)) >= 0; i++)
+		if (rc > 0 && strcmp(o.metric, metric) == 0)
+			snprintf(text, sizeof(text), "%s %s %d", o.backend,
+				 o.scope, o.guess);
+	return text;
+}
+
 static pid_t sleeping_child(void)
 {
 	pid_t pid = fork();
@@ -179,7 +212,11 @@ static pid_t sleeping_child(void)
 static void test_target_ends(void)
 {
 	pid_t pids[] = {sleeping_child(), sleeping_child()};
-	struct intp_core_extras extras = {.pids = pids, .n_pids = 2};
+	struct intp_core_extras extras = {
+		.pids = pids,
+		.n_pids = 2,
+		.mem_bw_max_bps_override = 1000,
+	};
 	struct intp_options opts = {.interval_ms = 20};
 	struct intp_ctx *ctx = NULL;
 	struct intp_sample s;
@@ -190,6 +227,11 @@ static void test_target_ends(void)
 	const pid_t *now = intp_core_target_get()->pids;
 
 	INTP_EXPECT(now[0] == pids[0] && now[1] == pids[1]);
+	INTP_EXPECT(has(&s, 1, 1));
+	INTP_EXPECT_EQ(target_up(), 1);
+	INTP_EXPECT_STREQ(origin(INTP_METRIC_CPU), "procfs_pid pid -1");
+	INTP_EXPECT_STREQ(origin(INTP_METRIC_LLCOCC), "fake_accrual system -1");
+	INTP_EXPECT_STREQ(origin(INTP_METRIC_MBW), "fake_fifty system 0");
 
 	siginfo_t ended;
 
@@ -207,6 +249,7 @@ static void test_target_ends(void)
 	INTP_EXPECT_EQ(intp_sample(ctx, &s), 0);
 	INTP_EXPECT(now[0] == pids[0] && now[1] == INTP_CORE_NO_PID);
 	INTP_EXPECT_EQ(ctx->n_ended, 0);
+	INTP_EXPECT_EQ(target_up(), 1);
 
 	/* No call of a backend takes it for another process. */
 	unsigned long long ns;
@@ -221,14 +264,78 @@ static void test_target_ends(void)
 	INTP_EXPECT_EQ(ctx->target.pids[1], 1);
 	ctx->target.pids[1] = INTP_CORE_NO_PID;
 
-	/* Also when intp has said that none is left. */
+	/* The sample in which the last one ends has what it did up to then. */
 	kill(pids[0], SIGKILL);
 	waitid(P_PID, (id_t)pids[0], &ended, WEXITED | WNOWAIT);
 	INTP_EXPECT_EQ(intp_sample(ctx, &s), 0);
 	INTP_EXPECT(ctx->n_ended == 2 && now[0] == pids[0]);
+	INTP_EXPECT(has(&s, 1, 1));
+	INTP_EXPECT_EQ(target_up(), 0);
+	/* After it nothing is measured of them, which is not 0. What is of the
+	 * whole host goes on. */
+	INTP_EXPECT_EQ(intp_sample(ctx, &s), 0);
+	INTP_EXPECT(has(&s, 0, 1));
+	INTP_EXPECT_EQ(target_up(), 0);
+	/* Also when intp has said that none is left. */
 	waitpid(pids[0], NULL, 0);
 	INTP_EXPECT_EQ(intp_sample(ctx, &s), 0);
 	INTP_EXPECT(now[0] == INTP_CORE_NO_PID);
+	INTP_EXPECT(has(&s, 0, 1));
+	INTP_EXPECT_EQ(target_up(), 0);
+	intp_close(ctx);
+
+	/* Nor in the first sample, when they ended before it. */
+	pids[0] = sleeping_child();
+	extras.n_pids = 1;
+	INTP_EXPECT_EQ(intp_core_open_ex(&opts, &extras, &ctx), 0);
+	kill(pids[0], SIGKILL);
+	waitid(P_PID, (id_t)pids[0], &ended, WEXITED | WNOWAIT);
+	INTP_EXPECT_EQ(intp_sample(ctx, &s), 0);
+	INTP_EXPECT(has(&s, 0, 1));
+	INTP_EXPECT_EQ(target_up(), 0);
+	waitpid(pids[0], NULL, 0);
+	intp_close(ctx);
+}
+
+/* The cgroup of the target is removed, and created again. */
+static void test_target_cgroup_goes(void)
+{
+	char dir[] = "/tmp/intp-test-dispatcher-XXXXXX";
+	char procs[64], stat[64];
+	struct intp_options opts = {
+		.target = {.kind = INTP_TARGET_CGROUP, .cgroup_path = dir},
+		.interval_ms = 20,
+	};
+	struct intp_ctx *ctx = NULL;
+	struct intp_sample s;
+
+	INTP_EXPECT_NOT_NULL(mkdtemp(dir));
+	snprintf(procs, sizeof(procs), "%s/cgroup.procs", dir);
+	snprintf(stat, sizeof(stat), "%s/cpu.stat", dir);
+	for (int i = 0; i < 2; i++) {
+		FILE *f = fopen(procs, "w");
+
+		fclose(f);
+		f = fopen(stat, "w");
+		fputs("usage_usec 1000\n", f);
+		fclose(f);
+		if (!ctx)
+			INTP_EXPECT_EQ(intp_open(&opts, &ctx), 0);
+		/* It has no baseline yet in the first one after a pause. */
+		INTP_EXPECT_EQ(intp_sample(ctx, &s), 0);
+		INTP_EXPECT_EQ(intp_sample(ctx, &s), 0);
+		INTP_EXPECT(has(&s, 1, 1));
+		INTP_EXPECT_EQ(target_up(), 1);
+
+		unlink(procs);
+		unlink(stat);
+		INTP_EXPECT_EQ(rmdir(dir), 0);
+		INTP_EXPECT_EQ(intp_sample(ctx, &s), 0);
+		INTP_EXPECT(has(&s, 0, 1));
+		INTP_EXPECT_EQ(target_up(), 0);
+		INTP_EXPECT_EQ(mkdir(dir, 0700), 0);
+	}
+	rmdir(dir);
 	intp_close(ctx);
 }
 
@@ -253,6 +360,17 @@ int main(void)
 		       0);
 	INTP_EXPECT_EQ((int)buf.len, 2);
 	INTP_EXPECT(buf.vals[0].d > 0.74 && buf.vals[0].d < 0.76);
+
+	/* What is not a finite number is no value. */
+	INTP_EXPECT_EQ(intp_sample_append_double(&buf, "a.b", INTP_UNIT_RATIO,
+						 -NAN),
+		       0);
+	INTP_EXPECT_EQ(intp_sample_append_double(&buf, "a.d", INTP_UNIT_RATIO,
+						 INFINITY),
+		       0);
+	INTP_EXPECT_EQ((int)buf.len, 3);
+	INTP_EXPECT_EQ((int)buf.vals[0].kind, (int)INTP_VALUE_NONE);
+	INTP_EXPECT_EQ((int)buf.vals[2].kind, (int)INTP_VALUE_NONE);
 	free(buf.vals);
 
 	/* --- end-to-end sample through the dispatcher --- */
@@ -327,6 +445,8 @@ int main(void)
 	}
 	INTP_EXPECT_NOT_NULL(nets);
 	INTP_EXPECT_EQ((int)nets->kind, (int)INTP_VALUE_NONE);
+	INTP_EXPECT(intp_sample_find(&s, INTP_METRIC_NETS) == NULL);
+	INTP_EXPECT(intp_sample_find(&s, "app.no.such") == NULL);
 
 	/* host string is populated. */
 	INTP_EXPECT_NOT_NULL(s.host);
@@ -392,8 +512,10 @@ int main(void)
 	}
 	accrual_steady = 0;
 
+	INTP_EXPECT_EQ(target_up(), -1);
 	intp_close(ctx);
 	test_target_ends();
+	test_target_cgroup_goes();
 
 	return INTP_TEST_END();
 }

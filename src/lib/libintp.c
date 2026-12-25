@@ -69,9 +69,10 @@ intp_sample_find(const struct intp_sample *sample, const char *name)
 	if (!sample || !name)
 		return NULL;
 	for (size_t i = 0; i < sample->values_len; i++) {
-		if (sample->values[i].name &&
-		    strcmp(sample->values[i].name, name) == 0)
-			return &sample->values[i];
+		const struct intp_metric_value *v = &sample->values[i];
+
+		if (v->name && strcmp(v->name, name) == 0)
+			return v->kind != INTP_VALUE_NONE ? v : NULL;
 	}
 	return NULL;
 }

@@ -8,15 +8,17 @@
 #include <ctype.h>
 #include <stdbool.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
+#include "../core/core.h"
 #include "output.h"
 
 char *intp_prom_short_name(char *dst, size_t cap, const char *full)
 {
-	const char *dot = strrchr(full, '.');
+	const char *own = intp_core_own_name(full);
 
-	snprintf(dst, cap, "%s", dot ? dot + 1 : full);
+	snprintf(dst, cap, "%s", own ? own : full);
 	for (char *c = dst; *c; c++)
 		if (!isascii((unsigned char)*c) || !isalnum((unsigned char)*c))
 			*c = '_';
@@ -129,4 +131,44 @@ size_t intp_prom_labels(char *dst, size_t cap, const char *host,
 	}
 	n = append(dst, cap, n, "%s", "}");
 	return n;
+}
+
+char *intp_prom_metric_info(const char *labels)
+{
+	struct intp_core_origin o;
+	char *text = NULL;
+	size_t len = 0;
+	FILE *f = open_memstream(&text, &len);
+	int rc;
+
+	if (!f)
+		return NULL;
+	fprintf(f,
+		"# HELP intp_metric_info What measures each core and portable "
+		"metric (backend, model), of what (scope), and whether its "
+		"100 %% is a guess (ceiling_fallback).\n"
+		"# TYPE intp_metric_info gauge\n");
+	for (size_t i = 0; (rc = intp_core_origin(i, &o)) >= 0; i++) {
+		char name[INTP_PROM_NAME_LEN];
+
+		if (rc == 0)
+			continue;
+		/* The block without its last brace, and more labels. */
+		fprintf(f, "intp_metric_info%.*s,metric=\"%s\",backend=\"%s\"",
+			(int)strlen(labels) - 1, labels,
+			intp_prom_short_name(name, sizeof(name), o.metric),
+			o.backend);
+		if (o.model)
+			fprintf(f, ",model=\"%s\"", o.model);
+		fprintf(f, ",scope=\"%s\"", o.scope);
+		if (o.guess >= 0)
+			fprintf(f, ",ceiling_fallback=\"%s\"",
+				o.guess ? "true" : "false");
+		fprintf(f, "} 1\n");
+	}
+	if (fclose(f) != 0) {
+		free(text);
+		return NULL;
+	}
+	return text;
 }

@@ -217,8 +217,9 @@ What we *do* harden:
 - Parsing of `/proc` and `/sys` text, with bounded reads.
 - Where plugins may come from: a plugin directory and its files must
   belong to root, or to the user for the directories the user names, and
-  must not be writable by everyone. A setuid `intp` ignores the user's
-  directories.
+  must not be writable by everyone. An `intp` that can have more rights than
+  the user who started it, as with setuid or file capabilities, ignores the
+  user's directories.
 - Plugins built for a newer plugin ABI are refused.
 - The metrics server listens on loopback unless `--serve` names another
   address.

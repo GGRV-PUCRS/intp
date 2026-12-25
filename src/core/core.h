@@ -57,9 +57,6 @@
  * intp_portable_count(); checked with a static assert in portable.c. */
 #define INTP_CORE_PORTABLE_COUNT 8
 
-/* Max plugin-provided metric schema fragments merged into a ctx (ADR-0004). */
-#define INTP_CORE_PLUGIN_METRICS_MAX 32
-
 /* ------------------------------------------------------------------------ */
 /* Target binding (singleton, ported v2.1 intp_target_t)                     */
 /* ------------------------------------------------------------------------ */
@@ -108,8 +105,25 @@ struct intp_output_target {
 	const char *kind;   /* "system" | "pid" | "cgroup" | "vm" */
 	long pid;	    /* > 0 only when kind == "pid" */
 	const char *cgroup; /* non-NULL only when a cgroup path is bound */
+	int up; /* whether its cgroup is there, or any of its processes; -1
+		 * when it is not made of these */
 };
 int intp_core_output_target(struct intp_output_target *out);
+
+/* What stands behind the values of a core or portable metric. It is chosen
+ * when the context opens and stays the same. */
+struct intp_core_origin {
+	const char *metric;  /* the full name */
+	const char *backend; /* its id */
+	const char *model;   /* of ADR-0010; NULL for a portable metric */
+	const char *scope;   /* as intp_core_scope() has it, or "netns": only
+			      * of the network namespace of intp */
+	int guess;	     /* whether 100 % is one; -1 where it is no speed */
+};
+
+/* That of metric i of the active ctx, the core ones first. Returns 1, or 0
+ * when nothing measures it here, or -1 past the last one. */
+int intp_core_origin(size_t i, struct intp_core_origin *out);
 
 /* One-line description of a metric from the active ctx's schema, for a
  * Prometheus `# HELP` line. Returns "" if no ctx is open or the metric
@@ -350,14 +364,15 @@ struct intp_ctx {
 	bool deadline_armed;
 	double readings_sec; /* that those of the last sample took */
 	int n_ended;	     /* of the target.pids, from the first one on */
+	bool target_gone;    /* no cgroup or process of the target is there */
+	bool told_gone;	     /* and intp has said so */
 
 	/* The portable-metrics provider is active for this ctx (requires
 	 * opts.experimental AND extras->portable_metrics; ADR-0008/0009). */
 	bool portable_enabled;
 
-	struct intp_metric_schema schema[INTP_CORE_METRICS_COUNT +
-					 INTP_CORE_PORTABLE_COUNT +
-					 INTP_CORE_PLUGIN_METRICS_MAX];
+	/* The core metrics, the portable ones, and those of plugins. */
+	struct intp_metric_schema *schema;
 	size_t schema_len;
 
 	/* Loaded plugins (struct intp_plugin_set *, plugin_loader.h), or
@@ -375,8 +390,8 @@ int intp_core_sample(struct intp_ctx *ctx, struct intp_sample *out);
 int intp_core_print_schema(struct intp_ctx *ctx, int fd);
 
 /* Say what the values go by where that is a guess, which ones are not what the
- * metric or the target asks for, and which the kernel does not measure. No
- * format of the samples has a place for it. */
+ * metric or the target asks for, and which the kernel does not measure: one
+ * line for each. The samples have no place for it; the schema has the lines. */
 void intp_core_print_caveats(FILE *f, const struct intp_ctx *ctx);
 
 /* Extended open used by the CLI (static link): carries the operator
@@ -437,6 +452,10 @@ struct intp_serve_opts {
 int intp_core_serve_prometheus_ex(struct intp_ctx *ctx,
 				  const struct intp_serve_opts *opts);
 
+/* What the values of a backend are of: "system", "pid", "cgroup" or "vm". */
+const char *intp_core_scope(const struct intp_ctx *ctx,
+			    const struct intp_core_backend *b);
+
 /* Registry helpers (also used by the unit tests). */
 int intp_core_registry_build(struct intp_ctx *ctx);
 int intp_core_select(struct intp_ctx *ctx);
@@ -483,7 +502,16 @@ extern const char *const intp_core_metric_short_names[INTP_CORE_METRICS_COUNT];
 int intp_parse_pid_list(const char *spec, pid_t *out, int max);
 int intp_find_pids_by_comm(const char *comm, pid_t *out, int max);
 
-/* Sample buffer (real implementations behind the public append API). */
+/* The part of the name of a core or portable metric after the namespace, or
+ * NULL when `name` is not in one of these two. */
+const char *intp_core_own_name(const char *name);
+
+/* Add a metric to the schema of ctx. Returns 0 or -ENOMEM. */
+int intp_core_schema_add(struct intp_ctx *ctx,
+			 const struct intp_metric_schema *m);
+
+/* Sample buffer (real implementations behind the public append API). What is
+ * not a finite number has no value. */
 int intp_core_buf_append(struct intp_sample_buffer *buf, const char *name,
 			 enum intp_unit unit, enum intp_value_kind kind,
 			 double d, int64_t i64, uint64_t u64);

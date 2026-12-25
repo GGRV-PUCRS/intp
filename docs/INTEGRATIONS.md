@@ -45,11 +45,39 @@ name, or two `intp` on one host, would then be mixed into one series.
 
 The core metrics are gauges named `intp_<metric>_ratio`. One that the
 host cannot provide is left out, never exported as 0, and
-`intp_metrics_implemented` counts the ones that are there. Without RDT,
-`intp_llcocc_ratio` repeats `intp_llcmr_ratio`
-([METRICS.md](METRICS.md#semantic-models-adr-0010)).
+`intp_metrics_implemented` counts the ones that are there. A metric of a plugin
+has its whole name, such as `intp_app_hello_tick_total`.
 `intp_scrape_staleness_seconds` is the age of the sample, and
 `intp_build_info` carries the version and the schema.
+
+`intp_metric_info` says in its labels what measures each core and portable
+metric (`backend`, `model`), of what (`scope`), and for a share of a speed
+whether that speed is a guess (`ceiling_fallback`). Look at it before you compare
+two series:
+
+- Some metrics can be those of the whole host (`system`) although the target is
+  a service: `nets` always is without eBPF. This leaves such values out:
+
+  ```promql
+  intp_nets_ratio{target_kind="cgroup"}
+      unless on (instance, exported_instance, cgroup)
+      intp_metric_info{metric="nets",scope="system"}
+  ```
+
+- Without RDT, `intp_llcocc_ratio` repeats `intp_llcmr_ratio`. Its `backend` is
+  then `proxy_from_miss_ratio`
+  ([METRICS.md](METRICS.md#semantic-models-adr-0010)).
+
+On a host with containers, virtual machines or a VPN, `intp_netp_ratio` of the
+whole host counts a packet at each interface that it passes. With `intp
+--force-backend netp:procfs --iface eth0`, where `eth0` is the network card, it
+counts once. Without eBPF, that of an `intp` in a container with a network of
+its own is only of that network: its `scope` is `netns`.
+
+With a cgroup or processes as the target, `intp_target_up` is 1 while the cgroup
+or any of the processes is there, and then 0. The sample in which it becomes 0
+can still have the metrics of the target, for the time up to the end. After it
+they are left out, and those of the whole host go on.
 
 ### Grafana
 
@@ -62,9 +90,17 @@ package installs them.
 
 `intp --format jsonl`, the default, writes one object per sample to
 standard output, for a script or a log shipper. Every object has the
-schema version. `intp --print-schema` describes each metric and names the
-backend or the plugin that serves it and, for the core metrics, why the
-other backends were not chosen.
+schema version, but not where a value comes from. Keep that next to the
+samples: `intp --print-schema`, run by the same user with the same options,
+names the backend or the plugin behind each metric and has the messages of the
+start in `caveats`. For the metrics of `intp` it says of what the values are
+(`scope`, which can be the whole host although the target is a service), which
+it does not know of those of a plugin, and for the core metrics why the other
+backends were not chosen.
+
+A metric that has no value is not in the object; do not take it for 0. A core
+metric is never written as a whole number: 0 is `0.0`, for programs that guess
+the type of a field from its first value, as Elasticsearch does.
 
 ### OpenTelemetry
 

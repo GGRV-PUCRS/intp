@@ -18,6 +18,7 @@
 
 #include <math.h>
 #include <stdio.h>
+#include <string.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -41,6 +42,16 @@ static int jsonl_open(struct intp_plugin_ctx *ctx, int fd)
 	}
 	setvbuf(g_out, NULL, _IOLBF, 0);
 	return 0;
+}
+
+/* With a decimal point also when it is 0 or 1. Elasticsearch goes by the first
+ * value of a field: after a "0" it took 0.42 for 0. */
+static void put_double(FILE *f, double d)
+{
+	char buf[32];
+
+	snprintf(buf, sizeof(buf), "%.6g", d);
+	fprintf(f, "%s%s", buf, strpbrk(buf, ".e") ? "" : ".0");
 }
 
 static int jsonl_emit(struct intp_plugin_ctx *ctx,
@@ -92,7 +103,7 @@ static int jsonl_emit(struct intp_plugin_ctx *ctx,
 		switch (v->kind) {
 		case INTP_VALUE_DOUBLE:
 			if (isfinite(v->d))
-				fprintf(f, "%.6g", v->d);
+				put_double(f, v->d);
 			else
 				fputs("null", f);
 			break;

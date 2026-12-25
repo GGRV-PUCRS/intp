@@ -123,6 +123,11 @@ void intp_plugin_ctx_set_private(struct intp_plugin_ctx *ctx, void *priv);
  *
  * Use intp_sample_append_double / _i64 / _u64 to populate it. The
  * buffer is owned by the dispatcher; do not free it.
+ *
+ * The name has to be one of the metrics in the descriptor, and the unit the
+ * one that it has there. intp leaves out anything else, and says so once. The
+ * text of the name has to last until sample() returns. A double that is not a
+ * finite number, such as 0/0, counts as unavailable.
  */
 struct intp_sample_buffer;
 
@@ -184,7 +189,8 @@ struct intp_plugin_descriptor {
 	const char *version;
 	enum intp_plugin_kind kind;
 	const struct intp_metric_schema
-		*metrics; /* NULL-terminated list, may be NULL for backends */
+		*metrics; /* NULL-terminated list, may be NULL for backends;
+			   * init() can fill it, and then it stays */
 	struct intp_plugin_requirements
 		requires;
 	union {

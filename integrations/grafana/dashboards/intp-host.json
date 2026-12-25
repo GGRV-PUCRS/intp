@@ -403,7 +403,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "avg_over_time(intp_netp_ratio{exported_instance=\"$host\",instance=\"$instance\",target_kind=\"system\"}[$__interval]) or intp_netp_ratio{exported_instance=\"$host\",instance=\"$instance\",target_kind=\"system\"} * 1 and last_over_time(intp_netp_ratio{exported_instance=\"$host\",instance=\"$instance\",target_kind=\"system\"}[$__rate_interval])",
+          "expr": "(avg_over_time(intp_netp_ratio{exported_instance=\"$host\",instance=\"$instance\",target_kind=\"system\"}[$__interval]) or intp_netp_ratio{exported_instance=\"$host\",instance=\"$instance\",target_kind=\"system\"} * 1 and last_over_time(intp_netp_ratio{exported_instance=\"$host\",instance=\"$instance\",target_kind=\"system\"}[$__rate_interval])) unless on (instance, exported_instance, target_kind, cgroup) last_over_time(intp_metric_info{metric=\"netp\",scope=\"netns\"}[$__rate_interval])",
           "editorMode": "code",
           "instant": false,
           "range": true,
@@ -415,7 +415,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "avg_over_time(intp_nets_ratio{exported_instance=\"$host\",instance=\"$instance\",target_kind=\"system\"}[$__interval]) or intp_nets_ratio{exported_instance=\"$host\",instance=\"$instance\",target_kind=\"system\"} * 1 and last_over_time(intp_nets_ratio{exported_instance=\"$host\",instance=\"$instance\",target_kind=\"system\"}[$__rate_interval])",
+          "expr": "(avg_over_time(intp_nets_ratio{exported_instance=\"$host\",instance=\"$instance\",target_kind=\"system\"}[$__interval]) or intp_nets_ratio{exported_instance=\"$host\",instance=\"$instance\",target_kind=\"system\"} * 1 and last_over_time(intp_nets_ratio{exported_instance=\"$host\",instance=\"$instance\",target_kind=\"system\"}[$__rate_interval])) unless on (instance, exported_instance, target_kind, cgroup) last_over_time(intp_metric_info{metric=\"nets\",scope=\"netns\"}[$__rate_interval])",
           "editorMode": "code",
           "instant": false,
           "range": true,
@@ -563,7 +563,7 @@
       "id": 7,
       "type": "timeseries",
       "title": "Cache and memory",
-      "description": "llcmr is the share of the cache requests that miss, llcocc how full the last-level cache is, mbw the share of the peak memory bandwidth. A full cache is normal, and the misses can be high on an idle host. A load on one socket of two stops at 50 % in llcocc and mbw. 100 % of mbw is a guess where intp could not read the speed of the memory, as without root. llcocc needs RDT or the vendor's equivalent: without it intp repeats llcmr there, and this panel leaves it out.",
+      "description": "llcmr is the share of the cache requests that miss, llcocc how full the last-level cache is, mbw the share of the peak memory bandwidth. A full cache is normal, and the misses can be high on an idle host. A load on one socket of two stops at 50 % in llcocc and mbw. 100 % of mbw is a guess where intp could not read the speed of the memory, as without root: the last panel says so. llcocc needs RDT or the vendor's equivalent: without it intp repeats llcmr there, and this panel leaves it out.",
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"
@@ -593,7 +593,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "(avg_over_time(intp_llcocc_ratio{exported_instance=\"$host\",instance=\"$instance\",target_kind=\"system\"}[$__interval]) or intp_llcocc_ratio{exported_instance=\"$host\",instance=\"$instance\",target_kind=\"system\"} * 1 and last_over_time(intp_llcocc_ratio{exported_instance=\"$host\",instance=\"$instance\",target_kind=\"system\"}[$__rate_interval])) unless (avg_over_time(intp_llcocc_ratio{exported_instance=\"$host\",instance=\"$instance\",target_kind=\"system\"}[$__interval]) or intp_llcocc_ratio{exported_instance=\"$host\",instance=\"$instance\",target_kind=\"system\"} * 1 and last_over_time(intp_llcocc_ratio{exported_instance=\"$host\",instance=\"$instance\",target_kind=\"system\"}[$__rate_interval])) == (avg_over_time(intp_llcmr_ratio{exported_instance=\"$host\",instance=\"$instance\",target_kind=\"system\"}[$__interval]) or intp_llcmr_ratio{exported_instance=\"$host\",instance=\"$instance\",target_kind=\"system\"} * 1 and last_over_time(intp_llcmr_ratio{exported_instance=\"$host\",instance=\"$instance\",target_kind=\"system\"}[$__rate_interval]))",
+          "expr": "((avg_over_time(intp_llcocc_ratio{exported_instance=\"$host\",instance=\"$instance\",target_kind=\"system\"}[$__interval]) or intp_llcocc_ratio{exported_instance=\"$host\",instance=\"$instance\",target_kind=\"system\"} * 1 and last_over_time(intp_llcocc_ratio{exported_instance=\"$host\",instance=\"$instance\",target_kind=\"system\"}[$__rate_interval])) unless on (instance, exported_instance, target_kind, cgroup) last_over_time(intp_metric_info{metric=\"llcocc\",backend!=\"resctrl\"}[$__rate_interval])) and on (instance, exported_instance) (sum by (instance, exported_instance) (count_over_time(intp_build_info[$__rate_interval])) <= sum by (instance, exported_instance) (count_over_time(intp_metric_info{metric=\"llcocc\"}[$__rate_interval])))",
           "editorMode": "code",
           "instant": false,
           "range": true,
@@ -779,7 +779,7 @@
       "id": 9,
       "type": "timeseries",
       "title": "Network",
-      "description": "netp: bytes sent and received on all interfaces but lo, as a share of the speed of the link, or of 1 Gbit/s, a guess, where the kernel does not know that speed, as in many virtual machines and on Wi-Fi. On a host with containers the same bytes count at every interface that they pass. nets: time of the kernel on packets; 100 % is the time of one CPU.",
+      "description": "netp: bytes sent and received on all interfaces but lo, as a share of the speed of the link, or of 1 Gbit/s, a guess, where the kernel does not know that speed, as in many virtual machines and on Wi-Fi. On a host with containers the same bytes count at every interface that they pass. An intp without eBPF in a container can have only the netp of that container, which this panel leaves out. nets: time of the kernel on packets; 100 % is the time of one CPU.",
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"
@@ -797,7 +797,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "avg_over_time(intp_netp_ratio{exported_instance=\"$host\",instance=\"$instance\",target_kind=\"system\"}[$__interval]) or intp_netp_ratio{exported_instance=\"$host\",instance=\"$instance\",target_kind=\"system\"} * 1 and last_over_time(intp_netp_ratio{exported_instance=\"$host\",instance=\"$instance\",target_kind=\"system\"}[$__rate_interval])",
+          "expr": "(avg_over_time(intp_netp_ratio{exported_instance=\"$host\",instance=\"$instance\",target_kind=\"system\"}[$__interval]) or intp_netp_ratio{exported_instance=\"$host\",instance=\"$instance\",target_kind=\"system\"} * 1 and last_over_time(intp_netp_ratio{exported_instance=\"$host\",instance=\"$instance\",target_kind=\"system\"}[$__rate_interval])) unless on (instance, exported_instance, target_kind, cgroup) last_over_time(intp_metric_info{metric=\"netp\",scope=\"netns\"}[$__rate_interval])",
           "editorMode": "code",
           "instant": false,
           "range": true,
@@ -809,7 +809,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "avg_over_time(intp_nets_ratio{exported_instance=\"$host\",instance=\"$instance\",target_kind=\"system\"}[$__interval]) or intp_nets_ratio{exported_instance=\"$host\",instance=\"$instance\",target_kind=\"system\"} * 1 and last_over_time(intp_nets_ratio{exported_instance=\"$host\",instance=\"$instance\",target_kind=\"system\"}[$__rate_interval])",
+          "expr": "(avg_over_time(intp_nets_ratio{exported_instance=\"$host\",instance=\"$instance\",target_kind=\"system\"}[$__interval]) or intp_nets_ratio{exported_instance=\"$host\",instance=\"$instance\",target_kind=\"system\"} * 1 and last_over_time(intp_nets_ratio{exported_instance=\"$host\",instance=\"$instance\",target_kind=\"system\"}[$__rate_interval])) unless on (instance, exported_instance, target_kind, cgroup) last_over_time(intp_metric_info{metric=\"nets\",scope=\"netns\"}[$__rate_interval])",
           "editorMode": "code",
           "instant": false,
           "range": true,
@@ -881,6 +881,138 @@
           "mode": "multi",
           "sort": "none"
         }
+      }
+    },
+    {
+      "id": 10,
+      "type": "table",
+      "title": "What measures each metric",
+      "description": "The source that intp chose on this host for each metric, and what it gives, by the names of intp --print-schema. Where 100 % is a guess, the values show how a load changes, but not how close it is to the limit: intp says when it starts what it guessed, and which option sets it. Metrics that nothing measures here are not in the list.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 28,
+        "w": 24,
+        "h": 8
+      },
+      "transformations": [
+        {
+          "id": "filterFieldsByName",
+          "options": {
+            "include": {
+              "names": [
+                "metric",
+                "backend",
+                "model",
+                "ceiling_fallback"
+              ]
+            }
+          }
+        },
+        {
+          "id": "organize",
+          "options": {
+            "indexByName": {
+              "metric": 0,
+              "backend": 1,
+              "model": 2,
+              "ceiling_fallback": 3
+            },
+            "renameByName": {
+              "metric": "Metric",
+              "backend": "Measured by",
+              "model": "Which gives",
+              "ceiling_fallback": "Its 100 %"
+            }
+          }
+        }
+      ],
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "intp_metric_info{exported_instance=\"$host\",instance=\"$instance\",target_kind=\"system\"}",
+          "editorMode": "code",
+          "instant": true,
+          "range": false,
+          "legendFormat": "",
+          "format": "table"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "noValue": "No value: Prometheus does not reach intp, or intp is older than this panel",
+          "custom": {
+            "align": "auto",
+            "filterable": false,
+            "inspect": false
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Its 100 %"
+            },
+            "properties": [
+              {
+                "id": "noValue",
+                "value": ""
+              },
+              {
+                "id": "mappings",
+                "value": [
+                  {
+                    "type": "value",
+                    "options": {
+                      "true": {
+                        "text": "a guess",
+                        "color": "orange"
+                      },
+                      "false": {
+                        "text": "known"
+                      }
+                    }
+                  }
+                ]
+              },
+              {
+                "id": "custom.cellOptions",
+                "value": {
+                  "type": "color-text"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Which gives"
+            },
+            "properties": [
+              {
+                "id": "noValue",
+                "value": ""
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "showHeader": true,
+        "cellHeight": "sm",
+        "sortBy": [
+          {
+            "displayName": "Metric",
+            "desc": false
+          }
+        ]
       }
     }
   ]

@@ -17,6 +17,24 @@ in any minor release and will be flagged in the relevant section below.
   for `intp --serve`, fed by Prometheus: one for a host, and one for its
   services, each measured by an `intp` of its own. The scrape config and the
   files that set up Grafana are there too.
+- With a cgroup or processes as the target, `--serve` and `--format prometheus`
+  have the series `intp_target_up`: 0 while the cgroup, or every process, is
+  gone.
+- The series `intp_metric_info`, for each core and portable metric, says in its
+  labels what measures it, of what, and whether its 100 % is a guess. Up to now
+  only `--print-schema` and the messages of the start said that `nets` of a
+  service is the one of the whole host without eBPF. The dashboards go by it.
+- When it starts, intp also says that the target is the root of all cgroups, and
+  so the whole host, as with the path that a stopped container has; that `netp`
+  counts what passes through several interfaces, as the packets of a container
+  do, for each of them, and which options count it once; that 100 % of `netp` is
+  a guess where the default route is on a tunnel, or on a bridge with
+  containers; and that `netp` without eBPF is not that of the host where intp
+  runs in a network namespace of its own, as in a container. Its `scope` is then
+  `netns`, and no longer `system`.
+- `--print-schema` has these messages too (`caveats`), the `scope` of the
+  portable metrics, and what 100 % is of `netp` and of the `blk` of a cgroup
+  without eBPF (`ceiling_bps`, `ceiling_source`, `ceiling_fallback`).
 
 ### Changed
 
@@ -27,6 +45,14 @@ in any minor release and will be flagged in the relevant section below.
   default of `--serve` is still 9100. Where the unit is already installed, copy
   the new one, run `systemctl daemon-reload` and `systemctl restart
   intp-collector`, and change the port in the scrape config.
+- **Breaking:** in Prometheus a metric of a plugin has its whole name:
+  `app.hello.tick` is `intp_app_hello_tick_total`, and was `intp_tick_total`.
+  By its last part alone, `app.web.cpu` had the name of the core metric `cpu`.
+- **Breaking:** intp skips a plugin that declares a metric in
+  `system.portable.*`, one without a namespace, such as `cpu`, one with a name of
+  more than 127 characters, or one whose name in Prometheus another metric has,
+  and says so. It leaves out what a plugin publishes without declaring it, or in
+  another unit than it declares.
 
 ### Fixed
 
@@ -42,6 +68,38 @@ in any minor release and will be flagged in the relevant section below.
   `sys-fs-resctrl.mount`, which is installed with it. Nothing mounts it at
   boot: `llcocc` then repeated `llcmr`, and with `User=root` systemd ended intp
   again and again, since intp tried to mount it, which the unit forbids.
+- When all processes of the target had ended, `cpu` read 0 from then on, like
+  that of a process at rest, next to counters of what the processes had started.
+  After the sample in which they end, no metric of the processes has a value any
+  more: `--cgroup` measures what they started, too. When the cgroup of the target
+  goes, intp says so: up to now only the metrics of the whole host went on,
+  without a word.
+- `intp_sample_find()` returned a metric without a value too, which a program
+  then read as 0. It returns NULL, as `intp/metrics.h` says.
+- A plugin could replace the value of a core metric, without a word.
+- When a metric of a plugin was not a number, such as 0/0, Prometheus refused
+  the whole page of `--serve`. Such a metric has no value now, in all formats.
+- `--serve` had 64 metrics at most, and `intp_schema_get()` 47. With more of
+  them from plugins the last ones were missing, without a word.
+- When a plugin fails 8 times in a row, intp stops calling it. It says so now
+  without `-v` too.
+- For `--iface` and `--disk` with eBPF, which counts all interfaces and disks,
+  intp named `--engine=stable`, which gives up eBPF for the other metrics too.
+  It names `--force-backend netp:procfs` and `--force-backend blk:diskstats`.
+- JSONL has `0.0` and `1.0` where it had `0` and `1`. Elasticsearch takes the
+  type of a field from its first value: when that was a `0`, it stored all later
+  values of the metric without their decimals, so as 0.
+
+### Security
+
+- From 0.10.0-beta1 to 0.12.0, an `intp` with file capabilities (`setcap`), or
+  another program with them that uses `libintp`, loaded plugins from the
+  directories of whoever started it. This let any user run code of their own with
+  these capabilities. The packages of this project set none. Such a program now
+  ignores these directories, as a setuid one always did. The same goes for one
+  that is setgid, and for one that a rule of SELinux (without `noatsecure`) or
+  AppArmor (such as `Px`) moves to another domain. `intp -v` says so. The plugins
+  of such a program belong in `/usr/local/lib/intp/plugins`.
 
 ## [0.12.0] — 2026-12-24
 

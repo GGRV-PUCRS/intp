@@ -22,5 +22,12 @@ intp_exe = executable(
         'intp',
         intp_cli_sources,
         dependencies: intp_cli_deps,
+        # Not -Wl, which splits a path at its commas.
+        link_args: [
+                '-Xlinker',
+                '--dynamic-list='
+                + meson.current_source_dir() / 'plugin-api.list',
+        ],
+        link_depends: 'plugin-api.list',
         install: true,
 )

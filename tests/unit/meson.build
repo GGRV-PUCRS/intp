@@ -386,3 +386,18 @@ test('core/plugin-abi',
      test_unit_plugin_abi,
      suite: 'unit',
 )
+
+# The directories of the plugins, also when intp can have more rights than the
+# user who started it.
+test_unit_plugin_dirs = executable(
+        'test-unit-plugin-dirs',
+        'test_plugin_dirs.c',
+        include_directories: [intp_include, test_common_inc],
+        dependencies: intp_internal_dep,
+        install: false,
+)
+
+test('core/plugin-dirs',
+     test_unit_plugin_dirs,
+     suite: 'unit',
+)
