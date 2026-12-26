@@ -49,8 +49,10 @@ Each one closes a specific blind spot that `top`, `sar`, `iostat`,
   with moderate `netp` means the kernel is paying for traffic the
   application never explicitly asked about (incoming SYN floods,
   noisy neighbours).
-- **`blk`** is the disk-side counterpart of `nets`: how much of the
-  block layer's queue capacity is in use.
+- **`blk`** is the disk-side counterpart of `nets`: the time that the
+  disks spend on requests. 100 % is one request at every moment, which is
+  not the limit of an SSD or of several disks (see
+  [below](#semantic-models-adr-0010)).
 - **`mbw` and `llcmr` and `llcocc`** are the three faces of the
   memory subsystem: bandwidth saturation (LLC↔DRAM), how often a
   request paid the full DRAM round-trip, and *who is sitting in the

@@ -40,6 +40,9 @@ in any minor release and will be flagged in the relevant section below.
 
 - `SECURITY.md` says which versions get security fixes, and `CONTRIBUTING.md`
   how changes are reviewed while `intp` has one maintainer.
+- METRICS says that 100 % of `blk` is one request at every moment, and not the
+  limit of an SSD or of several disks. It called `blk` a share of the queue
+  capacity of the block layer.
 - The example unit `intp-collector.service` listens on port 10067 and samples
   every 5 s. It was 9100, which is also the port of node_exporter, and 1 s. The
   default of `--serve` is still 9100. Where the unit is already installed, copy

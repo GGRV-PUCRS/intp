@@ -348,7 +348,7 @@
       "id": 5,
       "type": "status-history",
       "title": "Where the host is busy: $host",
-      "description": "One row for each resource that intp measures here. A cell is the mean of its time, which grows with the time range: a short peak does not show in a long one. Where there is no cell there is no value. 100 % is all CPUs busy, the peak memory bandwidth of all sockets, or the speed of the network link in one direction, although both directions count. For the disks it is one request at every moment, and for the network stack the time of one CPU. The link, the disks and the network stack can do more than that. The cache has a panel of its own, since a full cache is normal.",
+      "description": "One row for each resource that intp measures here. A cell is the mean of its time, which grows with the time range: a short peak does not show in a long one. Where there is no cell there is no value. 100 % is all CPUs busy, the peak memory bandwidth of all sockets, or the speed of the network link in one direction, although both directions count. For the disks it is one request at every moment, and for the network stack the time of one CPU. The link, the disks and the network stack can do more than that, but their values stop there, at 99 % without eBPF. The cache has a panel of its own, since a full cache is normal.",
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"
@@ -698,7 +698,7 @@
       "id": 8,
       "type": "timeseries",
       "title": "Disk",
-      "description": "Share of the time in which the disks have requests. With eBPF, requests that run at the same time add up, and those of several disks always do, so 100 % is not the limit of an SSD or of several disks. Without eBPF the kernel does not measure this time on every version: intp says so when it starts.",
+      "description": "Share of the time in which the disks have requests. With eBPF, requests that run at the same time add up, and those of several disks always do. The value stops at 100 % (99 % without eBPF), which is not the limit of an SSD or of several disks. Without eBPF the kernel does not measure this time on every version: intp says so when it starts.",
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"

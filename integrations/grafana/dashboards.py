@@ -283,8 +283,9 @@ def busy_strip(place: tuple) -> dict:
         "cell there is no value. 100 % is all CPUs busy, the peak memory bandwidth of all sockets, "
         "or the speed of the network link in one direction, although both directions count. For "
         "the disks it is one request at every moment, and for the network stack the time of one "
-        "CPU. The link, the disks and the network stack can do more than that. The cache has a "
-        "panel of its own, since a full cache is normal.",
+        "CPU. The link, the disks and the network stack can do more than that, but their values "
+        "stop there, at 99 % without eBPF. The cache has a panel of its own, since a full cache is "
+        "normal.",
         place,
         [target(ref, mean(m, HOST), name) for ref, (m, name) in zip("ABCDE", rows)],
         {
@@ -445,9 +446,10 @@ def host_dashboard() -> dict:
             host_lines(
                 "Disk",
                 "Share of the time in which the disks have requests. With eBPF, requests that run "
-                "at the same time add up, and those of several disks always do, so 100 % is not "
-                "the limit of an SSD or of several disks. Without eBPF the kernel does not measure "
-                "this time on every version: intp says so when it starts.",
+                "at the same time add up, and those of several disks always do. The value stops at "
+                "100 % (99 % without eBPF), which is not the limit of an SSD or of several disks. "
+                "Without eBPF the kernel does not measure this time on every version: intp says so "
+                "when it starts.",
                 (0, 20, 12, 8),
                 [("blk", "Disk (blk)", BLUE)],
             ),
@@ -668,12 +670,13 @@ def services_dashboard() -> dict:
                 "blk",
                 "Disk (blk)",
                 f"{ebpf} or the io controller",
-                "Time of the disks on the requests of the service. Without the io controller, "
-                "which IOAccounting=yes in the unit of the service turns on, what the kernel "
-                "writes to the disk later is missing. Without eBPF it is the bytes of the service "
-                "as a share of a fixed speed for that kind of disk, which does not compare with "
-                "the whole host. Without both, intp has only the value of the whole host, which "
-                "this panel does not show as that of the service.",
+                "Time of the disks on the requests of the service. Those that run at the same time "
+                "add up, and the value stops at 100 %, which is not the limit of an SSD. Without "
+                "the io controller, which IOAccounting=yes in the unit of the service turns on, "
+                "what the kernel writes to the disk later is missing. Without eBPF it is the bytes "
+                "of the service as a share, up to 99 %, of a fixed speed for that kind of disk, "
+                "which does not compare with the whole host. Without both, intp has only the value "
+                "of the whole host, which this panel does not show as that of the service.",
                 (0, 23, 8, 8),
             ),
             service_lines(
