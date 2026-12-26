@@ -378,6 +378,12 @@ model family:
 - **llcocc** divides by the size of all last-level caches of the host (or
   `--llc-size-bytes`), so a load confined to one socket of a two-socket
   host reads at most 50 %.
+- **llcocc** can fall while a program reads from a disk, and that is not free
+  cache. What it reads through the page cache can push other data out of the L3
+  of its socket without RDT counting it for anyone. On a 2x Xeon Silver 4514Y
+  host, reading 1 GiB took the count of that socket from 29 to between 0 and 7
+  of its 30 MiB, and a program there that had rested for 0.4 s found none of its
+  16 MiB in the L3. Writes did not lower the count.
 - **llcocc**'s `proxy_from_miss_ratio` fallback repeats the `llcmr`
   value of the same sample. It is directional only, never comparable to
   occupancy bytes, and never counted as RDT coverage. The samples do not

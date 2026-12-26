@@ -431,11 +431,13 @@ def host_dashboard() -> dict:
                 "Cache and memory",
                 "llcmr is the share of the cache requests that miss, llcocc how full the "
                 "last-level cache is, mbw the share of the peak memory bandwidth. A full cache is "
-                "normal, and the misses can be high on an idle host. A load on one socket of two "
-                "stops at 50 % in llcocc and mbw. 100 % of mbw is a guess where intp could not "
-                "read the speed of the memory, as without root: the last panel says so. llcocc "
-                "needs RDT or the vendor's "
-                "equivalent: without it intp repeats llcmr there, and this panel leaves it out.",
+                "normal, and the misses can be high on an idle host. llcocc can fall while a "
+                "program reads from a disk, and that is not free cache: the data from the disk can "
+                "push the rest out without being counted. A load on one socket of two stops at "
+                "50 % in llcocc and mbw. 100 % of mbw is a guess where intp could not read the "
+                "speed of the memory, as without root: the last panel says so. llcocc needs RDT or "
+                "the vendor's equivalent: without it intp repeats llcmr there, and this panel "
+                "leaves it out.",
                 (12, 11, 12, 9),
                 [
                     ("llcmr", "Cache miss ratio (llcmr)", ORANGE),
@@ -652,7 +654,9 @@ def services_dashboard() -> dict:
                 "Share of the last-level cache of all sockets that holds data of the service. What "
                 "the service had there before intp started is missing until it is replaced. It "
                 "needs RDT or the vendor's equivalent, and intp as root. Without them intp repeats "
-                "llcmr there, and this panel leaves it out.",
+                "llcmr there, and this panel leaves it out. While a program reads from a disk, the "
+                "values of several services can fall together, and that is not free cache: the data "
+                "from the disk can push theirs out without being counted for anyone.",
                 (0, 15, 12, 8),
             ),
             service_lines(

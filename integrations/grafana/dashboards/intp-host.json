@@ -563,7 +563,7 @@
       "id": 7,
       "type": "timeseries",
       "title": "Cache and memory",
-      "description": "llcmr is the share of the cache requests that miss, llcocc how full the last-level cache is, mbw the share of the peak memory bandwidth. A full cache is normal, and the misses can be high on an idle host. A load on one socket of two stops at 50 % in llcocc and mbw. 100 % of mbw is a guess where intp could not read the speed of the memory, as without root: the last panel says so. llcocc needs RDT or the vendor's equivalent: without it intp repeats llcmr there, and this panel leaves it out.",
+      "description": "llcmr is the share of the cache requests that miss, llcocc how full the last-level cache is, mbw the share of the peak memory bandwidth. A full cache is normal, and the misses can be high on an idle host. llcocc can fall while a program reads from a disk, and that is not free cache: the data from the disk can push the rest out without being counted. A load on one socket of two stops at 50 % in llcocc and mbw. 100 % of mbw is a guess where intp could not read the speed of the memory, as without root: the last panel says so. llcocc needs RDT or the vendor's equivalent: without it intp repeats llcmr there, and this panel leaves it out.",
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"

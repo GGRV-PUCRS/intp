@@ -43,6 +43,8 @@ in any minor release and will be flagged in the relevant section below.
 - METRICS says that 100 % of `blk` is one request at every moment, and not the
   limit of an SSD or of several disks. It called `blk` a share of the queue
   capacity of the block layer.
+- METRICS says that `llcocc` can fall while a program reads from a disk, and
+  that this is not free cache. This goes for earlier releases too.
 - The example unit `intp-collector.service` listens on port 10067 and samples
   every 5 s. It was 9100, which is also the port of node_exporter, and 1 s. The
   default of `--serve` is still 9100. Where the unit is already installed, copy
