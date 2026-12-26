@@ -546,7 +546,7 @@
       "id": 4,
       "type": "timeseries",
       "title": "Cache occupancy (llcocc)",
-      "description": "Share of the last-level cache of all sockets that holds data of the service. What the service had there before intp started is missing until it is replaced. It needs RDT or the vendor's equivalent, and intp as root. Without them intp repeats llcmr there, and this panel leaves it out.",
+      "description": "Share of the last-level cache of all sockets that holds data of the service. What the service had there before intp started is missing until it is replaced. It needs RDT or the vendor's equivalent, and intp as root. Without them intp repeats llcmr there, and this panel leaves it out. While a program reads from a disk, the values of several services can fall together, and that is not free cache: the data from the disk can push theirs out without being counted for anyone.",
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"
@@ -754,7 +754,7 @@
       "id": 6,
       "type": "timeseries",
       "title": "Disk (blk)",
-      "description": "Time of the disks on the requests of the service. Without the io controller, which IOAccounting=yes in the unit of the service turns on, what the kernel writes to the disk later is missing. Without eBPF it is the bytes of the service as a share of a fixed speed for that kind of disk, which does not compare with the whole host. Without both, intp has only the value of the whole host, which this panel does not show as that of the service.",
+      "description": "Time of the disks on the requests of the service. Those that run at the same time add up, and the value stops at 100 %, which is not the limit of an SSD. Without the io controller, which IOAccounting=yes in the unit of the service turns on, what the kernel writes to the disk later is missing. Without eBPF it is the bytes of the service as a share, up to 99 %, of a fixed speed for that kind of disk, which does not compare with the whole host. Without both, intp has only the value of the whole host, which this panel does not show as that of the service.",
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"
