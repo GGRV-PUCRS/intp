@@ -465,7 +465,7 @@ def host_dashboard() -> dict:
                     ("nets", "Network stack (nets)", ORANGE),
                 ],
             ),
-            origins((0, 28, 24, 8)),
+            origins((0, 28, 24, 10)),  # a row for each of the seven metrics
         ],
     )
 
