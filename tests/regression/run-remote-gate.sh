@@ -329,7 +329,7 @@ step1_preflight() {
 	log "step 1: preflight"
 	remote "uname -r
 		test -f /sys/kernel/btf/vmlinux && echo 'BTF: ok'
-		mount | grep -q resctrl || mount -t resctrl resctrl /sys/fs/resctrl
+		grep -q ' resctrl ' /proc/mounts || mount -t resctrl resctrl /sys/fs/resctrl
 		grep -q . /sys/fs/resctrl/info/L3_MON/mon_features
 		echo 'resctrl mon_features:' \
 			\$(cat /sys/fs/resctrl/info/L3_MON/mon_features | tr '\n' ' ')
@@ -367,7 +367,7 @@ step4_smoke() {
 		\$BIN --print-schema
 		OUT=\$(\$BIN -d 10 -i 1 -f jsonl)
 		for m in netp nets blk mbw llcmr llcocc cpu; do
-			echo \"\$OUT\" | grep -q \"system.interference.\$m\" ||
+			[[ \$OUT == *system.interference.\$m* ]] ||
 				{ echo \"MISSING \$m\"; exit 1; }
 		done
 		echo '7/7 metrics present'
