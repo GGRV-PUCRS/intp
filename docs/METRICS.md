@@ -745,10 +745,15 @@ The full hardware compatibility matrix is in
   kernel makes them take turns. intp scales each count by the time that
   the counter had its turn, as `perf stat` does, also for the memory
   controllers behind `mbw`. A sample in which no counter had a turn has no
-  value. For the children that end while they wait for a turn, each of the
-  two metrics has another file descriptor for each thread. When the target
-  has more threads than an eighth of the limit (`ulimit -n`) intp does
-  without them, and says that the two metrics can be too low.
+  value. For the `membw_est` of a cgroup, a clock on each CPU says how long the
+  cgroup ran there. 0.12.0 took this from the counters, whose time the kernel
+  can go on with after the cgroup has left the CPU. `membw_est` was then too
+  high: by a sixth in many samples of a load with six threads, and 3 to 19
+  times as high in others, most of all while another profiler counted the
+  cgroup too. For the children that end while they wait for a turn,
+  each of the two metrics has another file descriptor for each thread. When
+  the target has more threads than an eighth of the limit (`ulimit -n`) intp
+  does without them, and says that the two metrics can be too low.
 - **CPUs that go offline:** the kernel then ends the counters of that CPU,
   and a suspend does it to all CPUs but one. intp opens them again when a
   CPU goes or comes and after a suspend, so `llcmr`, `membw_est` and the

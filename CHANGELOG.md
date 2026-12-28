@@ -69,6 +69,14 @@ in any minor release and will be flagged in the relevant section below.
   counters that had ended. The values that intp did give were right. On Linux
   6.2 to 6.6.1 and Red Hat Enterprise Linux 9.3 and 9.4 `mbw` can still be
   missing, since the kernel stops those counters too.
+- In 0.12.0, the experimental `membw_est` of a cgroup could be too high, without
+  a warning. The kernel can go on with the time of a counter on a CPU that the
+  cgroup has left, and intp took this for time in which the counter had waited
+  for its turn. It now measures the time of the cgroup on each CPU with a clock
+  of its own. On a host with 64 CPUs, where a load of six threads moves
+  3.0 GB/s, many samples read 3.5 and one read 39, and all of them more than 9
+  while `perf stat` counted two events of the cgroup too. `llcmr`, a ratio of
+  two such counts, was right.
 - The example unit `intp-collector.service` has resctrl mounted, by the new
   `sys-fs-resctrl.mount`, which is installed with it. Nothing mounts it at
   boot: `llcocc` then repeated `llcmr`, and with `User=root` systemd ended intp
