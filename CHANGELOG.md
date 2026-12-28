@@ -18,7 +18,7 @@ too, and a flaw in how an `intp` with file capabilities loads plugins (see
 Security). It adds two Grafana dashboards and says in more places what a value
 stands for. This is a minor release because of two changes for plugins and
 their names in Prometheus, both marked **Breaking**. The pin moves to
-across-intp `v0.3.1`. Like every release it is gated on the RDT host
+across-intp `v0.3.2`. Like every release it is gated on the RDT host
 (`tests/regression/run-remote-gate.sh`) before it is tagged.
 
 ### Added
@@ -48,11 +48,11 @@ across-intp `v0.3.1`. Like every release it is gated on the RDT host
 
 ### Changed
 
-- Synced with across-intp `v0.3.1` (`af5e3546d434`,
-  [ADR-0022](docs/design/0022-resync-across-intp-v0.3.1.md)). The variants
-  there have the corrections of 0.11.0 and 0.12.0 now, and a comparison of the
-  sources found the same measuring code on both sides, apart from the
-  correction of `membw_est` below. Nothing had to be ported to intp.
+- Synced with across-intp `v0.3.2` (`d07dd8fe8aa9`,
+  [ADR-0022](docs/design/0022-resync-across-intp-v0.3.2.md)). The variants
+  there have the corrections of 0.11.0 to 0.13.0 now, and a comparison of the
+  sources found the same measuring code on both sides. Nothing had to be ported
+  to intp.
 - `SECURITY.md` says which versions get security fixes, and `CONTRIBUTING.md`
   how changes are reviewed while `intp` has one maintainer.
 - METRICS says that 100 % of `blk` is one request at every moment, and not the

@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: MIT */
 /*
  * Ported from across-intp:
- *   variants/v3.3-ebpf-core-cgroup/src/intp_agg.bpf.h @ af5e3546d434 (tag v0.3.1)
+ *   variants/v3.3-ebpf-core-cgroup/src/intp_agg.bpf.h @ d07dd8fe8aa9 (tag v0.3.2)
  * Frozen; identical to the origin apart from this header and the other
  * comments, which cite the ADRs of intp where the origin cites its own
  * decisions (ADR-0022).

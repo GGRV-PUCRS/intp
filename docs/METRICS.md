@@ -219,7 +219,7 @@ The causes:
 ### Engines
 
 `--engine` restricts every chain to one lineage, so a single intp
-binary can stand in for either research variant of across-intp `v0.3.1`
+binary can stand in for either research variant of across-intp `v0.3.2`
 ([SYNC.md](../SYNC.md) lists the few differences that are left):
 
 | Engine            | Runs                                           | Reproduces        |

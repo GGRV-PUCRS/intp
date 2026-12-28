@@ -1,6 +1,6 @@
 # ADR-0019 — Guest LLC readings: a counting llcmr and a proxy that repeats it
 
-- **Status:** Accepted; implemented for 0.10.1; pin superseded by [ADR-0022](0022-resync-across-intp-v0.3.1.md) (across-intp `v0.3.1`)
+- **Status:** Accepted; implemented for 0.10.1; pin superseded by [ADR-0022](0022-resync-across-intp-v0.3.2.md) (across-intp `v0.3.2`)
 - **Date:** 2026-12-14
 - **Deciders:** Lead maintainer
 - **Amends:** [ADR-0012](0012-resync-across-intp.md) (the guest `llcmr` and `llcocc` rows)

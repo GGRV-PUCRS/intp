@@ -4,7 +4,7 @@
 (formerly intp-comparison) is the public research repository where the
 measured variants, the benchmark campaigns and the papers live: its
 `v0.1.0` release is the SBAC-PAD 2026 artifact, and the JSA article cites
-its `v0.3.1` release for the code (across-intp D54) and the `v0.2.1`
+its `v0.3.2` release for the code (across-intp D60) and the `v0.2.1`
 record for the data.
 Decision codes in comments here refer to across-intp's
 logs unless another log is named: `D` entries to `DECISIONS.md`, `C`
@@ -13,9 +13,9 @@ entries to `docs/DECISIONS-container.md`, `S` entries to
 
 ## The contract: pinned re-sync
 
-- **Current pin:** across-intp **`af5e3546d434`**, signed tag `v0.3.1`
-  (2026-12-27), recorded in
-  [ADR-0022](docs/design/0022-resync-across-intp-v0.3.1.md). At this pin
+- **Current pin:** across-intp **`d07dd8fe8aa9`**, signed tag `v0.3.2`
+  (2026-12-28), recorded in
+  [ADR-0022](docs/design/0022-resync-across-intp-v0.3.2.md). At this pin
   the code that measures is the same in both repositories.
 - **History:** the first port was a one-way freeze at **`2e87b30fc762`**
   (branch `feat/container-based-interference`, 2026-06-10, across-intp
@@ -29,7 +29,7 @@ entries to `docs/DECISIONS-container.md`, `S` entries to
 
   | Tag | Commit | Recorded in |
   | --- | --- | --- |
-  | `v0.3.1` | `af5e3546d434` | [ADR-0022](docs/design/0022-resync-across-intp-v0.3.1.md) |
+  | `v0.3.2` | `d07dd8fe8aa9` | [ADR-0022](docs/design/0022-resync-across-intp-v0.3.2.md) |
   | `v0.2.6` | `e4b0e4cce1b2` | [ADR-0019](docs/design/0019-guest-llc-readings.md) |
   | `v0.2.4` | `a45ebefa291a` | [ADR-0018](docs/design/0018-resync-across-intp-v0.2.4.md) |
   | `v0.2.3` | `e0cb443acfa6` | [ADR-0017](docs/design/0017-resync-across-intp-v0.2.3.md) |
@@ -50,14 +50,8 @@ entries to `docs/DECISIONS-container.md`, `S` entries to
 
 ## Divergences at the current pin
 
-One correction is newer than the pin and has to be ported to v2.1 and v3.3:
-
-- `membw_est` of a cgroup goes by a clock on each CPU (0.13.0). The variants
-  go by the time of the counters, with which the kernel can go on after the
-  cgroup has left the CPU, and can read too high. `membw_est` of the whole host
-  and of processes, and `llcmr`, are not affected.
-
-These differences are kept:
+No correction waits to be ported, in either direction. These differences are
+kept:
 
 - **Engines** (ADR-0013, ADR-0017). intp runs both lineages in one binary
   (`--engine auto|stable|ebpf`). Under `auto` the eBPF `netp` backend steps
@@ -88,7 +82,7 @@ share this code, and v3.1 has them as far as bpftrace allows.
 | 0.11.0, 0.12.0 | `v0.2.8` (D34, D35) | sockets and L3 caches, counters per thread, hosts with many disks or interfaces, targets that go away |
 | 0.12.0 | `v0.3.0` (D39, D42, D45) | the wrong readings that across-intp D38 lists, and those on AMD and ARM; cache events are counted (ADR-0021) |
 | 0.13.0 | `v0.3.1` (D48, D49) | the counters of the whole host next to a program that counts a cgroup; a target that has ended |
-| 0.13.0 | not yet | `membw_est` of a cgroup (see above) |
+| 0.13.0 | `v0.3.2` (D59) | `membw_est` of a cgroup by a clock on each CPU |
 
 In the other direction, intp took the changes of `v0.2.1` (ADR-0013),
 `--cpu-norm` (ADR-0014) and the eBPF `cpu` from `sched_stat_runtime`
@@ -118,7 +112,7 @@ BPF programs is in `src/programs.c`, and what makes the values in
 | `src/backends/llcocc/llcocc_stable.c` | `variants/v2.1-c-abi-cgroup/src/llcocc.c` (+ hygiene in init) |
 | `src/backends/cpu/cpu_procfs.c` | `variants/v2.1-c-abi-cgroup/src/cpu.c` |
 | `src/backends/ebpf/cpu_ebpf.c` (cpu basis) | `variants/v3.3-ebpf-core-cgroup/src/{intp_agg.c,cgroup_cap.c}` (`compute_sample`, `--cpu-norm`) |
-| `src/backends/ebpf/intp_agg.bpf.{c,h}` (frozen; identical to the origin at `v0.3.1` but for comments, ADR-0022) | `variants/v3.3-ebpf-core-cgroup/src/intp_agg.bpf.{c,h}` |
+| `src/backends/ebpf/intp_agg.bpf.{c,h}` (frozen; identical to the origin at `v0.3.2` but for comments, ADR-0022) | `variants/v3.3-ebpf-core-cgroup/src/intp_agg.bpf.{c,h}` |
 | `src/backends/ebpf/ebpf_loader.c` + shims | `variants/v3.3-ebpf-core-cgroup/src/intp_agg.c` (split: skeleton lifecycle / map polling / compute_sample slices) |
 | `src/output/tsv_legacy.c` (rendering) | `variants/v2.1-c-abi-cgroup/intp-hybrid.c` (`emit_tsv`/`format_value`) |
 | `src/plugins/portable-metrics/` (stable-ABI backends) | `variants/v2.1-c-abi-cgroup/src/portable.c` |
