@@ -11,6 +11,16 @@ in any minor release and will be flagged in the relevant section below.
 
 ## [Unreleased]
 
+## [0.13.0] — 2026-12-28
+
+Corrects readings of a target that has ended or that another program counts
+too, and a flaw in how an `intp` with file capabilities loads plugins (see
+Security). It adds two Grafana dashboards and says in more places what a value
+stands for. This is a minor release because of two changes for plugins and
+their names in Prometheus, both marked **Breaking**. The pin moves to
+across-intp `v0.3.1`. Like every release it is gated on the RDT host
+(`tests/regression/run-remote-gate.sh`) before it is tagged.
+
 ### Added
 
 - [`integrations/grafana/`](integrations/grafana/) has two Grafana dashboards

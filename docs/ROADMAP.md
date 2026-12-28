@@ -112,7 +112,7 @@ matching the dissertation's evaluated configuration.
 > source packages, install/remove smoke-tested. The gate below was
 > written for a `v1.0.0` release with `debian/changelog` starting at
 > `1.0.0-1`; the packaging was finished before that.
-> `debian/changelog` starts at `0.12.0-1`, the first version for Debian;
+> `debian/changelog` starts at `0.13.0-1`, the first version for Debian;
 > the PPA versions before it are in the tag `v0.10.2`.
 > `1.0.0` stays tied to the frozen CLI surface (Stage 2). v0.9.0 passed
 > the remote RDT-testbed gate (steps 1–6) on 2026-06-12 but was never
@@ -191,9 +191,11 @@ the development machine does not exercise (typically `arm64` and
 
 ## Stage 5 — Debian sponsorship
 
-> **Status: in progress, ahead of the gate below.** `packaging/debian/`
-> targets Debian unstable. The ITP is
-> [Debian bug 1158791](https://bugs.debian.org/1158791), filed on 2026-12-22.
+> **Status: in progress, ahead of the gate below.** The first upload is
+> meant for Debian experimental, and one to unstable comes later. The ITP is
+> [Debian bug 1158791](https://bugs.debian.org/1158791), filed on 2026-12-22,
+> and the request for sponsorship is
+> [Debian bug 1159011](https://bugs.debian.org/1159011).
 
 **Gate:** Stage 4 has been live long enough to surface real-world
 packaging issues, and the package has been used by at least a small
