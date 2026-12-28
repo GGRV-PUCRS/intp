@@ -95,8 +95,8 @@ references:
       - family-names: "Sacilotto"
         given-names: "André"
     repository-code: "https://github.com/GGRV-PUCRS/across-intp"
-    version: "0.2.6"
-    doi: "10.5281/zenodo.25205568"
+    version: "0.3.1"
+    doi: "10.5281/zenodo.25686492"
   # Listed once submitted, as status "submitted":
   # - type: article
   #   title: "Enabling Interference Profiling in IntP While Facing the Challenges of Signal Propagation over Virtualization Environments"

@@ -1,21 +1,14 @@
 /* SPDX-License-Identifier: GPL-2.0-only OR MIT */
 /*
  * Ported from across-intp:
- *   variants/v3.3-ebpf-core-cgroup/src/intp_agg.bpf.c @ e4b0e4cce1b2 (tag v0.2.6)
- * BPF programs frozen; identical to the origin apart from this header,
- * comments that cite ADR-0015 or ADR-0017 where the origin cites its D25
- * or D27, the two perf_event programs of llcmr, which are gone (ADR-0021),
- * how far cg_ptr_in_target() climbs, and in blk the count of the requests of
- * loop and multipath devices, the target that a request was stamped for, and
- * the gate of its submitter (ADR-0015 as built), and the bytes of 'lo', which
- * are counted apart, in the place of the number of softirqs.
+ *   variants/v3.3-ebpf-core-cgroup/src/intp_agg.bpf.c @ af5e3546d434 (tag v0.3.1)
+ * BPF programs frozen; identical to the origin apart from this header and
+ * the other comments, which cite the ADRs of intp where the origin cites its
+ * own decisions (ADR-0022).
  * Per-cgroup blk charges a request to its owner cgroup (bio->bi_blkg,
  * read at block_rq_issue) when the target has its own io css, and
  * otherwise to its submitter (stamped at block_rq_insert), keyed by
- * request pointer (tp_btf). That rule was an intp divergence from v3.3
- * through v0.2.2 (ADR-0015), which gated block_rq_complete on the task
- * current at completion (interrupt context); across-intp v0.2.3 adopted
- * it (ADR-0017).
+ * request pointer (tp_btf); see ADR-0015.
  */
 
 /*
@@ -381,8 +374,8 @@ int tp_netif_receive_skb(struct trace_event_raw_net_dev_template *ctx)
  * needs to tell "the target itself" from "a descendant" (rq_owner_matches). */
 static __always_inline __u16 submitter_bits(struct intp_config *cfg)
 {
-    __u16 b = RQ_SUB_VALID;
     struct task_struct *t = (struct task_struct *)bpf_get_current_task();
+    __u16 b = RQ_SUB_VALID;
 
     if (bpf_get_current_cgroup_id() == cfg->target_cgid)
         b |= RQ_SUB_EXACT;
@@ -501,8 +494,8 @@ int BPF_PROG(tp_block_rq_issue, struct request *rq)
             sub = old->sub;
         if (!(sub & RQ_SUB_VALID))
             sub = submitter_bits(cfg);   /* bypassed insert: direct issue */
-        v.target = cfg->target_cgid;
         v.sub = sub;
+        v.target = cfg->target_cgid;
         v.owner_match = rq_owner_matches(cfg, rq, sub);
     }
     v.sub |= above_bits(rq);

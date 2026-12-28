@@ -1,15 +1,10 @@
 /* SPDX-License-Identifier: MIT */
 /*
  * Ported from across-intp:
- *   variants/v3.3-ebpf-core-cgroup/src/intp_agg.bpf.h @ e4b0e4cce1b2 (tag v0.2.6)
- * Frozen; identical to the origin apart from this header, comments that
- * cite ADR-0015 or ADR-0017 where the origin cites its D25 or D27, the
- * llc_refs, llc_misses and target_level fields, which are gone (ADR-0021,
- * ADR-0015), blk_above_ns_sum, which is new (ADR-0015 as built), and the
- * bytes of 'lo', which take the place of the number of softirqs.
- * struct intp_config carries target_has_io, taken from the former
- * padding, for the per-cgroup blk owner attribution: an intp divergence
- * through v0.2.2 (ADR-0015), adopted by across-intp v0.2.3 (ADR-0017).
+ *   variants/v3.3-ebpf-core-cgroup/src/intp_agg.bpf.h @ af5e3546d434 (tag v0.3.1)
+ * Frozen; identical to the origin apart from this header and the other
+ * comments, which cite the ADRs of intp where the origin cites its own
+ * decisions (ADR-0022).
  */
 
 /*
@@ -45,10 +40,6 @@
 #ifndef __VMLINUX_H__
 #include <linux/types.h>
 #endif
-
-/* Retained for the userspace --pids buffer (intp_args_t) and the resctrl
- * PID-assignment path; the in-kernel PID filter loop is gone in V3.3. */
-#define INTP_MAX_PIDS        64
 
 /* Upper bound on tracked cgroup ids in the per-cgroup hash. A single
  * --cgroup run uses exactly one slot (target_cgid); the headroom is for the
