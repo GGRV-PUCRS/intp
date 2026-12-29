@@ -134,15 +134,15 @@ confident it is wrong, with a comment explaining why.
 ### Debian upload
 
 The first upload closes the ITP,
-[Debian bug 1158791](https://bugs.debian.org/1158791). After the remote
-gate passes and the tag is on `main`:
+[Debian bug 1158791](https://bugs.debian.org/1158791), and is meant for
+`experimental`. After the remote gate passes and the tag is on `main`:
 
 ```bash
-# source package for unstable, version as committed in debian/changelog
+# source package for the suite and version committed in debian/changelog
 packaging/make-source-package.sh --series none --signed
 # with the lintian of sid; older ones do not know the current Policy
-lintian --profile debian -EvIL +pedantic ../intp_0.12.0-1_source.changes
-dput mentors ../intp_0.12.0-1_source.changes
+lintian --profile debian -EvIL +pedantic ../intp_0.13.0-1_source.changes
+dput mentors ../intp_0.13.0-1_source.changes
 ```
 
 [mentors.debian.net](https://mentors.debian.net) holds the package for
@@ -192,7 +192,7 @@ lintian --profile debian -EvIL +pedantic ../intp_*_amd64.changes
 # (after the remote gate and the rehearsal below pass and the tag is
 # stamped on main)
 packaging/make-source-package.sh --signed
-dput ppa:norohim/intp ../intp_0.12.0-1~ppa1~ubuntu*_source.changes
+dput ppa:norohim/intp ../intp_0.13.0-1~ppa1~ubuntu*_source.changes
 ```
 
 **Rehearsal before the upload.** `packaging/check-series-build.sh SERIES`

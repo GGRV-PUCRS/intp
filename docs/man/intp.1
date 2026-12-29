@@ -202,17 +202,13 @@ kernel measures without a BPF program (cpu.stat, or the idle time in
 measures cpu of the whole host).
 .B stable
 (alias \fBc\fR, \fBv2.1\fR) runs only the stable-ABI C backends,
-reproducing across-intp v2.1 as of v0.2.5 (earlier releases' \fBllcocc\fR
-proxy read only the microseconds between two counter reads), except for
-the readings that intp has corrected since, listed in SYNC.md in the
-source.
+reproducing across-intp v2.1 as of release v0.3.2. The few differences are
+listed in SYNC.md in the source. Earlier releases of across-intp have
+readings that are corrected since.
 .B ebpf
 (alias \fBv3.3\fR) runs only the eBPF lineage plus the backends that both
 share (resctrl, and perf for \fBllcmr\fR and \fBmembw_est\fR),
-reproducing across-intp v3.3 as of v0.2.4 with the same exception (earlier v3.3 releases credit \fBcpu\fR at switch-out and divide
-\fBllcocc\fR by one socket's L3, and releases before v0.2.3 charge
-per-cgroup \fBblk\fR to the task current at completion instead of the
-request's owner cgroup or its submitter);
+reproducing across-intp v3.3 as of the same release;
 it exits with status 2 when eBPF cannot load. Under a single lineage a metric
 that lineage cannot serve reads unavailable instead of borrowing from
 the other.

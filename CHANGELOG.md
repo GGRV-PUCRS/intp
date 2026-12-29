@@ -11,6 +11,16 @@ in any minor release and will be flagged in the relevant section below.
 
 ## [Unreleased]
 
+## [0.13.0] — 2026-12-28
+
+Corrects readings of a target that has ended or that another program counts
+too, and a flaw in how an `intp` with file capabilities loads plugins (see
+Security). It adds two Grafana dashboards and says in more places what a value
+stands for. This is a minor release because of two changes for plugins and
+their names in Prometheus, both marked **Breaking**. The pin moves to
+across-intp `v0.3.2`. Like every release it is gated on the RDT host
+(`tests/regression/run-remote-gate.sh`) before it is tagged.
+
 ### Added
 
 - [`integrations/grafana/`](integrations/grafana/) has two Grafana dashboards
@@ -38,6 +48,11 @@ in any minor release and will be flagged in the relevant section below.
 
 ### Changed
 
+- Synced with across-intp `v0.3.2` (`d07dd8fe8aa9`,
+  [ADR-0022](docs/design/0022-resync-across-intp-v0.3.2.md)). The variants
+  there have the corrections of 0.11.0 to 0.13.0 now, and a comparison of the
+  sources found the same measuring code on both sides. Nothing had to be ported
+  to intp.
 - `SECURITY.md` says which versions get security fixes, and `CONTRIBUTING.md`
   how changes are reviewed while `intp` has one maintainer.
 - METRICS says that 100 % of `blk` is one request at every moment, and not the
@@ -69,6 +84,14 @@ in any minor release and will be flagged in the relevant section below.
   counters that had ended. The values that intp did give were right. On Linux
   6.2 to 6.6.1 and Red Hat Enterprise Linux 9.3 and 9.4 `mbw` can still be
   missing, since the kernel stops those counters too.
+- In 0.12.0, the experimental `membw_est` of a cgroup could be too high, without
+  a warning. The kernel can go on with the time of a counter on a CPU that the
+  cgroup has left, and intp took this for time in which the counter had waited
+  for its turn. It now measures the time of the cgroup on each CPU with a clock
+  of its own. On a host with 64 CPUs, where a load of six threads moves
+  3.0 GB/s, many samples read 3.5 and one read 39, and all of them more than 9
+  while `perf stat` counted two events of the cgroup too. `llcmr`, a ratio of
+  two such counts, was right.
 - The example unit `intp-collector.service` has resctrl mounted, by the new
   `sys-fs-resctrl.mount`, which is installed with it. Nothing mounts it at
   boot: `llcocc` then repeated `llcmr`, and with `User=root` systemd ended intp

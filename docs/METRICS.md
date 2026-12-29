@@ -219,9 +219,8 @@ The causes:
 ### Engines
 
 `--engine` restricts every chain to one lineage, so a single intp
-binary can stand in for either research variant, except for the readings
-that intp has corrected and the variant has not yet
-([SYNC.md](../SYNC.md)):
+binary can stand in for either research variant of across-intp `v0.3.2`
+([SYNC.md](../SYNC.md) lists the few differences that are left):
 
 | Engine            | Runs                                           | Reproduces        |
 | ----------------- | ---------------------------------------------- | ----------------- |
@@ -239,11 +238,9 @@ campaign never records a run of unavailable readings by accident. The
 deferral rules apply to `auto` only: `--engine=ebpf` with a PID target
 measures system-wide, except for the metrics whose backends both lineages
 share (`mbw`, `llcmr`, `llcocc`, `membw_est`), which are still those of the
-process. v3.3 is the per-cgroup variant: without a cgroup
-target it reads 0 for every cgroup-scoped column, while
-`--engine=ebpf` reads the host-wide counters there (as v3.2, its
-system-wide counterpart, does). Compare `--engine=ebpf` with v3.3 on a
-cgroup target. Per-cgroup `blk` charges a request to its owner cgroup
+process. Without a cgroup target v3.3 measures the whole host too, since
+across-intp `v0.3.0`; earlier releases read 0 for every cgroup-scoped
+column there. Per-cgroup `blk` charges a request to its owner cgroup
 when the target has its own io controller, and otherwise to the
 submitting task (ADR-0015); `--print-schema` reports which as
 `attribution` (`request_owner` or `submitter`). v3.3 follows the same
@@ -745,10 +742,15 @@ The full hardware compatibility matrix is in
   kernel makes them take turns. intp scales each count by the time that
   the counter had its turn, as `perf stat` does, also for the memory
   controllers behind `mbw`. A sample in which no counter had a turn has no
-  value. For the children that end while they wait for a turn, each of the
-  two metrics has another file descriptor for each thread. When the target
-  has more threads than an eighth of the limit (`ulimit -n`) intp does
-  without them, and says that the two metrics can be too low.
+  value. For the `membw_est` of a cgroup, a clock on each CPU says how long the
+  cgroup ran there. 0.12.0 took this from the counters, whose time the kernel
+  can go on with after the cgroup has left the CPU. `membw_est` was then too
+  high: by a sixth in many samples of a load with six threads, and 3 to 19
+  times as high in others, most of all while another profiler counted the
+  cgroup too. For the children that end while they wait for a turn,
+  each of the two metrics has another file descriptor for each thread. When
+  the target has more threads than an eighth of the limit (`ulimit -n`) intp
+  does without them, and says that the two metrics can be too low.
 - **CPUs that go offline:** the kernel then ends the counters of that CPU,
   and a suspend does it to all CPUs but one. intp opens them again when a
   CPU goes or comes and after a suspend, so `llcmr`, `membw_est` and the

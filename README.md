@@ -5,7 +5,7 @@
 **Interference profiling. Precise observability. For Linux.**
 
 <p align="center">
-  <img alt="status" src="https://img.shields.io/badge/release-0.12.0-blue?style=flat-square">
+  <img alt="status" src="https://img.shields.io/badge/release-0.13.0-blue?style=flat-square">
   <a href="https://launchpad.net/~norohim/+archive/ubuntu/intp"><img alt="PPA" src="https://img.shields.io/badge/PPA-norohim%2Fintp-E95420?style=flat-square&logo=ubuntu&logoColor=white"></a>
   <img alt="destination" src="https://img.shields.io/badge/destination-PPA%20%E2%86%92%20official%20package-success?style=flat-square">
   <img alt="kernel" src="https://img.shields.io/badge/Linux-validated%20on%206.8%2B-informational?style=flat-square">
@@ -18,11 +18,11 @@
 > **This repository carries the working profiler.** The engine was
 > designed, compared, and hardened across measured variants in
 > **[across-intp](https://github.com/GGRV-PUCRS/across-intp)**
-> (formerly intp-comparison; SBAC-PAD 2026), ported here in June 2026
-> and re-synced with across-intp `v0.2.6` for release 0.10.1 — see
-> [SYNC.md](SYNC.md) for the provenance map and
-> [ADR-0018](docs/design/0018-resync-across-intp-v0.2.4.md) for the
-> latest re-sync audit ([ADR-0019](docs/design/0019-guest-llc-readings.md) moves the pin to `v0.2.6`). The pure-C stable-ABI engine (heir of variant v2.1) is the
+> (formerly intp-comparison; SBAC-PAD 2026) and ported here in June
+> 2026. The measuring code of both is kept in step, last at across-intp
+> `v0.3.2` — see [SYNC.md](SYNC.md) for the provenance map and
+> [ADR-0022](docs/design/0022-resync-across-intp-v0.3.2.md) for the
+> audit. The pure-C stable-ABI engine (heir of variant v2.1) is the
 > baseline; the eBPF/CO-RE engine (heir of v3.3) registers as
 > higher-priority backends on capable kernels and falls through cleanly
 > elsewhere (ADR-0003). Every release is gated on the RDT testbed
@@ -256,8 +256,8 @@ identify the code behind a result. Zenodo archives every release from
 The research artifacts are the releases of
 [across-intp](https://github.com/GGRV-PUCRS/across-intp): `v0.1.0` for
 the SBAC-PAD 2026 paper; for the container and VM deployment study,
-`v0.2.8` for the code
-([10.5281/zenodo.25579627](https://doi.org/10.5281/zenodo.25579627))
+`v0.3.2` for the code
+([10.5281/zenodo.25733183](https://doi.org/10.5281/zenodo.25733183))
 and the `v0.2.1` record for the data
 ([10.5281/zenodo.23071202](https://doi.org/10.5281/zenodo.23071202)).
 The dissertation reference will be added after the defense, expected
